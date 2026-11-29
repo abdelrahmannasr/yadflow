@@ -6,7 +6,7 @@ interface IconProps {
   fill?: boolean;
 }
 
-/** Material Symbols Outlined icon (font loaded in index.html). */
+/** Material Symbols Outlined icon (font bundled from @fontsource-variable, imported in main.tsx). */
 export function Icon({ name, size = 20, className, style, fill }: IconProps) {
   return (
     <span
