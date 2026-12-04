@@ -15972,6 +15972,43 @@ test('pagesWorkflow: a site that fails to build fails the deploy, on both platfo
   assert.match(epic.stderr, /: epics\/EP-a\/docs-site$/m, 'and the failed site is named');
 });
 
+test('doctor: a gate-sync job pinned to a yadflow older than 4.6.0 is said, with the file that pins it (#730)', async () => {
+  const { gateSyncPinCheck } = await import('./doctor.mjs');
+  const job = { github: '.github/workflows/yad-gate-sync.yml', gitlab: '.gitlab/ci/yad-gate-sync.yml' };
+  for (const platform of ['github', 'gitlab']) {
+    const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-gate-pin-'));
+    try {
+      const write = (rel, v) => { fs.mkdirSync(path.dirname(path.join(T, rel)), { recursive: true }); fs.writeFileSync(path.join(T, rel), typeof v === 'string' ? v : JSON.stringify(v)); };
+      const judge = ({ stamp = null, pin, ledger = 'verified' } = {}) => {
+        write('.sdlc/cli-version.json', stamp ? { version: stamp } : {});
+        write('.sdlc/product.json', { platform, ledger, ...(pin ? { gate_sync_version: pin } : {}) });
+        const checks = [];
+        gateSyncPinCheck(T, checks);
+        return checks;
+      };
+      assert.deepEqual(judge({ stamp: '4.5.0' }), [], 'no gate-sync job, nothing said');
+      const tpl = platform === 'github' ? 'github/yad-gate-sync.yml' : 'gitlab/yad-gate-sync.gitlab-ci.yml';
+      const text = fs.readFileSync(new URL(`../skills/yad-product-bridge/templates/${tpl}`, import.meta.url), 'utf8');
+      write(job[platform], text);
+      const [old, ...more] = judge({ stamp: '4.5.0' });
+      assert.equal(more.length, 0);
+      assert.deepEqual([old.id, old.status], ['gate-sync-pin', 'warn']);
+      assert.match(old.message, /4\.5\.0.*\.sdlc\/cli-version\.json/);
+      assert.match(old.hint, /yad update/);
+      assert.match(old.hint, /YAD_VERSION/);
+      const [set] = judge({ stamp: '4.15.0', pin: '4.2.0' });
+      assert.match(set.message, /4\.2\.0.*gate_sync_version in \.sdlc\/product\.json/);
+      assert.match(set.hint, /gate_sync_version/);
+      for (const fine of [{ stamp: '4.6.0' }, { stamp: '4.5.0', pin: '4.6.0' }, {}, { stamp: '3.18.1' }, { stamp: '4.5.0', ledger: 'local' }]) assert.deepEqual(judge(fine), [], JSON.stringify(fine));
+      // A job written by 3.x has no YAD_MAJOR line, and takes a 3.x pin.
+      write(job[platform], text.replace(/^ *YAD_MAJOR=.*\n/gm, ''));
+      assert.match(judge({ stamp: '3.18.1' })[0].message, /3\.18\.1/);
+      // That job ignores a 4.x pin, so it is updated too.
+      assert.match(judge({ stamp: '4.15.0', pin: '3.18.1' })[0].hint, /^remove gate_sync_version in .*run `yad update`/);
+    } finally { fs.rmSync(T, { recursive: true, force: true }); }
+  }
+});
+
 test('doctor: a wired Pages workflow that still deploys a failed site is said; pin bumps, the other platform and a team file are not', async () => {
   const { docsWorkflowChecks } = await import('./doctor.mjs');
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-docs-wf-'));

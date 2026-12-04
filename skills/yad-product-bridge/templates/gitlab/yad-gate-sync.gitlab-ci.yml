@@ -49,8 +49,8 @@
 # block in the script below for the precedence. It no longer floats on the major, because floating let a
 # release change what a scheduled job does with nobody deciding to upgrade (issue #163, where 3.13.1
 # took one Product from 20 to 96 churn commits an hour). The trade-off is deliberate and cuts both ways: a
-# Product is no longer carried onto a fix automatically, so if the resolved pin is older than 3.15.3, run
-# `yad update` or disable this schedule.
+# Product is no longer carried onto a fix automatically, so if the resolved pin is older than 4.6.0
+# (which fixed a second cause, #362), run `yad update` or disable this schedule.
 #
 # To override it, set a CI/CD variable YAD_VERSION (e.g. `4.0.0`) in project Settings → CI/CD →
 # Variables — the same place SDLC_GATE_TOKEN lives, and deliberately NOT in this file, which `yad` owns
@@ -214,7 +214,8 @@ yad-gate-sync:
         # is load-bearing — before the #163 fix the re-sync re-appended each step's approvals at the
         # tail, so this loop rotated approvals.json and committed the reorder on every pass, forever
         # (issue #163). This job runs an exact pin resolved from the repo, so a Product still sitting on a
-        # pre-3.15.3 yadflow keeps that behaviour — upgrade it or disable this schedule.
+        # pre-3.15.3 yadflow keeps that behaviour, and 4.6.0 fixed a second cause (#362) — upgrade an older
+        # one or disable this schedule.
         # A stuck review MR (a squash merge whose commit dropped the branch name, or a failed merge
         # push) is always RECENT, so sweep a generous recent window and PAGINATE it fully (--paginate)
         # — this bounds cost without the old hard 50-row cap that could permanently strand older MRs.

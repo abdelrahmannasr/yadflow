@@ -301,7 +301,8 @@ mechanism is how #163's churn *arrived*: the CI fragment ran `yadflow@3`, so 3.1
 wired Product automatically and took the reporting one from 20 to 96 churn commits an hour, with nobody
 deciding to upgrade. Issue #163's fourth suggested fix was to stop that. The trade-off is real and cuts
 both ways — a Product is no longer carried onto a fix for free, so **if the resolved pin is older than
-3.15.3, run `yad update` or disable the schedule** (`yad doctor` flags a stale stamp).
+4.6.0, run `yad update` or disable the schedule**. 3.15.3 fixed #163, and 4.6.0 fixed a second cause of repeated
+commits (#362). `yad doctor` warns about an older pin (`gate-sync-pin`).
 
 The pin is **never stamped into the wired file**: `yad` owns that file and `yad check --fix` rewrites it
 byte-for-byte from the template, so a version edited into it would report `outdated` on every check and

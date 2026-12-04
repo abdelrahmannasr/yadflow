@@ -141,7 +141,7 @@ person's to run, never an AI agent's: it pushes to the default branch (E158). (l
      only when it is an exact release of that major, so `yad update` moves the fragment and the stamp
      to a new major together. It stopped floating on the major because that let a release change a scheduled job's
      behaviour unattended — how #163's churn reached Products that never opted in. So upgrading is now a
-     deliberate act (`yad update`); if the resolved pin predates 3.15.3, upgrade or disable the
+     deliberate act (`yad update`); if the resolved pin predates 4.6.0, upgrade or disable the
      schedule. Never edit a version into the wired file — `yad check --fix` rewrites it byte-for-byte
      from the template. See `references/bridge.md`.
 2. **GitLab only — two one-time steps** (see the fragment's header for the exact recipes):
