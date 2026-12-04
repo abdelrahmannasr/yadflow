@@ -8733,3 +8733,126 @@ test('commit-message --profile product never passes as a promotion (#684 review)
     assert.deepEqual({ code: r.code, out: r.out }, { code: plain.code, out: plain.out });
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
+
+// ---------- issue #737: a one-time catch-up merge of an old long-lived branch ----------
+// What docs/GATES.md ("Landing an old long-lived branch once") says works, run against the real gates. An old
+// `develop`: no Task trailers, no signatures, a merged topic branch, and a contract slice that quotes the lock.
+const CATCH_UP_GATES = ['spec-link', 'lineage-check', 'epic-open', 'reconcile-debt-check', 'commit-message', 'verified-commits', 'contract-check'];
+const CATCH_UP_HINT = 'docs/GATES.md#landing-an-old-long-lived-branch-once';
+function catchUpRepo(slice = quoteSlice(SURFACE_LINES.slice(2, 5))) {
+  const T = scaffoldRepo();
+  const hash = seedLockedContract(T);
+  git(T, 'checkout', '-q', 'main');
+  commit(T, 'docs(spec): s01', { 'specs/EP-demo-S01/link.md': quoteLink('EP-demo-S01', hash) });
+  git(T, 'checkout', '-q', '-b', 'develop');
+  commit(T, 'old work', { 'src/a.js': 'a' });
+  git(T, 'checkout', '-q', '-b', 'topic');
+  commit(T, 'old topic', { 'specs/EP-demo-S01/contracts/orders.md': slice });
+  git(T, 'checkout', '-q', 'develop');
+  git(T, 'merge', '-q', '--no-ff', '-m', 'Merge topic', 'topic');
+  return T;
+}
+// The gates that fail. `signed`: the commits GitHub calls verified, by a stand-in for `gh`.
+function failingGates(T, { env = {}, signed = [], outs = {} } = {}) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-fakegh-'));
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$*" in\n${signed.map((x) => `*${x}*) echo true ;;\n`).join('')}*) echo false ;;\nesac\n`, { mode: 0o755 });
+  try {
+    return CATCH_UP_GATES.filter((g) => {
+      const r = runGate(path.join(CHECKS, `${g}.sh`), T, ['main'], { SDLC_PLATFORM: 'github', PATH: `${bin}:${process.env.PATH}`, ...env });
+      outs[g] = r.out;
+      return r.code !== 0;
+    });
+  } finally { fs.rmSync(bin, { recursive: true, force: true }); }
+}
+const headSha = (T) => git(T, 'rev-parse', 'HEAD').toString().trim();
+
+test('catch-up merge: what each option of docs/GATES.md passes, and what it does not (#737)', () => {
+  const T = catchUpRepo();
+  const outs = {};
+  assert.deepEqual(failingGates(T, { outs }), ['spec-link', 'commit-message', 'verified-commits', 'contract-check']);
+  for (const g of ['spec-link', 'verified-commits', 'contract-check']) assert.equal(outs[g].split(CATCH_UP_HINT).length, 2, `${g} points there once:\n${outs[g]}`);
+  assert.deepEqual(failingGates(T, { env: { YAD_PROMOTE_FROM: 'develop', YAD_SOURCE_BRANCH: 'develop', YAD_PR_FORK: 'false' } }), ['verified-commits', 'contract-check']);
+  const old = git(T, 'rev-list', '--no-merges', 'main..develop').toString();
+  // The one new commit, on a branch from main: every gate passes.
+  git(T, 'checkout', '-q', '-b', 'land', 'main');
+  git(T, 'merge', '-q', '--squash', 'develop');
+  git(T, 'commit', '-q', '-m', 'chore: land develop');
+  assert.deepEqual(failingGates(T, { signed: [headSha(T)] }), []);
+  git(T, 'checkout', '-q', 'main');
+  commit(T, 'chore: list the old commits', { '.sdlc/gate-exempt': old });
+  git(T, 'checkout', '-q', 'develop');
+  assert.deepEqual(failingGates(T), ['commit-message', 'verified-commits', 'contract-check']);
+  fs.rmSync(T, { recursive: true, force: true });
+  // A slice that is not an exact quote fails in the one new commit too, until it is written again.
+  const U = catchUpRepo('POST /orders places an order.\n');
+  git(U, 'checkout', '-q', '-b', 'land', 'main');
+  git(U, 'merge', '-q', '--squash', 'develop');
+  git(U, 'commit', '-q', '-m', 'chore: land develop');
+  assert.deepEqual(failingGates(U, { signed: [headSha(U)] }), ['contract-check']);
+  commit(U, 'docs(spec): quote the contract', { 'specs/EP-demo-S01/contracts/orders.md': quoteSlice(SURFACE_LINES.slice(2, 5)) });
+  assert.deepEqual(failingGates(U, { signed: git(U, 'rev-list', 'main..HEAD').toString().trim().split('\n') }), []);
+  fs.rmSync(U, { recursive: true, force: true });
+  // A slice in a folder that is not a story's: left out of the one new commit, it passes.
+  const V = catchUpRepo();
+  commit(V, 'old spec', { 'specs/001-cart/contracts/api.md': 'POST /cart\n' });
+  git(V, 'checkout', '-q', '-b', 'land', 'main');
+  git(V, 'merge', '-q', '--squash', 'develop');
+  git(V, 'commit', '-q', '-m', 'chore: land develop');
+  assert.deepEqual(failingGates(V, { signed: [headSha(V)] }), ['contract-check']);
+  git(V, 'rm', '-rq', 'specs/001-cart');
+  git(V, 'commit', '-q', '--amend', '--no-edit');
+  assert.deepEqual(failingGates(V, { signed: [headSha(V)] }), []);
+  fs.rmSync(V, { recursive: true, force: true });
+  // A slice the old branch removed: a real surface change, so it says so.
+  const W = catchUpRepo();
+  git(W, 'checkout', '-q', 'main');
+  git(W, 'merge', '-q', 'develop');
+  git(W, 'checkout', '-q', 'develop');
+  git(W, 'rm', '-rq', 'specs/EP-demo-S01');
+  git(W, 'commit', '-q', '-m', 'old: drop the spec');
+  git(W, 'checkout', '-q', '-b', 'land', 'main');
+  git(W, 'merge', '-q', '--squash', 'develop');
+  git(W, 'commit', '-q', '-m', 'chore: land develop');
+  assert.deepEqual(failingGates(W, { signed: [headSha(W)] }), ['contract-check']);
+  git(W, 'commit', '-q', '--amend', '-m', 'chore: land develop\n\nContract-Change: yes');
+  assert.deepEqual(failingGates(W, { signed: [headSha(W)] }), []);
+  fs.rmSync(W, { recursive: true, force: true });
+});
+
+test('catch-up merge: an ordinary branch that fails gets no pointer, merges from its base and test merges included (#737)', () => {
+  const T = scaffoldRepo();
+  commit(T, 'no trailer', { 'specs/EP-demo-S01/contracts/api.md': 'x\n' });
+  const said = (env = {}) => {
+    const outs = {};
+    assert.deepEqual(failingGates(T, { outs, env }).filter((g) => g !== 'commit-message'), ['spec-link', 'verified-commits', 'contract-check']);
+    return Object.keys(outs).filter((g) => outs[g].includes(CATCH_UP_HINT));
+  };
+  assert.deepEqual(said(), []);
+  git(T, 'checkout', '-q', 'main');
+  commit(T, 'chore: main moves on', { 'm.txt': '1' });
+  git(T, 'checkout', '-q', 'feature');
+  git(T, 'merge', '-q', '--no-ff', '-m', 'Merge main', 'main');
+  assert.deepEqual(said(), [], 'a merge of the base brings in no commit of its own');
+  // The merge a platform makes to test the PR/MR, as its own pipeline names it.
+  git(T, 'checkout', '-q', '--detach', 'main');
+  git(T, 'merge', '-q', '--no-ff', '-m', 'Merge feature into main', 'feature');
+  const sha = headSha(T);
+  assert.deepEqual(said({ GITHUB_REF: 'refs/pull/7/merge', GITHUB_SHA: sha }), []);
+  const mine = git(T, 'rev-parse', 'feature').toString().trim();
+  assert.deepEqual(said({ CI_MERGE_REQUEST_SOURCE_BRANCH_SHA: mine }), []);
+  assert.deepEqual(said(), ['spec-link', 'verified-commits', 'contract-check'], 'a merge a person made counts');
+  // A GitLab merge train: the merge made for the merge request ahead is in the range too.
+  git(T, 'checkout', '-q', '-b', 'ahead', 'main');
+  commit(T, 'chore: the one ahead', { 'h.txt': '1' });
+  git(T, 'checkout', '-q', '--detach', 'main');
+  git(T, 'merge', '-q', '--no-ff', '-m', 'Merge ahead', 'ahead');
+  git(T, 'merge', '-q', '--no-ff', '-m', 'Merge feature', 'feature');
+  assert.deepEqual(said({ CI_MERGE_REQUEST_SOURCE_BRANCH_SHA: mine }), []);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('spec-link, verified-commits and contract-check carry the SAME catch-up block, byte for byte (#737)', () => {
+  const block = (f) => fs.readFileSync(path.join(CHECKS, `${f}.sh`), 'utf8').match(/^# --- catch-up hint[^]*?\n}\n/m)?.[0];
+  assert.ok(block('spec-link'));
+  for (const f of ['verified-commits', 'contract-check']) assert.equal(block(f), block('spec-link'), f);
+});
