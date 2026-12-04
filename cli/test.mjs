@@ -31874,7 +31874,7 @@ test('E115 doctor: an older contract-check that never reads specs/ for links is 
     put(T, shipped);
     assert.deepEqual(blind(), [], 'the shipped gate is fine');
     // An older gate: no tree read at all. (Built from the shipped one, not from history — CI may clone shallow.)
-    const old = shipped.replace('git ls-tree -r -z --full-tree HEAD', 'true');
+    const old = shipped.replace('git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}"', 'true');
     assert.notEqual(old, shipped);
     put(backend, old);
     const hit = blind();

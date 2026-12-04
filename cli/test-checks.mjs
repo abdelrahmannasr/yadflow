@@ -1898,7 +1898,7 @@ test('contract-check gate: a git step that fails says what to change (E115, #380
   const FIX = /— check the code out again, fresh and with full history \(GitHub: actions\/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: "0"\), then run again\./;
   const NEWER = /Git 2\.38 or newer on the runner builds the merge instead and skips this step\./;
   const cases = [
-    { fake: ['ls-tree*HEAD*) exit 128 ;;'], says: /FAIL \[contract-check\]: git could not read the tree at HEAD, so the links under specs\/ cannot be checked — /, older: false },
+    { fake: ['ls-tree*--full-tree*) exit 128 ;;'], says: /FAIL \[contract-check\]: git could not read the tree that would land, so the links under specs\/ cannot be checked — /, older: false },
     { fake: ['merge-tree*) exit 2 ;;'], says: /FAIL \[contract-check\]: git could not build the merge of this branch into main \(git merge-tree exit 2\) — /, older: false },
     { fake: ['merge-tree*) exit 129 ;;', '*diff-filter=D*) exit 128 ;;'], says: /FAIL \[contract-check\]: git could not list what 'main' removed since the branch split off — /, older: true },
     { fake: ['merge-tree*) exit 129 ;;', '"diff --no-renames --name-status"*) exit 128 ;;'], says: /FAIL \[contract-check\]: git could not list what this branch changes since it split off from 'main' — /, older: true },
@@ -1914,6 +1914,50 @@ test('contract-check gate: a git step that fails says what to change (E115, #380
     if (c.older) assert.match(r.out, NEWER, r.out);
     else assert.doesNotMatch(r.out, NEWER, r.out);
   }
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('contract-check gate: on a branch behind its base, the links are read from the merged result (#714)', () => {
+  // Removed on the base after the branch split: it does not land, so the branch is not blamed for it.
+  const { T } = linkRepo('specs/EP-demo-S01/contracts', '../../docs');
+  git(T, 'branch', '-q', '-f', 'main', 'HEAD');
+  commit(T, 'feat: implement endpoint\n\nTask: EP-demo-S01-T01', { 'src/api.js': 'x' });
+  git(T, 'checkout', '-q', 'main');
+  git(T, 'rm', '-q', 'specs/EP-demo-S01/contracts');
+  git(T, 'commit', '-q', '-m', 'chore: drop the link');
+  git(T, 'checkout', '-q', 'feature');
+  const gone = runGate(CONTRACT, T);
+  assert.equal(gone.code, 0, gone.out);
+  fs.rmSync(T, { recursive: true, force: true });
+  // Added on the base after the split: it is in what lands.
+  const U = scaffoldRepo();
+  commit(U, 'feat: implement endpoint\n\nTask: EP-demo-S01-T01', { 'src/api.js': 'x' });
+  git(U, 'checkout', '-q', 'main');
+  fs.symlinkSync('docs', path.join(U, 'specs'));
+  git(U, 'add', '-A');
+  git(U, 'commit', '-q', '-m', 'chore: link it');
+  git(U, 'checkout', '-q', 'feature');
+  const added = runGate(CONTRACT, U);
+  assert.equal(added.code, 1, added.out);
+  assert.ok(added.out.includes('  specs (symlink)'), added.out);
+  fs.rmSync(U, { recursive: true, force: true });
+});
+
+test('contract-check gate: a Product record the base added after the split is not this PR\'s change (#714)', () => {
+  const A = 'a'.repeat(64);
+  const T = scaffoldRepo();
+  commit(T, 'feat: widen API\n\nContract-Change: yes', {
+    'specs/EP-demo-S01/contracts/api.md': 'new endpoint\n',
+    'specs/EP-demo-S01/link.md': linkMd({ story: 'EP-demo-S01', 'product-repo': '../../.yad/product', 'contract-lock': `sha256:${A}` }),
+  });
+  git(T, 'checkout', '-q', 'main');
+  commit(T, 'chore: record where the Product is', { '.sdlc/product-link.json': productLink('.yad/product') });
+  git(T, 'checkout', '-q', 'feature');
+  checkoutProduct(T, '.yad/product', A);
+  const r = runGate(CONTRACT, T);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /hash matches the product lock/);
+  assert.doesNotMatch(r.out, /product-link\.json (changes|is new) in this PR/);
   fs.rmSync(T, { recursive: true, force: true });
 });
 
@@ -1954,7 +1998,7 @@ test('contract-check reads the surface as contracts(/|$) in every place, and the
   // not a story ID may hold pattern characters — with the same `(/|$)` end.
   assert.equal(code.filter((l) => l.includes('p="specs/${story}/contracts" awk') && l.includes('length($0) == length(p) || substr($0, length(p) + 1, 1) == "/"')).length, 1);
   assert.equal(code.filter((l) => l.includes('contracts(/.*)?$')).length, 1);
-  const read = src.indexOf('git ls-tree -r -z --full-tree HEAD');
+  const read = src.indexOf('git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}"');
   assert.ok(read >= 0 && read < src.indexOf('PASS [contract-check]'), 'the tree is read before the first PASS');
 });
 

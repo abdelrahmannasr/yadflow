@@ -128,7 +128,7 @@ fi
 # link redirects the lock pin the fidelity check reads. yad-spec writes real files, so nothing
 # legitimate lives there as a link.
 #
-# Read from the TREE at HEAD, not from the diff, and before the "no surface" PASS below: a link merged
+# Read from the TREE that would land (the merge into the base; HEAD with an older git, #714), not from the diff, and before the "no surface" PASS below: a link merged
 # before this check existed fails every PR until one PR removes it — no diff would ever show it again.
 # 120000 is a symlink, 160000 a submodule; `-r` lists `specs` itself when `specs` is the link.
 #
@@ -154,7 +154,7 @@ fi
 # `tr '\n\0' '?\n'`: one record per line, and a newline inside a path becomes `?` (E121, as E116
 # review 2). Split on newlines alone, a file named `x<newline>specs` read as a file named `specs`, and
 # one named like a whole record added a link that was not there — every PR refused, naming the wrong file.
-links="$(git ls-tree -r -z --full-tree HEAD | tr '\n\0' '?\n' | awk '
+links="$(git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}" | tr '\n\0' '?\n' | awk '
   function fold(x) { x = tolower(x)
     gsub(/\303\237|\341\272\236/, "ss", x); gsub(/\305\277/, "s", x); gsub(/\342\204\252/, "k", x)
     gsub(/\357\254\200/, "ff", x); gsub(/\357\254\201/, "fi", x); gsub(/\357\254\202/, "fl", x)
@@ -171,7 +171,7 @@ links="$(git ls-tree -r -z --full-tree HEAD | tr '\n\0' '?\n' | awk '
   (fs in story) && story[fs] != c[2] { once("s/" c[2], "specs/" story[fs] (n == 2 ? " and specs/" c[2] " (one file" : "/ and specs/" c[2] "/ (one folder") " on macOS and Windows)") }
   !(fs in story) { story[fs] = c[2] }
   n >= 3 && c[3] != "contracts" && fold(c[3]) == "contracts" { once("c/" c[2] "/" c[3], "specs/" c[2] "/" c[3] (n == 3 ? " (a file" : "/ (a folder") " spelled other than contracts — the same name on macOS and Windows)") }
-')" || { echo "FAIL [contract-check]: git could not read the tree at HEAD, so the links under specs/ cannot be checked — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."; exit 1; }
+')" || { echo "FAIL [contract-check]: git could not read the tree that would land, so the links under specs/ cannot be checked — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."; exit 1; }
 if [ -n "$links" ]; then
   echo "FAIL [contract-check]: specs/ holds a symlink, a submodule or a second spelling — this gate cannot see what it points at:"
   printf '%s\n' "$links"
@@ -311,7 +311,7 @@ product_for() {
   product_rel="$(link_val product-repo "$_link")"
   _from="$_link"
   _rec="$(record_path "$BASE")"
-  _rec_head="$(record_path HEAD)"
+  _rec_head="$(record_path "${DIFF_TO:-HEAD}")"
   if [ "$_rec_head" != "$_rec" ]; then
     if [ -n "$_rec" ]; then _w="changes in this PR"; else _w="is new in this PR"; fi
     prod_note=".sdlc/product-link.json ${_w} — where the Product lives is read from ${BASE}, not from this PR; the new one counts once it merges."
