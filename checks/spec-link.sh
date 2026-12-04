@@ -66,6 +66,19 @@ if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
 fi
 RANGE="${BASE}..HEAD"
 
+# --- catch-up hint (byte-identical in spec-link / verified-commits / contract-check, #737) ---
+# Said after a FAIL when the range holds commits a merge brought in: the second parent of a merge is in the
+# range. That is how an old long-lived branch looks. A merge of the base brings in none. Read up to the tip of
+# the source branch, so the merges a platform makes to test a PR/MR are left out. It changes no result.
+catch_up_hint() {
+  _tip="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-HEAD}"
+  case "${GITHUB_REF:-}" in refs/pull/*/merge) [ "$(git rev-parse HEAD)" != "${GITHUB_SHA:-}" ] || _tip="HEAD^2" ;; esac
+  if git rev-list --parents "${BASE}..${_tip}" 2>/dev/null | awk '{ own[$1]; for (i = 3; i <= NF; i++) from[$i] } END { for (c in from) if (c in own) exit 0; exit 1 }'; then
+    echo "  -> This branch holds merged commits. Landing an old long-lived branch once? What works today: https://github.com/abdelrahmannasr/yadflow/blob/main/docs/GATES.md#landing-an-old-long-lived-branch-once"
+  fi
+  return 0
+}
+
 # A promotion merge request (#684): its source branch is a long-lived branch the team named in the
 # YAD_PROMOTE_FROM CI variable (names separated by commas or spaces). Each of its commits was gated when it
 # merged into that branch, so this gate does not judge them again against today's state. The source branch
@@ -215,4 +228,5 @@ while IFS= read -r sha; do
 done <<EOF
 $commits
 EOF
+[ "$rc" = 0 ] || catch_up_hint
 exit "$rc"
