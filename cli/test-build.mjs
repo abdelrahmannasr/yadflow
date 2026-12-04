@@ -466,6 +466,150 @@ test('parseTaskIds and planDone: task lines in their usual forms; a retro ship c
   assert.equal(planDone({ story: 'S', declared: ['api', 'ops'], skipped: ['ops'], owed: { api: ['T01'] }, ships }).shipped, true);
 });
 
+test('parseTaskIds: a table row and a numbered checkbox are tasks; a task named in a later cell is not (#718)', async () => {
+  const { parseTaskIds } = await import('./build.mjs');
+  assert.deepEqual(parseTaskIds('| Task | Goal |\n|---|---|\n| T01 | a, after T08 |\n| **T02** | b |\n| [ ] T03 | c |\n|T04|d|\n'), ['T01', 'T02', 'T03', 'T04']);
+  assert.deepEqual(parseTaskIds('1. [ ] T05 e\n2) [x] **T06** f\n'), ['T05', 'T06']);
+  assert.deepEqual(parseTaskIds('| R1 | T01 |\n| see T02 | x |\nsee T03\n| T04x | y |\n'), []);
+});
+
+test('planDone: a retro ship for one numbered task covers only that task (#718)', async () => {
+  const { planDone } = await import('./build.mjs');
+  const done = (task, owed) => planDone({ story: 'S', declared: ['api'], owed: { api: owed }, ships: [{ story: 'S', repo: 'api', task, retroactive: true }] });
+  assert.deepEqual(done('T01', ['T01', 'T02']), { missing: ['api/T02'], unreadable: [], shipped: false });
+  assert.equal(done('T01', ['T01']).shipped, true);
+  // It says nothing about a list that cannot be read; the whole story's record still covers the repo.
+  assert.deepEqual(done('T01', null).unreadable, ['api']);
+  assert.equal(done('retro', null).shipped, true);
+  assert.equal(done('retro', ['T01', 'T02']).shipped, true);
+});
+
+// A story with every listed task recorded and every lane step closed: `build done` would mark it shipped.
+// `open` is what GitHub answers for the open PRs; `null` is a machine with no gh.
+function readyToShip(ws = {}) {
+  const w = workspace(ws);
+  write(w.P, { '.sdlc/repos.json': JSON.stringify({ repos: [{ name: 'api', path: '../api', platform: 'github', default_branch: 'main', git_url: 'https://github.com/o/api.git' }, { name: 'web', path: '../web' }] }) });
+  yad(w.P, 'skip', 'EP-l', 'EP-l-S01', '--repo', 'web', '--reason', 'no UI change');
+  yad(w.P, 'build', 'start', 'EP-l-S01', '--repo', 'api');
+  walk(w.P);
+  for (const t of Object.keys(w.sha)) {
+    write(w.P, { [`epics/EP-l/.sdlc/build-log/EP-l-S01-${t}-api.json`]: JSON.stringify({ story: 'EP-l-S01', task: t, repo: 'api', mergeCommit: w.sha[t], pr: 'none' }) });
+  }
+  return w;
+}
+const ghOpen = (open, { total = open.length, calls = [] } = {}) => (cmd, args) => {
+  calls.push([cmd, ...args]);
+  if (cmd === 'which' || cmd === 'where') return { ok: true, stdout: '/bin/gh', stderr: '' };
+  if (cmd === 'gh' && args[0] === 'auth') return { ok: true, stdout: '', stderr: '' };
+  if (cmd === 'gh' && args.includes('graphql')) {
+    return { ok: true, stderr: '', stdout: JSON.stringify({ data: { repository: { open: { totalCount: total, nodes: open.map(([number, headRefName]) => ({ number, headRefName })) }, merged: { nodes: [] } } } }) };
+  }
+  return { ok: false, stdout: '', stderr: 'x' };
+};
+// What the command printed, with its result or its refusal.
+async function printed(fn) {
+  const lines = [];
+  const was = { log: console.log, error: console.error, warn: console.warn };
+  for (const k of Object.keys(was)) console[k] = (...a) => lines.push(a.join(' '));
+  try { return { result: await fn(), out: lines.join('\n') }; } catch (error) { return { error, out: lines.join('\n') }; } finally { Object.assign(console, was); }
+}
+
+test('yad build done: an open PR of one of the story\'s tasks holds it, though every listed task has a ship (#718)', async () => {
+  const { buildDone } = await import('./build.mjs');
+  const { W, P, dir } = readyToShip();
+  const done = (open, opts) => buildDone(P, { story: 'EP-l-S01', today: '2026-12-04', env: {}, runner: ghOpen(open, opts) });
+  try {
+    const lane = path.join(dir, '.sdlc/build-state/EP-l-S01.json');
+    const before = fs.readFileSync(lane, 'utf8');
+    // T02 has a ship (one commit of it merged elsewhere), but its own PR is open.
+    await assert.rejects(() => done([[7, 'feat/EP-l-S01-T02-list']]), (e) => {
+      assert.match(e.message, /EP-l-S01 is not shipped yet/);
+      assert.match(e.message, /api #7 \(T02\)/);
+      assert.match(e.hint, /merge or close/);
+      return true;
+    });
+    // T03 is listed only on its own branch.
+    await assert.rejects(() => done([[8, 'feat/ep-l-s01-t03-new']]), /api #8 \(T03\)/);
+    // Named like a follow-up, but T03 has no ship: it is the task's own PR.
+    await assert.rejects(() => done([[9, 'fix/EP-l-S01-T03-followup-reminders']]), /api #9 \(T03\)/);
+    // A page that is not the whole list still holds the story for what it shows.
+    await assert.rejects(() => done([[7, 'feat/EP-l-S01-T02-list']], { total: 150 }), /api #7 \(T02\)/);
+    assert.notEqual(status(dir), 'shipped');
+    assert.equal(fs.readFileSync(lane, 'utf8'), before, 'a refusal writes nothing');
+    // A follow-up of a shipped task, another story's PR, and a branch that names no task do not hold it.
+    const r = await done([[10, 'fix/EP-l-S01-T01-followup-null'], [11, 'feat/EP-l-S02-T02-x'], [12, 'feat/EP-l-S010-T01-x'], [13, 'chore/deps'], [14, null]]);
+    assert.equal(r.shipped, true);
+    assert.equal(status(dir), 'shipped');
+    // Already shipped: nothing would be marked, so nothing is asked.
+    const calls = [];
+    assert.equal((await done([[7, 'feat/EP-l-S01-T02-list']], { calls })).shipped, true);
+    assert.deepEqual(calls, []);
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
+
+test('yad build done: the open-PR question on GitLab, with a skipped lane, and after every other check (#718)', async () => {
+  const { buildDone } = await import('./build.mjs');
+  const { W, P, dir } = readyToShip();
+  const reg = (platform, host) => write(P, { '.sdlc/repos.json': JSON.stringify({ repos: ['api', 'web'].map((name) => ({ name, path: `../${name}`, platform, default_branch: 'main', git_url: `https://${host}/o/${name}.git` })) }) });
+  const done = (runner) => buildDone(P, { story: 'EP-l-S01', today: '2026-12-04', env: {}, runner });
+  const shipFile = path.join(dir, '.sdlc/build-log/EP-l-S01-T01-api.json');
+  const ship = read(shipFile);
+  try {
+    reg('gitlab', 'gitlab.com');
+    const glab = (cmd, args) => {
+      if (cmd !== 'glab' || args[0] === 'auth') return { ok: true, stdout: '/bin/glab', stderr: '' };
+      return { ok: true, stderr: '', stdout: JSON.stringify(args.at(-1).includes('state=opened') ? [{ iid: 5, source_branch: 'feat/EP-l-S01-T02-list' }] : []) };
+    };
+    await assert.rejects(() => done(glab), /api #5 \(T02\)/);
+    reg('github', 'github.com');
+    // A task with no ship is refused first, and the platform is not asked.
+    const calls = [];
+    fs.rmSync(shipFile);
+    await assert.rejects(() => done(ghOpen([], { calls })), /is not shipped yet$/);
+    assert.deepEqual(calls, []);
+    // A follow-up is one whatever form the task's ship has: the full id, as here, or the whole story's record.
+    write(dir, { '.sdlc/build-log/EP-l-S01-T01-api.json': JSON.stringify({ ...ship, task: 'EP-l-S01-T01' }) });
+    assert.equal((await done(ghOpen([[10, 'fix/EP-l-S01-T01-followup-null']], { calls }))).shipped, true);
+    // web's lane is skipped: its open PRs are not asked for.
+    assert.ok(calls.some((c) => c.includes('name=api')));
+    assert.ok(!calls.some((c) => c.includes('name=web')));
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
+
+test('yad build done: open PRs that cannot all be read are a warning, never a refusal (#718)', async () => {
+  const { buildDone } = await import('./build.mjs');
+  const cases = [
+    [{ runner: () => ({ ok: false, stdout: '', stderr: '' }), env: {} }, /api: its open PRs\/MRs were not checked.*gh is not installed/],
+    [{ runner: ghOpen([]), env: { YAD_PLATFORM_READ: '0' } }, /api: its open PRs\/MRs were not checked.*turned off/],
+    [{ runner: ghOpen([[13, 'chore/deps']], { total: 150 }), env: {} }, /api: .*not all.*checked/],
+  ];
+  for (const [opts, said] of cases) {
+    const { W, P, dir } = readyToShip();
+    try {
+      const { result, error, out } = await printed(() => buildDone(P, { story: 'EP-l-S01', today: '2026-12-04', ...opts }));
+      assert.equal(error, undefined);
+      assert.equal(result.shipped, true);
+      assert.match(out, said);
+      assert.equal(status(dir), 'shipped');
+    } finally { fs.rmSync(W, { recursive: true, force: true }); }
+  }
+});
+
+test('yad build sync: a story waits for a task\'s open PR, and ships on the next sync after it merges (#718)', async () => {
+  const { buildSync } = await import('./build.mjs');
+  const { W, P, dir } = readyToShip();
+  try {
+    let r = await buildSync(P, { today: '2026-12-04', env: {}, runner: ghOpen([[7, 'feat/EP-l-S01-T02-list']]) });
+    assert.deepEqual(r.done, []);
+    assert.equal(r.notDone[0].story, 'EP-l-S01');
+    assert.match(r.notDone[0].why, /api #7 \(T02\)/);
+    assert.notEqual(status(dir), 'shipped');
+    r = await buildSync(P, { today: '2026-12-04', env: {}, runner: ghOpen([]) });
+    assert.deepEqual(r.done, ['EP-l-S01']);
+    assert.equal(status(dir), 'shipped');
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
+
 test('yad build done: a repo the story owes with no lane is refused, so yad next and the status never disagree', () => {
   const { W, P, dir, sha } = workspace({ tasks: '- T01 one\n' });
   try {
