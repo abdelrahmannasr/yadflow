@@ -27,6 +27,7 @@ import { VERSION, PROJECT_FILES, MANAGED_LEDGER, productConfigPath } from './man
 import { parseVersion, compare as compareVersions } from './toolbox.mjs';
 import { productGit, resolveDefaultBranch, recheckBeforePush } from './productcommit.mjs';
 import { judgedRepos, judgeRepo, runnable } from './workspace.mjs';
+import { buildPrArgs } from './platform.mjs';
 
 // Collapse whitespace/newline runs to a single space — keeps a stray path or hostile value from
 // breaking the one-line subject or injecting a fake trailer line.
@@ -374,13 +375,14 @@ export const updateBranchName = (version = VERSION) => `chore/yad-update-v${oneL
 
 // PURE — the PR/MR body. It carries the code template's required sections (`## Summary`, `## Impact &
 // Risk` with a filled `Risk level:`, `## Checklist`), so the pr-template gate passes it on a code repo and
-// on the Product (a non-review branch there is read as a tooling change). The file list comes last.
+// on the Product (a non-review branch there is read as a tooling change). The file list comes last; with
+// `items: null` there is none (the command a person pastes, #729).
 export function buildUpdatePrBody({ version = VERSION, items = [] } = {}) {
-  const list = items.length ? items.map((i) => `- ${oneLine(i)}`).join('\n') : '- the version stamp only';
+  const list = items?.length ? items.map((i) => `- ${oneLine(i)}`).join('\n') : '- the version stamp only';
   return [
     '## Summary',
     '',
-    `\`yad update\` brought the files yadflow manages here up to yadflow v${oneLine(version)}. The files are listed at the end.`,
+    `\`yad update\` brought the files yadflow manages here up to yadflow v${oneLine(version)}. ${items ? 'The files are listed at the end.' : 'The diff shows the files.'}`,
     '',
     '## Impact & Risk',
     '',
@@ -394,9 +396,7 @@ export function buildUpdatePrBody({ version = VERSION, items = [] } = {}) {
     '- [ ] After the merge, each person pulls the default branch',
     '',
     // Last: a long list must never push a required section past GitLab's description cut.
-    '## Files',
-    '',
-    list,
+    ...(items ? ['## Files', '', list] : []),
   ].join('\n');
 }
 
@@ -613,7 +613,7 @@ export function openUpdatePr(group, { productRoot, defaultBranch, platform, crea
     if (r?.ok) { opened = true; pr = r.url || null; ok(`${label}: opened ${pr ?? 'the PR/MR (no URL came back)'}`); }
     else {
       warn(`${label}: pushed ${head}, but the PR/MR did not open — ${oneLine(r?.reason || 'no reason given').slice(0, 200)}`);
-      left = { reason: 'pr-not-opened', hint: `the branch '${head}' is pushed, but its PR/MR did not open (${oneLine(r?.reason || 'no reason given').slice(0, 160)}): open one by hand from inside that repo's folder — ${byHand(platform, { root, productRoot, head, base })} — or log the platform CLI in and run this again` };
+      left = { reason: 'pr-not-opened', hint: `the branch '${head}' is pushed, but its PR/MR did not open (${oneLine(r?.reason || 'no reason given').slice(0, 160)}): open one by hand from inside that repo's folder — ${byHand(platform, { root, productRoot, head, base, version })}. If it was your login, log in first. Running the update again does not open it` };
       hand(left.hint);
     }
   } else {
@@ -632,11 +632,14 @@ export function openUpdatePr(group, { productRoot, defaultBranch, platform, crea
 const folderOf = (root, productRoot) => path.relative(productRoot ?? root, root).split(path.sep).join('/') || '.';
 // Quoted for a POSIX shell only when it needs it.
 const shellPath = (p) => (/^[\w./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
-// The exact command to open the PR/MR by hand, run from the Product folder.
-function byHand(platform, { root, productRoot, head, base }) {
-  const open = platform === 'gitlab'
-    ? `glab mr create --source-branch ${head} --target-branch ${base} --fill --yes`
-    : `gh pr create --head ${head} --base ${base} --fill`;
+// The exact command to open the PR/MR by hand, run from the Product folder: the arguments the automatic path
+// gives (#729: `--fill` fails). One line, so `printf` writes the description's line breaks; no backtick in it,
+// as the hint puts the command between two.
+function byHand(platform, { root, productRoot, head, base, version }) {
+  const body = buildUpdatePrBody({ version, items: null }).trim().replace(/`/g, '');
+  const args = buildPrArgs(platform, { title: buildUpdateMessage({ version }), body, base, head })
+    .map((a) => (a === body ? `"$(printf '%b' ${shellPath(body.replace(/\n/g, '\\n'))})"` : shellPath(a)));
+  const open = [platform === 'gitlab' ? 'glab' : 'gh', ...args].join(' ');
   const dir = folderOf(root, productRoot);
   return dir === '.' ? `\`${open}\`` : `\`cd ${shellPath(dir)} && ${open}\``;
 }

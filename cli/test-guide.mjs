@@ -1465,9 +1465,50 @@ test('yad update --open-pr: a PR/MR that did not open hands over the command to 
     const creator = () => ({ ok: false, reason: '422 Source project is not a fork of the target project' });
     const r = openUpdatePr({ root: T, paths: ['.sdlc/cli-version.json'], items: [] }, { productRoot: P, defaultBranch: 'main', platform: 'gitlab', creator, version: '4.7.0', checked: true });
     assert.deepEqual([r.pushed, r.opened, r.reason], [true, false, 'pr-not-opened']);
-    assert.match(r.hint, /`cd repos\/api && glab mr create --source-branch chore\/yad-update-v4\.7\.0 --target-branch main --fill --yes`/);
+    assert.match(r.hint, /`cd repos\/api && glab mr create --title /);
     assert.match(r.hint, /from inside that repo's folder/);
   } finally { fs.rmSync(P, { recursive: true, force: true }); fs.rmSync(R, { recursive: true, force: true }); }
+});
+
+// #729: `--fill` fails on GitLab, and gives GitHub a description its pr-template check refuses. And a second
+// update run never opens the PR/MR: the branch is there, so it reads as on review. The printed command is run
+// here, with a stand-in for glab and gh that writes down what it was given.
+test('yad update --open-pr: the command it hands over opens the PR/MR with a title and a description (#729)', { skip: process.platform === 'win32' }, async () => {
+  const { openUpdatePr, updatePrBlocker, buildUpdateMessage } = await import('./update-commit.mjs');
+  for (const platform of ['gitlab', 'github']) {
+    const P = tmp();
+    const T = path.join(P, "it's an api");
+    const R = tmp();
+    const bin = tmp();
+    try {
+      fs.mkdirSync(T, { recursive: true });
+      git(R, ['init', '-q', '--bare', '-b', 'main']);
+      git(T, ['init', '-q', '-b', 'main']);
+      git(T, ['config', 'user.name', 'Alice Smith']);
+      git(T, ['config', 'user.email', 'alice@work.com']);
+      git(T, ['config', 'commit.gpgsign', 'false']); git(T, ['config', 'core.excludesFile', NO_GLOBAL_IGNORE]);
+      put(path.join(T, '.sdlc/cli-version.json'), { version: '4.0.0' });
+      git(T, ['add', '.sdlc/cli-version.json']);
+      git(T, ['commit', '-q', '-m', 'chore: start']);
+      git(T, ['remote', 'add', 'origin', R]);
+      git(T, ['push', '-q', '-u', 'origin', 'main']);
+      put(path.join(T, '.sdlc/cli-version.json'), { version: '4.7.0' });
+      const r = openUpdatePr({ root: T, paths: ['.sdlc/cli-version.json'], items: ['a', 'b'] }, { productRoot: P, defaultBranch: 'main', platform, creator: () => ({ ok: false, reason: '401 Unauthorized' }), version: '4.7.0', checked: true });
+      assert.equal(r.reason, 'pr-not-opened');
+      assert.doesNotMatch(r.hint, /--fill|run this again|\n/);
+      assert.match(r.hint, /log in first/);
+      assert.equal(updatePrBlocker(T, { defaultBranch: 'main', version: '4.7.0', productRoot: P, file: '.sdlc/cli-version.json' }).kind, 'open', 'a second run opens nothing');
+      const command = r.hint.match(/`([^`]+)`/)[1];
+      for (const cli of ['glab', 'gh']) fs.writeFileSync(path.join(bin, cli), `#!/bin/sh\n{ pwd; for a in "$@"; do printf '<%s>\\n' "$a"; done; } > "${bin}/said"\n`, { mode: 0o755 });
+      execFileSync('sh', ['-c', command], { cwd: P, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+      const said = fs.readFileSync(path.join(bin, 'said'), 'utf8');
+      assert.ok(said.split('\n')[0].endsWith("/it's an api"), said);
+      assert.ok(said.includes(`<--title>\n<${buildUpdateMessage({ version: '4.7.0' })}>`), said);
+      assert.match(said, /<--(description|body)>\n<## Summary\n\nyad update brought .*\n\n## Impact & Risk\n\nRisk level: low\n[^]*\n## Checklist\n\n- \[x\] /);
+      assert.match(said, /<chore\/yad-update-v4\.7\.0>/);
+      assert.doesNotMatch(said, /## Files|listed at the end/);
+    } finally { for (const d of [P, R, bin]) fs.rmSync(d, { recursive: true, force: true }); }
+  }
 });
 
 test('yad update --open-pr: the update on its own branch, pushed, a PR/MR opened, and the repo back on its default branch', async () => {
