@@ -25,6 +25,7 @@ import { readShips, readTrustRuns, writeShip, shipBlocked, updateShip, writeTrus
 import { setBuildStatus, readStoryStatus } from './artifact-status.mjs';
 import { readPr, mapApprovers, detectPlatform, cliFor, platformReady, prNumberFromUrl } from './platform.mjs';
 import { repoPathFromGitUrl } from './protection.mjs';
+import { listPrs } from './pr-list.mjs';
 import { readCommit, tasksOfCommit, prOfCommit, shipDrift } from './ship-drift.mjs';
 import { recordActor } from './skip.mjs';
 import { sealedEpic } from './thread.mjs';
@@ -287,11 +288,12 @@ export function trustEntry({ story, repo, step, verdict, signals = {}, ranBy = '
 }
 
 // The tasks a story owes in one repo: the ids in `specs/<story>/tasks.md` on the repo's default branch
-// (merged, not the working tree — the rule the gates read by). Each task line starts with its id (`T01`).
+// (merged, not the working tree — the rule the gates read by). Each task line starts with its id (`T01`), as
+// text, a heading, a list item (with or without a checkbox) or the first cell of a table row (#718).
 export function parseTaskIds(text) {
   const ids = [];
   for (const line of String(text).split(/\r?\n/)) {
-    const m = line.match(/^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|\d+[.)]\s+)?\**(T\d+)\b/);
+    const m = line.match(/^\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|\|\s*(?:\[[ xX]\]\s+)?)?\**(T\d+)\b/);
     if (m && !ids.includes(m[1])) ids.push(m[1]);
   }
   return ids;
@@ -311,19 +313,24 @@ export function lightTasksBlock(text) {
 }
 export const isLightSpec = (linkText) => parseFrontmatter(linkText)['spec-mode'] === 'light';
 
+// A retroactive ship covers its whole repo, unless it names one numbered task: then that task only (#718).
+const coversRepo = (s) => !!s.retroactive && !/(?:^|-)T\d+$/.test(s.task || '');
+// Does the ship stand for this task? A hand-written ship may hold the full id as its task.
+const coversTask = (s, story, task) => coversRepo(s) || s.task === task || s.task === `${story}-${task}`;
+
 // PURE: what `build done` finds. `owed` is { repo: [taskIds] | null } (null: tasks.md could not be read);
-// `ships` the story's ships. A retroactive ship covers its whole repo.
+// `ships` the story's ships.
 export function planDone({ story, declared, skipped = [], owed, ships }) {
   const missing = [];
   const unreadable = [];
   for (const repo of declared) {
     if (skipped.includes(repo)) continue;
     const shipped = ships.filter((s) => s.story === story && s.repo === repo);
-    if (shipped.some((s) => s.retroactive)) continue;
+    if (shipped.some(coversRepo)) continue;
     const tasks = owed[repo];
     if (tasks == null) { unreadable.push(repo); continue; }
     if (!tasks.length) { unreadable.push(repo); continue; }
-    for (const t of tasks) if (!shipped.some((s) => s.task === t)) missing.push(`${repo}/${t}`);
+    for (const t of tasks) if (!shipped.some((s) => coversTask(s, story, t))) missing.push(`${repo}/${t}`);
   }
   return { missing, unreadable, shipped: !missing.length && !unreadable.length };
 }
@@ -1304,20 +1311,49 @@ function owedTasks(where, story, branch) {
   return { tasks, why: tasks.length ? null : `the tasks block of specs/${story}/spec.md on origin/${branch} names no task (T01, T02, …)` };
 }
 
-export async function buildDone(root, { story, today, fetch = true } = {}) {
+// A lane set aside with `yad skip`: its repo owes the story nothing.
+const laneOff = (lane) => isPlainObject(lane) && lane.status === 'skipped' && !laneStarted(lane);
+
+// The open PRs/MRs whose branch names a task of `story`, in the repos it owes (#718): work not merged yet,
+// though every task the default branch lists has a ship. A follow-up of a task that has shipped is not one.
+// `unread` names each repo whose open PRs/MRs were not all read, with the reason: unknown, never "none".
+function openTaskPrs({ story, wheres, ships, runner, env }) {
+  const esc = story.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const taskOf = new RegExp(`(?:^|[/_])${esc}-(T\\d+)(?=$|[-_/])`, 'i');
+  const authCache = new Map();
+  const open = [];
+  const unread = [];
+  for (const [repo, where] of wheres) {
+    const gitUrl = where.meta?.git_url || (where.checkout ? run('git', ['remote', 'get-url', 'origin'], { cwd: where.checkout }).stdout : '');
+    const got = listPrs({ platform: where.platform, gitUrl }, { sinceMs: Date.now(), runner, env, authCache });
+    if (!got.ok) { unread.push(`${repo}: its open PRs/MRs were not checked — ${got.why}`); continue; }
+    for (const pr of got.open) {
+      const task = taskOf.exec(pr.branch || '')?.[1].toUpperCase();
+      if (!task) continue;
+      if (isFollowUpBranch(pr.branch, story, task) && ships.some((s) => s.repo === repo && coversTask(s, story, task))) continue;
+      open.push({ repo, task, number: pr.number });
+    }
+    if (got.openPartial) unread.push(`${repo}: it may have more open PRs/MRs than the one page read, so not all were checked`);
+  }
+  return { open, unread };
+}
+
+export async function buildDone(root, { story, today, fetch = true, runner = run, env = process.env } = {}) {
   const ctx = storyContext(root, story);
   // The epic is in Build — what featureStatus asks too: a reopened stories review takes it out again.
   if (nextAction(ctx.ledger).kind !== 'build') throw err(CODE, `${ctx.epic} is not in Build (its Shape chain is not finished)`, `\`yad next ${ctx.epic}\` says what is open`);
-  storyStatusOk(ctx, story);
+  const was = storyStatusOk(ctx, story);
   const bs = lanes(ctx.buildState, story);
-  const skipped = ctx.entry.repos.filter((r) => isPlainObject(bs.repos[r]) && bs.repos[r].status === 'skipped' && !laneStarted(bs.repos[r]));
+  const skipped = ctx.entry.repos.filter((r) => laneOff(bs.repos[r]));
   const ships = readShips(ctx.epicDir).filter((s) => s.story === story);
   // What each repo owes: its tasks.md on the repo's default branch, fetched first.
   const owed = {};
   const why = {};
+  const wheres = new Map();
   for (const repo of ctx.entry.repos) {
     if (skipped.includes(repo)) continue;
     const where = registeredRepo(root, repo);
+    wheres.set(repo, where);
     if (!where.checkout) { owed[repo] = null; why[repo] = 'not checked out here (`yad repo clone` fetches it)'; continue; }
     const branch = defaultBranchOf(where);
     // A stale copy could miss a task added since: a failed fetch refuses, unless --no-fetch asked for the copy.
@@ -1364,6 +1400,15 @@ export async function buildDone(root, { story, today, fetch = true } = {}) {
   if (review.length) throw err(CODE, `${REVIEW_STEP} is blocked in ${review.join(', ')}`, `clear the halt first: \`yad build step ${story} --repo <r> ${REVIEW_STEP} in_progress\``);
   if (open.length) {
     throw err(CODE, `${story} has every task shipped, but these lane steps are still open: ${open.join(', ')}`, `close each with \`yad build step ${story} --repo <r> <step> done\`, then run this again`);
+  }
+  // Last, so a refusal for any other reason asks the platform nothing. A story already shipped is not asked.
+  if (was !== 'shipped') {
+    const prs = openTaskPrs({ story, wheres, ships, runner, env });
+    for (const u of prs.unread) warn(forTerminal(u));
+    if (prs.open.length) {
+      throw err(CODE, `${story} is not shipped yet: a PR/MR of one of its tasks is still open — ${prs.open.map((p) => `${p.repo} #${p.number} (${p.task})`).join(', ')}`,
+        'merge or close each one, then run `yad build sync`');
+    }
   }
   const by = recordActor(root);
   let changedLanes = 0;
@@ -1623,13 +1668,27 @@ export async function buildSync(root, { epic = null, dryRun = false, today, fetc
   }
   // Stories every task of which now has a ship — and those `reconcile check` already sees as shipped in the
   // code but not in their status — are set shipped by `build done`, which checks it all again.
+  // `reconcile check` asks for work in every repo a story declares, so it never sees one with a skipped lane:
+  // that one is asked when each repo it still owes has a ship (#718: it may have waited for an open PR/MR).
+  const partOff = [];
+  for (const ep of epic ? [epic] : epicIds(root)) {
+    const dir = epicRoot(root, ep);
+    for (const { id, repos } of epicStories(dir)) {
+      try {
+        const bs = readJSON(path.join(epicFiles(dir).buildStateDir, `${id}.json`), null);
+        const owed = repos.filter((r) => !laneOff(bs?.repos?.[r]));
+        if (owed.length === repos.length || !owed.length || retiredRecord(bs) || readStoryStatus(storyFileOf(dir, id)) === 'shipped') continue;
+        if (owed.every((r) => (shipsOf(ep) || []).some((s) => s.story === id && s.repo === r))) partOff.push(id);
+      } catch { /* `yad doctor` reports a file that does not parse */ }
+    }
+  }
   const done = [];
   const notDone = [];
-  const candidates = [...new Set([...touched, ...drift.findings.filter((x) => x.kind === 'looks-shipped').map((x) => x.story)])].sort();
+  const candidates = [...new Set([...touched, ...partOff, ...drift.findings.filter((x) => x.kind === 'looks-shipped').map((x) => x.story)])].sort();
   for (const story of candidates) {
     if (dryRun) { planned.push({ story, command: `yad build done ${story}` }); continue; }
     try {
-      await buildDone(root, { story, today, fetch });
+      await buildDone(root, { story, today, fetch, runner, env });
       done.push(story);
     } catch (e) {
       notDone.push({ story, why: e.message, fix: e.hint || null });
