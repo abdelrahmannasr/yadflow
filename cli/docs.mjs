@@ -190,7 +190,10 @@ pages:
   image: node:\${YAD_NODE_VERSION}
   variables:
     YAD_NODE_VERSION: "22"
+  # Not on a schedule: the gate sync runs on one, and it changes no site.
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
 ${BUILD_PUBLIC.map((l) => `    - ${yamlQuoted(l)}`).join('\n')}

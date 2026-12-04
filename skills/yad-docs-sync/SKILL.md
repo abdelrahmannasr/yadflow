@@ -89,6 +89,9 @@ Commit the platform-matched workflow (GitHub `.github/workflows/yad-docs.yml`, o
 - a site that fails to build **fails the run** (every failed site is named) and nothing is deployed, so
   the last good site stays live. `yad doctor` warns (`docs-workflow`) when the wired file still deploys after a failed site build (as yadflow 4.5.0 and older wrote it) — re-run
   `yad docs sync --wire`. See `references/staleness.md`.
+- on GitLab, a **scheduled pipeline does not run the job** (the gate sync runs on a schedule). `yad update` does not
+  rewrite this file: a Product whose job has no `schedule` rule gets the new one with `yad docs sync --wire`, then a
+  commit. It rewrites the whole file, so re-apply any change your team made to it.
 
 ### Step 5 — Report
 Report per target: **fresh** or **stale (why)**; for `refresh`, what was regenerated + the deploy URL or
