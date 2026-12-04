@@ -156,10 +156,12 @@ fi
 # review 2). Split on newlines alone, a file named `x<newline>specs` read as a file named `specs`, and
 # one named like a whole record added a link that was not there — every PR refused, naming the wrong file.
 #
-# Beside it, every file at HEAD that the branch's OWN commits touch: a "Rebase and merge" replays each
-# commit, so a link removed and added back lands, while the merge shows none (as `own` below).
+# Beside it, every file at HEAD that the branch's OWN commits add, or change the type of: a "Rebase and
+# merge" replays each commit, so a link removed and added back lands, while the merge shows none (as `own`
+# below). A plain edit adds no name. `--ignore-submodules=none`: the PR can write .gitmodules, whose
+# `ignore = all` hides a submodule from the list.
 NO_TREE="FAIL [contract-check]: git could not read the tree that would land, so the links under specs/ cannot be checked — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
-touched="$(git log --full-history --no-merges --no-renames --format= --name-only -z "$RANGE" | tr '\n\0' '?\n')" || { echo "$NO_TREE"; exit 1; }
+touched="$(git log --full-history --no-merges --no-renames --format= --name-only -z --ignore-submodules=none --diff-filter=AT "$RANGE" | tr '\n\0' '?\n')" || { echo "$NO_TREE"; exit 1; }
 own_at_head() { git ls-tree -r -z --full-tree HEAD | tr '\n\0' '?\n' | awk 'NR == FNR { own[$0]; next } substr($0, index($0, "\t") + 1) in own' <(printf '%s\n' "$touched") -; }
 links="$({ git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}" | tr '\n\0' '?\n' && own_at_head; } | awk '
   function fold(x) { x = tolower(x)

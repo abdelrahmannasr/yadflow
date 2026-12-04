@@ -1963,6 +1963,48 @@ test('contract-check gate: a link the branch removes and adds back fails, though
   }
 });
 
+// Commits made in the index alone: on macOS and Windows the working tree cannot hold two spellings.
+const indexCommit = (T, msg, ...changes) => {
+  for (const c of changes) git(T, 'update-index', ...c);
+  git(T, 'commit', '-q', '-m', msg);
+};
+const blobOf = (T, text) => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: T, input: text, env: GIT_ENV }).toString().trim();
+
+test('contract-check gate: a submodule the branch removes and adds back fails, whatever its .gitmodules says (#714)', () => {
+  const T = scaffoldRepo();
+  const rel = 'specs/EP-demo-S01';
+  const add = ['--add', '--cacheinfo', `160000,${git(T, 'rev-parse', 'HEAD').toString().trim()},${rel}`];
+  const drop = ['--force-remove', rel];
+  indexCommit(T, 'chore: a submodule', add);
+  const split = git(T, 'rev-parse', 'HEAD').toString().trim();
+  indexCommit(T, 'chore: drop it on main', drop);
+  git(T, 'branch', '-q', '-f', 'main', 'HEAD');
+  git(T, 'reset', '-q', split);
+  const modules = blobOf(T, `[submodule "x"]\n\tpath = ${rel}\n\turl = ./x\n\tignore = all\n`);
+  indexCommit(T, 'chore: drop it', drop, ['--add', '--cacheinfo', `100644,${modules},.gitmodules`]);
+  fs.writeFileSync(path.join(T, '.gitmodules'), `[submodule "x"]\n\tpath = ${rel}\n\turl = ./x\n\tignore = all\n`);
+  indexCommit(T, 'chore: add it back', add);
+  const r = runGate(CONTRACT, T);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes(`  ${rel} (submodule)`), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('contract-check gate: an edit in a folder the base has respelled since the split is not a second spelling (#714)', () => {
+  const T = scaffoldRepo();
+  const put = (rel, text) => ['--add', '--cacheinfo', `100644,${blobOf(T, text)},${rel}`];
+  const text = 'one\ntwo\nthree\nfour\nfive\nsix\n';
+  indexCommit(T, 'docs: a plan', put('specs/ep-demo-s01/plan.md', text));
+  const split = git(T, 'rev-parse', 'HEAD').toString().trim();
+  indexCommit(T, 'docs: respell the folder', ['--force-remove', 'specs/ep-demo-s01/plan.md'], put('specs/EP-demo-S01/plan.md', text));
+  git(T, 'branch', '-q', '-f', 'main', 'HEAD');
+  git(T, 'reset', '-q', split);
+  indexCommit(T, 'docs: edit the plan', put('specs/ep-demo-s01/plan.md', `${text}seven\n`));
+  const r = runGate(CONTRACT, T);
+  assert.equal(r.code, 0, r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
 test('contract-check gate: a Product record the base added after the split is not this PR\'s change (#714)', () => {
   const A = 'a'.repeat(64);
   const T = scaffoldRepo();
