@@ -179,7 +179,7 @@ product_for() {
   product_rel="$(link_val product-repo "$_link")"
   _from="$_link"
   _rec="$(record_path "$BASE")"
-  _rec_head="$(record_path HEAD)"
+  _rec_head="$(record_path "${DIFF_TO:-HEAD}")"
   if [ "$_rec_head" != "$_rec" ]; then
     if [ -n "$_rec" ]; then _w="changes in this PR"; else _w="is new in this PR"; fi
     prod_note=".sdlc/product-link.json ${_w} — where the Product lives is read from ${BASE}, not from this PR; the new one counts once it merges."

@@ -114,7 +114,7 @@ Every gate stops on its failure except **risk-map**, which is advisory: there a 
   paths, and a link lets the content live where no path under `specs/` names it: a symlink at
   `specs`, `specs/<story>` or `specs/<story>/contracts` hid the slice from every rule, and so did every
   later edit to the link's target. A symlinked `link.md` redirects the lock pin the fidelity check
-  reads. The check reads the **tree at HEAD** (`git ls-tree -r -z --full-tree HEAD`), not the diff, so
+  reads. The check reads the **tree that would land** (the merge of the branch into its base), not the diff, so
   a link merged before this check existed fails **every PR** in the repo until one PR removes it. It
   matches `specs` **without case**: on macOS and Windows `Specs/` is the same folder, and git's path
   filter matches exact bytes only. A top folder spelled any other way than `specs` (`Specs/`, `SPECS/`)
