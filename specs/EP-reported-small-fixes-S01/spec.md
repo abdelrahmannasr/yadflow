@@ -20,6 +20,8 @@ is (`.sdlc/product-link.json`). On a branch behind its base, these two can disag
 - **R5.** `lineage-check`, `epic-open` and `reconcile-debt-check` share the second read. They never set `DIFF_TO`, so
   they keep reading `HEAD`.
 - **R6.** The `ls-tree` line keeps the word `HEAD`, which `yad doctor` looks for to tell an old copy.
+- **R7.** A link that the branch's own commits remove and add back fails, even when the merge drops it: "Rebase and
+  merge" replays each commit, so it would land.
 
 ## Non-goals
 
