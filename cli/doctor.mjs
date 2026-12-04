@@ -17,7 +17,7 @@ import { readShips } from './ledger.mjs';
 import { gitHead, insideWorkspace } from './setup.mjs';
 import { judgeRepo, runnable, shown as forTerminal } from './workspace.mjs';
 import { cliFor, hostFromGitUrl, ambiguousLegacyNames, plainHost, detectPlatform } from './platform.mjs';
-import { legacyLogins, stampLegacyLogins } from './gate.mjs';
+import { legacyLogins, stampLegacyLogins, ciPin, olderThan } from './gate.mjs';
 import { checkRepo } from './riskmap-command.mjs';
 import { checkCodeowners, codeownersFindings, unguardedHint, unguardedWords } from './codeowners-command.mjs';
 import { RISK_MAP_FILE } from './riskmap.mjs';
@@ -511,6 +511,7 @@ export function projectChecks(checks, root, { headCount = null } = {}) {
   // E185 part 4: this clone's notice after a pull, in either ledger mode.
   if (exists(productPath)) localSetupNoticeCheck(root, checks);
   docsWorkflowChecks(root, checks);
+  gateSyncPinCheck(root, checks);
   if (exists(productPath)) lineEndingChecks(root, checks);
 
   // design.json: parse + shape + tool + MCP confirmation (absent is the normal markdown-only default —
@@ -3209,6 +3210,25 @@ function activityLogState(root) {
   let size;
   try { size = fs.statSync(file).size; } catch { return 'nothing recorded yet in this clone'; }
   return `${file} holds ${size < 1024 ? `${size} bytes` : `${(size / 1024).toFixed(0)} KB`} (never committed: it is inside .git)`;
+}
+
+// The first release whose scheduled gate sync does not commit a settled review again (#362).
+const SETTLED_SINCE = '4.6.0';
+// Is the yadflow the wired gate-sync job runs older than that (#730)? The job takes a pin of its own major
+// only, so the major is read from the job's file (3.x wrote no YAD_MAJOR line).
+export function gateSyncPinCheck(root, checks) {
+  const settings = readJSON(productConfigPath(root), null);
+  if (!isVerifiedLedger(settings)) return;
+  const text = readPlainText(path.join(root, settings.platform === 'gitlab' ? '.gitlab/ci/yad-gate-sync.yml' : '.github/workflows/yad-gate-sync.yml'));
+  if (text === null) return;
+  const major = text.match(/^\s*YAD_MAJOR=(\d+)/m)?.[1] ?? '3';
+  const pin = ciPin(root, settings, major);
+  if (!pin || !olderThan(pin, SETTLED_SINCE)) return;
+  const own = settings.gate_sync_version === pin;
+  const where = own ? `gate_sync_version in ${path.relative(root, productConfigPath(root)).split(path.sep).join('/')}` : PROJECT_FILES.version;
+  check(checks, 'gate-sync-pin', 'project', 'warn',
+    `the gate-sync job is pinned to yadflow ${pin} (${where}) — before ${SETTLED_SINCE}, its scheduled run can commit the same gate step again and again`,
+    `${own && major !== VERSION.split('.')[0] ? `remove gate_sync_version in ${settingsEditHint(root)}, run \`yad update\`` : own ? `set gate_sync_version to ${VERSION}, or remove it, in ${settingsEditHint(root)}` : 'run `yad update`'}, and commit the change. A YAD_VERSION variable on the platform wins over this pin, and yad cannot see it: check it there too`);
 }
 
 // The Pages workflow `yad docs sync --wire` wrote. Nothing else rewrites it, so a Product wired by yadflow

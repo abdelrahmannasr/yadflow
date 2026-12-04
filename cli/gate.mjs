@@ -1844,8 +1844,7 @@ export function buildReopenMessage({ epic, step, reason, walked = [], revoked = 
 // The exact yadflow the wired gate-sync job runs, when the Product pins one: `gate_sync_version`, else the
 // `.sdlc/cli-version.json` stamp — the workflow's own order, an exact release of this major only (else it
 // floats on the major). A `YAD_VERSION` variable on the platform overrides both and cannot be seen here.
-export function ciPin(root, productConfig) {
-  const major = String(VERSION).split('.')[0];
+export function ciPin(root, productConfig, major = String(VERSION).split('.')[0]) {
   const exact = (v) => typeof v === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(v) && v.split('.')[0] === major;
   for (const v of [productConfig?.gate_sync_version, readJSON(path.join(root, PROJECT_FILES.version), null)?.version]) if (exact(v)) return v;
   return null;
