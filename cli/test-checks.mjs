@@ -1943,6 +1943,26 @@ test('contract-check gate: on a branch behind its base, the links are read from 
   fs.rmSync(U, { recursive: true, force: true });
 });
 
+test('contract-check gate: a link the branch removes and adds back fails, though the merge drops it (#714)', () => {
+  // The base removed the link too, so the merge has none. A "Rebase and merge" replays each commit, and the
+  // second one adds it back.
+  for (const rel of ['specs', 'specs/EP-demo-S01', 'specs/EP-demo-S01/link.md', 'Specs/EP-demo-S01']) {
+    const { T } = linkRepo(rel, 'docs');
+    git(T, 'branch', '-q', '-f', 'main', 'HEAD');
+    git(T, 'rm', '-q', rel);
+    git(T, 'commit', '-q', '-m', 'chore: drop the link');
+    git(T, 'revert', '--no-edit', 'HEAD');
+    git(T, 'checkout', '-q', 'main');
+    git(T, 'rm', '-q', rel);
+    git(T, 'commit', '-q', '-m', 'chore: drop the link on main');
+    git(T, 'checkout', '-q', 'feature');
+    const r = runGate(CONTRACT, T);
+    assert.equal(r.code, 1, `${rel}:\n${r.out}`);
+    assert.equal(r.out.split(`  ${rel} (symlink)`).length, 2, `named once:\n${r.out}`);
+    fs.rmSync(T, { recursive: true, force: true });
+  }
+});
+
 test('contract-check gate: a Product record the base added after the split is not this PR\'s change (#714)', () => {
   const A = 'a'.repeat(64);
   const T = scaffoldRepo();

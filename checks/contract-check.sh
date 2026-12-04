@@ -128,7 +128,8 @@ fi
 # link redirects the lock pin the fidelity check reads. yad-spec writes real files, so nothing
 # legitimate lives there as a link.
 #
-# Read from the TREE that would land (the merge into the base; HEAD with an older git, #714), not from the diff, and before the "no surface" PASS below: a link merged
+# Read from the TREE that would land (the merge into the base; HEAD with an older git, #714), not from
+# the diff, and before the "no surface" PASS below: a link merged
 # before this check existed fails every PR until one PR removes it — no diff would ever show it again.
 # 120000 is a symlink, 160000 a submodule; `-r` lists `specs` itself when `specs` is the link.
 #
@@ -154,7 +155,13 @@ fi
 # `tr '\n\0' '?\n'`: one record per line, and a newline inside a path becomes `?` (E121, as E116
 # review 2). Split on newlines alone, a file named `x<newline>specs` read as a file named `specs`, and
 # one named like a whole record added a link that was not there — every PR refused, naming the wrong file.
-links="$(git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}" | tr '\n\0' '?\n' | awk '
+#
+# Beside it, every file at HEAD that the branch's OWN commits touch: a "Rebase and merge" replays each
+# commit, so a link removed and added back lands, while the merge shows none (as `own` below).
+NO_TREE="FAIL [contract-check]: git could not read the tree that would land, so the links under specs/ cannot be checked — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
+touched="$(git log --full-history --no-merges --no-renames --format= --name-only -z "$RANGE" | tr '\n\0' '?\n')" || { echo "$NO_TREE"; exit 1; }
+own_at_head() { git ls-tree -r -z --full-tree HEAD | tr '\n\0' '?\n' | awk 'NR == FNR { own[$0]; next } substr($0, index($0, "\t") + 1) in own' <(printf '%s\n' "$touched") -; }
+links="$({ git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}" | tr '\n\0' '?\n' && own_at_head; } | awk '
   function fold(x) { x = tolower(x)
     gsub(/\303\237|\341\272\236/, "ss", x); gsub(/\305\277/, "s", x); gsub(/\342\204\252/, "k", x)
     gsub(/\357\254\200/, "ff", x); gsub(/\357\254\201/, "fi", x); gsub(/\357\254\202/, "fl", x)
@@ -163,15 +170,15 @@ links="$(git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}" | tr '\n\0' '?\n' | aw
   function once(k, msg) { if (!(k in said)) { said[k] = 1; print "  " msg } }
   { t = index($0, "\t"); p = (t ? substr($0, t + 1) : $0); m = (t ? substr($0, 1, t - 1) : ""); lp = fold(p) }
   lp !~ /^specs(\/|$)/ { next }
-  m ~ /^120000 / { print "  " p " (symlink)"; next }
-  m ~ /^160000 / { print "  " p " (submodule)"; next }
+  m ~ /^120000 / { once("l/" p, p " (symlink)"); next }
+  m ~ /^160000 / { once("l/" p, p " (submodule)"); next }
   p !~ /^specs(\/|$)/ { top = p; sub(/\/.*/, "", top); once(top, (top == p ? top " (a file" : top "/ (a folder") " spelled other than specs — the same name on macOS and Windows)"); next }
-  p == "specs" { print "  specs (a file, where the specs/ folder goes)"; next }
+  p == "specs" { once("f", "specs (a file, where the specs/ folder goes)"); next }
   { n = split(p, c, "/"); fs = fold(c[2]) }
   (fs in story) && story[fs] != c[2] { once("s/" c[2], "specs/" story[fs] (n == 2 ? " and specs/" c[2] " (one file" : "/ and specs/" c[2] "/ (one folder") " on macOS and Windows)") }
   !(fs in story) { story[fs] = c[2] }
   n >= 3 && c[3] != "contracts" && fold(c[3]) == "contracts" { once("c/" c[2] "/" c[3], "specs/" c[2] "/" c[3] (n == 3 ? " (a file" : "/ (a folder") " spelled other than contracts — the same name on macOS and Windows)") }
-')" || { echo "FAIL [contract-check]: git could not read the tree that would land, so the links under specs/ cannot be checked — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."; exit 1; }
+')" || { echo "$NO_TREE"; exit 1; }
 if [ -n "$links" ]; then
   echo "FAIL [contract-check]: specs/ holds a symlink, a submodule or a second spelling — this gate cannot see what it points at:"
   printf '%s\n' "$links"
