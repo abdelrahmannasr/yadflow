@@ -15935,6 +15935,9 @@ test('pagesWorkflow emits a valid github vs gitlab Pages job, yad-managed + loop
   assert.match(gl, /artifacts:/);
   assert.match(gl, /epics\/\*\/docs-site/);         // GitLab publishes per-epic sites too
   assert.equal(pagesWorkflowPath('gitlab'), '.gitlab/ci/yad-docs.yml');
+  // #733: the gate sync is a schedule on the default branch. GitLab uses the first rule that matches.
+  assert.deepEqual(gl.match(/^ {2}rules:\n((?: {4}.*\n)+)/m)[1].trim().split(/\n\s*/), [
+    `- if: '$CI_PIPELINE_SOURCE == "schedule"'`, 'when: never', `- if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'`]);
 });
 
 // yadflow's own Pages site lost its root page for days: the overview build failed (a stray quote in its
