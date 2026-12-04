@@ -56,6 +56,9 @@ guard checks the default branch only, as before. `yad ci check` shows a `trunk` 
 whose branch is not the platform's default. It cannot read the variable's value, so the warning says
 "if it is not set already".
 
+**Moving to one main branch?** An old long-lived branch often fails the gates when it is merged one last time.
+[Landing an old long-lived branch once](GATES.md#landing-an-old-long-lived-branch-once) says what works today.
+
 On the Product, the same variable also moves `yad-gate-sync` (the CI job that moves a gate on after its
 review merges) to the trunk (#232):
 

@@ -330,6 +330,56 @@ epic-open and reconcile-debt pass it:
 | `note [<gate>]: .sdlc/gate-exempt entry '<entry>' is not a full SHA (40 characters, or 64 in a SHA-256 repo) — it exempts nothing (a short one could be taken over by a tag or branch of that name).` | Write the whole SHA: `git rev-parse <short>`. |
 | `note [<gate>]: .sdlc/gate-exempt entry '<entry>' is not the full SHA of a commit here — it exempts nothing.` | Check the SHA: it must be a commit's, not an annotated tag's or a tree's (`git rev-parse <tag>^{commit}` prints the commit's); it must be this repository's length (40, or 64 in a SHA-256 repository); and CI must fetch full history. |
 
+### Landing an old long-lived branch once
+
+A team that moves to one main branch merges its old long-lived branch (such as `develop`) one last time. Its
+old commits may have no signature and no `Task:` trailer, so that merge can fail several gates. These are
+the options today:
+
+| Gate | `YAD_PROMOTE_FROM` | `.sdlc/gate-exempt` | One new signed commit |
+|---|---|---|---|
+| spec-link, lineage-check, epic-open, reconcile-debt | passes | passes the listed commits | passes |
+| commit-message | passes | no | passes |
+| verified-commits | no | no | passes |
+| contract-check | no | no | passes once each changed slice is settled (step 2) |
+
+- `YAD_PROMOTE_FROM` is a CI variable that names long-lived branches:
+  [On a promotion merge request](#which-gates-run-where). Use it only for a branch whose every change came
+  through a pull request.
+- `.sdlc/gate-exempt` is a reviewed list of commits:
+  [Waiving a commit already on a shared branch](#waiving-a-commit-already-on-a-shared-branch).
+- **If old commits have no verified signature, only the one new commit passes verified-commits.**
+
+**One new signed commit** puts everything the old branch changed into one commit, on a new branch from the
+default branch. It rewrites no history:
+
+```
+git fetch origin
+git switch --no-track -c chore/land-develop origin/main
+git merge --squash origin/develop
+git commit -S -m "chore: land develop"
+```
+
+1. Run the commands with your own branch names. If the merge has conflicts, resolve them before the commit.
+2. If contract-check fails, do what fits each slice it names:
+   - **A story's slice that is not an exact quote:** run the `yad-spec` skill for that story. It writes the
+     slice again. Commit that too, signed.
+   - **A folder that is not a story's** (such as `specs/001-cart/`): leave it out of the one new commit, with
+     `git rm -r specs/001-cart` and `git commit --amend --no-edit -S`.
+   - **A slice the old branch removed:** that is a real change, so the commit says `Contract-Change: yes`.
+3. Open the pull request and merge it.
+4. Retire the old branch: protect it from pushes, or tag it and delete it.
+
+Know this first:
+
+- **The two branches share no new history.** Git does not know the old branch was merged. A later merge of it
+  brings the old commits back, so the gates fail again, and it can conflict. So use this only for a branch you
+  retire.
+- `git blame` on the default branch shows the one new commit. Keep a tag on the old branch for the details.
+- A `chore` commit needs no `Task:` trailer, and tools that read commit types make no release for it.
+- **Never add `Contract-Change: yes` for a slice that only fails the quote check.** It says the agreed contract
+  changed. If it really did, change and lock it at the architecture gate first.
+
 ## spec-link
 
 **What it checks:** every commit names the task it implements, with a `Task:` trailer, and that task's
