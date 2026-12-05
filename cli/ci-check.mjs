@@ -178,7 +178,7 @@ export function ciIncludeFindings(root, { planned = false } = {}) {
     } else {
       if (!(typeof t.entry.path === 'string' && t.entry.path && runnable(judgeRepo(root, t.entry)))) continue;
       dir = path.resolve(root, t.entry.path);
-      // A path the plan refuses (a link to the clone): not read here, and never a crash of doctor or check.
+      // A root the plan refuses (a link to a file, or to nothing): not read here, never a crash of doctor or check.
       try { actions = repoActions(root, t.entry); } catch { continue; }
     }
     const top = run('git', ['rev-parse', '--show-toplevel'], { cwd: dir });
