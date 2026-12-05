@@ -29,7 +29,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { c, log, ok, info, warn, hand, fail, run, exists, readJSON, readJSONStrict, forTerminal, inJSON, setProductRoot, refuseLinkedSettings } from './lib.mjs';
+import { c, log, ok, info, warn, hand, fail, run, exists, readJSON, readJSONStrict, forTerminal, inJSON, setProductRoot, refuseLinkedSettings, samePath } from './lib.mjs';
 import { err } from './errors.mjs';
 import { productConfigPath, PROJECT_FILES } from './manifest.mjs';
 import { runSetup, insideWorkspace, throughGitDir, selectIdeTargets, assertSetupAnswered, ideTargetsQuestion, checkSetupFlags } from './setup.mjs';
@@ -205,7 +205,9 @@ export function judgeRepo(productRoot, repo) {
   if (!rpath) return { ...entry, state: 'refused', reason: 'no path recorded' };
   const target = path.resolve(productRoot, rpath);
   const at = { ...entry, target };
-  if (target === path.resolve(productRoot)) return { ...at, state: 'product', reason: 'the Product itself' };
+  // By the path as written, or where a link in the workspace folder leads (#745): the planner follows such a
+  // link now, so one to the Product is the Product itself, under the same rules as a path of `.`.
+  if (target === path.resolve(productRoot) || samePath(target, productRoot)) return { ...at, state: 'product', reason: 'the Product itself' };
   if (throughGitDir(productRoot, rpath)) return { ...at, state: 'refused', reason: 'it runs through a .git folder — git\'s own storage, never a code repo' };
   if (!insideWorkspace(productRoot, rpath)) return { ...at, state: 'refused', reason: 'outside the workspace (the Product folder\'s parent)' };
   if (exists(path.join(target, '.git'))) return { ...at, state: 'present', ...(inRepoLink(productRoot, target) ? { linked: true } : {}) };

@@ -261,8 +261,16 @@ const ideContainers = (ide) => [ide, installContainer(ide)];
 // silently yield "nothing here", and the planner then built a full install plan against a path that
 // is a regular file. It used to abort by accident, on the raw ENOTDIR; aborting on purpose, with a
 // sentence naming the problem, is what it should have been doing.
+// A link AT the root is followed (#745): a repo's path may be a link, in the workspace folder, to its clone, and
+// `judgeRepo` acts in it on purpose. A link that leads nowhere, to a file, or round in a loop is refused —
+// never read as "nothing here", which would plan folders to be made through it. Links under the root are the
+// writers' to refuse, as before.
 function assertRootIsDirectory(root) {
-  const stat = lstatIfPresent(root);
+  let stat = lstatIfPresent(root);
+  if (stat?.isSymbolicLink()) {
+    try { stat = fs.statSync(root); } catch { stat = null; }
+    if (!stat) throw ideTargetError(`not a directory: ${root} — a project root must be a directory (it is a link that leads nowhere, or round in a loop)`);
+  }
   if (stat && !stat.isDirectory()) {
     throw ideTargetError(`not a directory: ${root} — a project root must be a directory`);
   }

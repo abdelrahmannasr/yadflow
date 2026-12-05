@@ -1265,7 +1265,7 @@ test('#731: yad doctor and yad check warn when GitLab\'s root CI file leaves out
     fragsInto(local.root);
     assert.deepEqual(ciIncludeFindings(local.root).map((f) => f.name), ['app']);
   } finally { done(local); }
-  // A repo path that is a link to the clone: the plan refuses it, so it is not read, and nothing crashes.
+  // A repo path that is a link, in the workspace folder, to the clone: read as the clone (#745).
   const linked = workspace({ platform: 'gitlab', include: false, repos: [{ name: 'via', path: '../via', platform: 'gitlab', git_url: 'git@gitlab.com:acme/via.git' }], clone: false });
   try {
     const real = path.join(linked.T, 'real');
@@ -1273,7 +1273,8 @@ test('#731: yad doctor and yad check warn when GitLab\'s root CI file leaves out
     execFileSync('git', ['init', '-q'], { cwd: real, env: { ...process.env, ...GIT_ENV } });
     fragsInto(real);
     fs.symlinkSync(real, path.join(linked.T, 'via'));
-    assert.deepEqual(ciIncludeFindings(linked.root).map((f) => f.name), ['Product']);
+    // Since #745 the planner follows that link: the repo is read, and its missing include is a finding.
+    assert.deepEqual(ciIncludeFindings(linked.root).map((f) => f.name), ['Product', 'via']);
   } finally { done(linked); }
   // A folder inside another checkout (a monorepo): its CI file is the outer repo's, so it is not read here.
   const mono = workspace({ platform: 'gitlab', include: false, repos: [{ name: 'web', path: 'apps/web', platform: 'gitlab', git_url: 'git@gitlab.com:acme/p.git' }], clone: false });
@@ -1301,4 +1302,46 @@ test('#731: yad doctor and yad check warn when GitLab\'s root CI file leaves out
     const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/yad.mjs'), 'check', '--fix'], { cwd: fresh.root, env: { ...process.env, NO_COLOR: '1', YAD_PLATFORM_READ: '0' }, encoding: 'utf8' });
     assert.match(r.stdout + r.stderr, /app: there is no \.gitlab-ci\.yml, so GitLab runs none of yad's jobs/);
   } finally { done(fresh); }
+});
+
+test('#745: a repo whose path is a link to its clone — check, check --fix, update and ci check run, and act on it', async () => {
+  const w = workspace({ platform: 'github', repos: [{ name: 'via', path: '../via', platform: 'github', git_url: 'git@github.com:acme/via.git', default_branch: 'main' }], clone: false, wire: false });
+  try {
+    const real = path.join(w.T, 'real');
+    fs.mkdirSync(real);
+    execFileSync('git', ['init', '-q'], { cwd: real, env: { ...process.env, ...GIT_ENV } });
+    fs.symlinkSync(real, path.join(w.T, 'via'), 'junction');
+    const yad = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'bin/yad.mjs'), ...args], { cwd: w.root, env: { ...process.env, NO_COLOR: '1', YAD_PLATFORM_READ: '0' }, encoding: 'utf8' });
+    for (const args of [['check'], ['update', '--dry-run'], ['ci', 'check']]) {
+      const r = yad(...args);
+      assert.doesNotMatch(r.stdout + r.stderr, /yad failed|a project root must be a directory/, args.join(' '));
+      assert.match(r.stdout + r.stderr, /via/, args.join(' '));
+    }
+    // The plan has rows for that repo: its files would be written.
+    const planned = JSON.parse(yad('update', '--dry-run', '--json').stdout);
+    assert.ok(planned.items.some((i) => i.scope === 'via' && i.status !== 'ok'), JSON.stringify(planned.items.slice(0, 3)));
+    // --fix writes yad's files into the clone the link leads to; the next check calls them up to date.
+    const fixed = yad('check', '--fix');
+    assert.equal(fixed.status, 0, fixed.stdout + fixed.stderr);
+    assert.ok(fs.existsSync(path.join(real, '.github/workflows/yad-checks.yml')));
+    assert.ok(fs.existsSync(path.join(real, '.sdlc/product-link.json')), 'where the Product lives, in the clone');
+    assert.match(yad('check').stdout, /via — up to date/);
+    // yad ci check reads the repo's CI files now, instead of stopping.
+    const ci = JSON.parse(yad('ci', 'check', '--json').stdout);
+    assert.ok(ci.repos.find((x) => x.name === 'via').findings.some((f) => f.id === 'files' && f.status === 'ok'));
+
+    // A link in the workspace folder to the Product itself is the Product, never a code repo to write into.
+    const { judgeRepo } = await import('./workspace.mjs');
+    fs.symlinkSync(w.root, path.join(w.T, 'self'), 'junction');
+    assert.equal(judgeRepo(w.root, { name: 'self', path: '../self' }).state, 'product');
+
+    // A link deeper in the repo is still refused: nothing is written where it points.
+    const outside = path.join(w.T, 'outside');
+    fs.mkdirSync(outside);
+    fs.rmSync(path.join(real, '.github'), { recursive: true });
+    fs.symlinkSync(outside, path.join(real, '.github'));
+    const deep = yad('check', '--fix');
+    assert.match(deep.stdout + deep.stderr, /is under \.github, a linked folder, so yad did not write it/);
+    assert.deepEqual(fs.readdirSync(outside), []);
+  } finally { done(w); }
 });
