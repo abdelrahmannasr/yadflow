@@ -35,6 +35,7 @@ import { signingDoctorLine } from './signing.mjs';
 import { localSetupWaiting, localSetupFixHint } from './local-setup.mjs';
 import { nodePins, satisfies, nodeFix, dockerReasons, dockerState, glabConfigs } from './machine.mjs';
 import { allStoryFrames, FRAMES_KEY } from './story-frames.mjs';
+import { cacheFile, readCache, parseVersion, normalizeVersion, isNewer } from './update-notice.mjs';
 import { ciIncludeFindings } from './ci-check.mjs';
 import { previewPattern, PREVIEW_KEY } from './preview.mjs';
 import { readBrand, contrastProblems, brandPath, sourceFingerprint, BRAND_FILE } from './brand.mjs';
@@ -214,8 +215,9 @@ export function projectChecks(checks, root, { headCount = null } = {}) {
   // RUNS from it — unless hub.json pins `gate_sync_version`, a YAD_VERSION variable overrides, or the
   // stamp is not an exact release of the current major (then the job skips it and floats). So a stale
   // stamp can mean CI is running an old gate; say so, or the warning reads as bookkeeping.
-  else if (ver.version !== VERSION) check(checks, 'cli-version', 'project', 'warn', `project stamped v${ver.version}, CLI is v${VERSION} — this also drives the wired gate-sync pin`, 'run `yad update` to reconcile');
+  else if (ver.version !== VERSION) check(checks, 'cli-version', 'project', 'warn', `project stamped v${ver.version}, CLI is v${VERSION} — this also drives the wired gate-sync pin`, 'run `yad update --open-pr` to reconcile (it updates each repo on its own branch and opens a PR/MR; `yad update` alone changes the files here)');
   else check(checks, 'cli-version', 'project', 'ok', `version stamp matches (v${VERSION})`);
+  if (ver) versionBehindCheck(checks, ver.version);
 
   // hub.json: parse + shape
   let productConfig = null;
@@ -908,6 +910,30 @@ export function projectChecks(checks, root, { headCount = null } = {}) {
   ciTagsChecks(checks, root, productConfig, registry);
   ciIncludeChecks(checks, root);
   return { productConfig, registry };
+}
+
+// How far the Product's yadflow is behind the latest release (#734). The latest is the one the update notice
+// saved on this machine (`update-check.json` in the cache folder): no network call here. With no release ever
+// saved (CI, a source checkout), nothing is said; with the notice turned off, a release saved before stays and
+// can be old. Far means a whole major
+// behind, or FAR_MINORS minor versions or more within the same major; a smaller gap is `cli-version`'s to say.
+export const FAR_MINORS = 5;
+export function versionBehindCheck(checks, projectVersion, { env = process.env, installed = VERSION } = {}) {
+  const latestRaw = readCache(cacheFile({ env }))?.latest;
+  const p = parseVersion(projectVersion);
+  const l = parseVersion(latestRaw);
+  if (!p || !l || l.pre || !isNewer(latestRaw, projectVersion)) return;
+  const majors = l.major - p.major;
+  const minors = majors === 0 ? l.minor - p.minor : 0;
+  if (majors < 1 && minors < FAR_MINORS) return;
+  const was = normalizeVersion(projectVersion);
+  const now = normalizeVersion(latestRaw);
+  const gap = majors >= 1 ? `${majors} major version${majors > 1 ? 's' : ''}` : `${minors} minor versions`;
+  const first = isNewer(latestRaw, installed) ? `install the latest yad on this machine first (\`npm install -g yadflow@latest\`; it has v${normalizeVersion(installed)}), then ` : '';
+  const major = majors >= 1 ? ' — a new major version can change commands and files: read its release notes before you merge the update' : '';
+  check(checks, 'version-behind', 'project', 'warn',
+    `the Product is on yadflow v${was}, ${gap} behind the latest release (v${now}) — the gap grows harder to cross`,
+    `${first}run \`yad update --open-pr\`, which updates each repo on its own branch and opens a PR/MR${major}`);
 }
 
 // GitLab runs yad's jobs only when the root CI file includes their fragments (#731). The same test as

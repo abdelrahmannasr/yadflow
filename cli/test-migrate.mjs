@@ -32,6 +32,9 @@ if (process.env.NODE_TEST_CONTEXT) {
 process.env.YAD_PLATFORM_LOGIN = '0';
 // E70: `yad doctor` reads each repo's branch protection with the same `gh`/`glab` login — off here too.
 process.env.YAD_PLATFORM_READ = '0';
+// #734: `yad doctor` reads the latest release the update notice saved in the user's cache. Every test here reads an
+// empty cache instead, so a check does not differ between a developer's machine and CI. A test of it passes its own.
+process.env.YAD_CACHE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-cache-'));
 
 const read = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const write = (p, s) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, s); };

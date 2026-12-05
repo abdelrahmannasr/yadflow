@@ -35,6 +35,9 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 process.env.YAD_PLATFORM_LOGIN = '0';
 // E70: `yad doctor` reads each repo's branch protection with the same `gh`/`glab` login — off here too.
 process.env.YAD_PLATFORM_READ = '0';
+// #734: `yad doctor` reads the latest release the update notice saved in the user's cache. Every test here reads an
+// empty cache instead, so a check does not differ between a developer's machine and CI. A test of it passes its own.
+process.env.YAD_CACHE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-cache-'));
 // Issue #362: `gate ci` asks the platform which branch a PR/MR is on before it moves the pointer — the
 // developer's real `gh`, which may name a real repo (`GH_REPO`). Every test gets a stub that cannot
 // answer (the "used as given" path), unless it passes its own `branchOf`.
@@ -36359,4 +36362,80 @@ test('groupBoundaries: duplicate names, a container\'s own files, the top-level 
   assert.deepEqual(groupBoundaries(many, new Map(), { max: 1 }).map((r) => [r.name, r.grouped]), [['other', 4]]);
   assert.equal(groupBoundaries(many, new Map(), { max: 200 }).length, 4);
   assert.deepEqual(groupBoundaries(['Tests/a.js', 'Docs/b.md', 'Core/c.js'], new Map()).map((r) => r.name), ['Core'], 'skipped folders match in any case');
+});
+
+// #734: yad doctor warns when the Product's yadflow is far behind the latest release the update notice saved.
+test('#734: version-behind — a major, or 5 minors, behind the saved latest release; silent otherwise', async () => {
+  const { versionBehindCheck, FAR_MINORS } = await import('./doctor.mjs');
+  const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'yad-behind-')));
+  try {
+    const env = { YAD_CACHE_DIR: T };
+    const save = (latest) => fs.writeFileSync(path.join(T, 'update-check.json'), JSON.stringify({ lastCheck: 1, latest }));
+    const run = (project, installed = '9.9.9') => { const checks = []; versionBehindCheck(checks, project, { env, installed }); return checks; };
+    assert.equal(FAR_MINORS, 5);
+
+    // No saved release: nothing (the notice never ran here — CI, a source checkout, turned off).
+    assert.deepEqual(run('1.0.0'), []);
+
+    save('4.15.0');
+    // A whole major behind: warns, names both versions and how to update.
+    let [c] = run('3.20.1');
+    assert.equal(c.id, 'version-behind');
+    assert.equal(c.status, 'warn');
+    assert.match(c.message, /the Product is on yadflow v3\.20\.1, 1 major version behind the latest release \(v4\.15\.0\)/);
+    assert.match(c.hint, /^run `yad update --open-pr`/);
+    assert.match(c.hint, /read its release notes/);
+    assert.match(run('2.0.0')[0].message, /2 major versions behind/);
+    // 5 minors behind in the same major: warns; 4 behind: silent (cli-version says the rest).
+    [c] = run('4.10.3');
+    assert.match(c.message, /5 minor versions behind the latest release \(v4\.15\.0\)/);
+    assert.doesNotMatch(c.hint, /release notes/);
+    assert.deepEqual(run('4.11.0'), []);
+    // Current, newer, or a patch behind: silent.
+    for (const v of ['4.15.0', '4.16.0', '5.0.0', '4.14.9']) assert.deepEqual(run(v), [], v);
+    // This machine's yad behind too: install it first.
+    [c] = run('3.0.0', '4.2.0');
+    assert.match(c.hint, /^install the latest yad on this machine first \(`npm install -g yadflow@latest`; it has v4\.2\.0\), then run `yad update --open-pr`/);
+
+    // The major boundary counts as a whole major, by design; a prerelease stamp is read by its x.y.z.
+    assert.match(run('3.99.0')[0].message, /1 major version behind/);
+    assert.match(run('4.10.0-rc.1')[0].message, /5 minor versions behind/);
+    assert.deepEqual(run('4.15.0-rc.1'), []);
+    // Cache contents that are not an object with a version: silent, and nothing throws.
+    for (const body of ['[1,2]', '42', '"4.15.0"', 'null', '{not json', '{"latest":{"v":"9.0.0"}}', '{"latest":["9.0.0"]}']) {
+      fs.writeFileSync(path.join(T, 'update-check.json'), body);
+      assert.deepEqual(run('1.0.0'), [], body);
+    }
+    // A cache path that is a folder: silent.
+    fs.rmSync(path.join(T, 'update-check.json'));
+    fs.mkdirSync(path.join(T, 'update-check.json'));
+    assert.deepEqual(run('1.0.0'), []);
+    fs.rmSync(path.join(T, 'update-check.json'), { recursive: true });
+    // A saved value that is not a plain release, or a stamp that is not a version: silent.
+    for (const odd of ['5.0.0-rc.1', 'latest', '', null, 42]) { save(odd); assert.deepEqual(run('1.0.0'), [], String(odd)); }
+    save('4.15.0');
+    for (const odd of ['', 'x', undefined, null]) assert.deepEqual(run(odd), [], String(odd));
+    // A `v` in either is read; the message prints the plain form.
+    save('v4.15.0');
+    assert.match(run('v3.1.0')[0].message, /on yadflow v3\.1\.0, 1 major version behind the latest release \(v4\.15\.0\)/);
+
+    // The real `yad doctor`: the warning, from the Product's stamp.
+    save('99.0.0');
+    const P = path.join(T, 'p');
+    fs.mkdirSync(path.join(P, '.sdlc'), { recursive: true });
+    fs.writeFileSync(path.join(P, '.sdlc/cli-version.json'), JSON.stringify({ version: '3.0.0' }));
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/yad.mjs'), 'doctor', '--json'], { cwd: P, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', YAD_CACHE_DIR: T } });
+    const row = JSON.parse(r.stdout).checks.find((x) => x.id === 'version-behind');
+    assert.ok(row, r.stdout.slice(0, 400));
+    assert.match(row.message, /v3\.0\.0, 96 major versions behind the latest release \(v99\.0\.0\)/);
+    assert.match(row.hint, /install the latest yad on this machine first/);
+    // The same Product with an empty cache (as in CI): no row.
+    const E = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-empty-cache-'));
+    try {
+      const quiet = spawnSync(process.execPath, [path.join(ROOT, 'bin/yad.mjs'), 'doctor', '--json'], { cwd: P, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', YAD_CACHE_DIR: E } });
+      assert.equal(JSON.parse(quiet.stdout).checks.some((x) => x.id === 'version-behind'), false);
+      // The stamp's own row says the same update command.
+      assert.match(JSON.parse(quiet.stdout).checks.find((x) => x.id === 'cli-version').hint, /yad update --open-pr/);
+    } finally { fs.rmSync(E, { recursive: true, force: true }); }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
