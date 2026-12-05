@@ -20238,6 +20238,41 @@ test('a project root that is not a directory is refused, on both paths into the 
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
+// #745: a repo's path may be a link, in the workspace folder, to its clone (judgeRepo follows it on purpose). The
+// planner follows a link at the root itself, and still refuses a root that is a file, a link to a file, or a
+// link that leads nowhere — it never reads one of those as an empty folder to fill.
+test('#745: the planner follows a link at the root to a folder, and refuses one to a file or to nothing', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'yad-rootlink-')));
+  try {
+    const real = path.join(base, 'real');
+    fs.mkdirSync(real);
+    const via = path.join(base, 'via');
+    fs.symlinkSync(real, via, 'junction');
+    // A link to a folder: planned as the folder itself, on all three paths into the planner.
+    assert.deepEqual(detectedIdeTargetStateFor(via), detectedIdeTargetStateFor(real));
+    assert.deepEqual(safeIdeTargetsFor(via, ['.claude']), ['.claude']);
+    const viaItems = moduleActions(via, ['.claude']).map((a) => a.item).sort();
+    assert.ok(viaItems.length > 0);
+    assert.deepEqual(viaItems, moduleActions(real, ['.claude']).map((a) => a.item).sort());
+
+    // A link to a file, a link that leads nowhere, and a loop: refused, never planned as an empty folder.
+    fs.writeFileSync(path.join(base, 'file'), 'x');
+    fs.symlinkSync(path.join(base, 'file'), path.join(base, 'to-file'));
+    fs.symlinkSync(path.join(base, 'gone'), path.join(base, 'dangling'));
+    fs.symlinkSync(path.join(base, 'loop-b'), path.join(base, 'loop-a'));
+    fs.symlinkSync(path.join(base, 'loop-a'), path.join(base, 'loop-b'));
+    for (const name of ['to-file', 'dangling', 'loop-a']) {
+      const root = path.join(base, name);
+      for (const call of [
+        () => detectedIdeTargetStateFor(root),
+        () => safeIdeTargetsFor(root, ['.claude']),
+        () => moduleActions(root, ['.claude']),
+      ]) assert.throws(call, /not a directory/, name);
+    }
+    assert.equal(fs.existsSync(path.join(base, 'gone')), false, 'nothing was made through the dangling link');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
 test('detection counts an ARMED hook entry as an install, so an upgrade does not drop it (E11 review)', () => {
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-detect-'));
   try {
