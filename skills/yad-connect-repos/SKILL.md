@@ -208,6 +208,11 @@ Netlify, a GitLab review app) can record its address pattern as `preview_url`, f
 pattern, review steps ask the platform for the PR's deployment, and else say the design check ran
 locally only.
 
+**A new default branch (#738).** When a registered repo's trunk moves to another branch, change it with
+`yad repo branch <repo> <branch>`, not by hand (`setup --add-repo` skips a registered repo). Run it only
+when the person asked for that change. It writes `default_branch` and lists the platform steps that stay
+the person's.
+
 ### Step 5 — Report
 Report the connected repo, its `platform`, the pack + code-map paths, the secret-scan result, and that
 the Shape phases will now load this repo's code-map. Nothing auto-advances; this is setup.

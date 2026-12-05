@@ -255,6 +255,8 @@ export const COMMAND_CLASS = {
   'repo sync': { class: 'local-write' },
   'repo clone': { class: 'local-write' },
   'repo preview': { class: 'local-write' },
+  // #738: writes one field of .sdlc/repos.json (or only shows it); commits nothing, changes nothing on the platform.
+  'repo branch': { class: 'local-write' },
   'risk-map check': { class: 'read' },
   'risk-map draft': { class: 'local-write' },
   'codeowners check': { class: 'read' },

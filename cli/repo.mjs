@@ -1,4 +1,4 @@
-// `yad repo list|refresh|pack|sync|clone|preview` — connected-repo maintenance as explicit HUMAN decisions.
+// `yad repo list|refresh|pack|sync|clone|preview|branch` — connected-repo maintenance as explicit HUMAN decisions.
 // list/refresh: staleness of the cached code-context pack (HEAD != syncedHead). Skill steps no longer
 // silently repack a stale repo; they flag it and point here. (`yad check --fix` refreshes too — also
 // human-invoked.) sync: switch every connected repo to its registry default_branch and fast-forward
@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { c, log, ok, info, warn, hand, fail, writeJSON, run, has } from './lib.mjs';
 import { PROJECT_FILES } from './manifest.mjs';
-import { judgeRepo, cloneMissingRepos, reportClones, readRegistry, codeContextPathOk, CODE_CONTEXT_DIR, runnable, shown } from './workspace.mjs';
+import { judgeRepo, cloneMissingRepos, reportClones, readRegistry, codeContextPathOk, CODE_CONTEXT_DIR, runnable, notRunnableWhy, shown } from './workspace.mjs';
 import { gitHead, packRepo, runRepomix } from './setup.mjs';
 import { publishCodeContext, publishTarget, packOf, codeMapOf } from './repo-publish.mjs';
 import { PREVIEW_KEY, patternProblems } from './preview.mjs';
@@ -52,19 +52,23 @@ const currentBranch = (cwd) => { const r = git(cwd, 'rev-parse', '--abbrev-ref',
 // name is handed to `git fetch` and `git checkout`: `--upload-pack=<command>` would run a command. So a
 // recorded name must be a valid `refs/heads/<name>` (which also rules out `@{-1}`) and must not start
 // with `-` or `+` (a forced refspec); anything else is null.
+// `HEAD` and `@` pass `check-ref-format` but name the current commit to every git command after, and a name
+// under `refs/` is a full ref, not a branch: none of them is a branch to switch to or to base a PR/MR on (#738).
+const branchNameOk = (cwd, b) => typeof b === 'string' && !!b && !/^[-+]/.test(b) && b !== 'HEAD' && b !== '@'
+  && !b.startsWith('refs/') && git(cwd, 'check-ref-format', `refs/heads/${b}`).ok;
 function defaultBranch(cwd, repo) {
   if (repo.default_branch != null && repo.default_branch !== '') {
     const b = repo.default_branch;
-    return typeof b === 'string' && !/^[-+]/.test(b) && git(cwd, 'check-ref-format', `refs/heads/${b}`).ok ? b : null;
+    return branchNameOk(cwd, b) ? b : null;
   }
   // origin/HEAD is what the remote says — the remote the registry chose — so it passes the same test.
   const r = git(cwd, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD');
   if (!r.ok || !r.stdout) return 'main';
   const b = r.stdout.replace(/^origin\//, '');
-  return !/^[-+]/.test(b) && git(cwd, 'check-ref-format', `refs/heads/${b}`).ok ? b : null;
+  return branchNameOk(cwd, b) ? b : null;
 }
 
-export async function runRepo(root, { action = 'list', name, pattern, clear = false, today, push = false, allowBranch = false, include, logs = false, out, max } = {}) {
+export async function runRepo(root, { action = 'list', name, pattern, branch, clear = false, today, push = false, allowBranch = false, include, logs = false, out, max } = {}) {
   const { regPath, registry, problem } = load(root);
   // A refresh that stops here published nothing, and says so as every refused refresh does (`published: null`).
   if (problem) { fail(`${problem} — fix it in the Product and re-run`); process.exitCode = 1; return { action, repos: [], ...(action === 'refresh' ? { refreshed: 0, published: null, next: [] } : {}) }; }
@@ -256,6 +260,8 @@ export async function runRepo(root, { action = 'list', name, pattern, clear = fa
 
   if (action === 'preview') return previewAction(root, entries, regPath, registry, { name, pattern, clear, push });
 
+  if (action === 'branch') return branchAction(root, entries, regPath, registry, { name, branch, push, clear });
+
   if (action === 'pack') return packAction(root, entries, { name, include, logs, out, push });
 
   // EP-foundation-first-epic-S03: read-only, from each clone's HEAD. A repo it cannot read is a row with
@@ -271,7 +277,7 @@ export async function runRepo(root, { action = 'list', name, pattern, clear = fa
     return { repos: featuresJSON(rows) };
   }
 
-  fail(`unknown repo action: ${action} (list | refresh | pack | sync | clone | preview | features)`);
+  fail(`unknown repo action: ${action} (list | refresh | pack | sync | clone | preview | branch | features)`);
   process.exitCode = 1;
   return { action };
 }
@@ -352,6 +358,85 @@ function outProblem(out) {
   if (parts.includes('.git')) return 'is inside a .git folder';
   if (parts.includes('.sdlc')) return 'is inside a .sdlc folder (yad\'s own records; with no -o, the pack goes to the Product\'s code-context)';
   return null;
+}
+
+// `yad repo branch <name> [<branch>]` (#738): show or change the default branch the registry records for one
+// repo — the base of its task PRs/MRs (`resolveBaseBranch`), the branch `yad repo sync` switches to, and the
+// branch the gates compare with. `setup --add-repo` skips a registered repo, so a team that moved its trunk
+// had to edit .sdlc/repos.json by hand. One field is written, as `preview` writes one; nothing is committed,
+// and nothing on the platform changes: the steps that are the person's are listed after.
+function branchAction(root, entries, regPath, registry, { name, branch, push, clear }) {
+  const usage = 'yad repo branch <name> [<branch>]';
+  // Every answer has the same three fields (null where there is no value), plus what a show found.
+  const done = (extra) => ({ action: 'branch', name: name ?? null, previous: null, default_branch: null, changed: false, ...extra });
+  const no = (msg, extra = {}) => { fail(msg); process.exitCode = 1; return done(extra); };
+  if (push) return no(`--push does not apply to \`yad repo branch\` — it writes ${PROJECT_FILES.reposRegistry}; commit that in the Product`);
+  if (clear) return no(`--clear does not apply to \`yad repo branch\` — give the branch to record (${usage})`);
+  if (!name) return no(`usage: ${usage}`);
+  const matches = entries.filter((r) => r.name === name);
+  if (!matches.length) return no(`unknown repo: ${shown(name)}`);
+  if (matches.length > 1) return no(`${matches.length} entries in ${PROJECT_FILES.reposRegistry} are named ${shown(name)} — fix the registry first`);
+  const repo = matches[0];
+  // What is stored, as `yad repo sync` reads it: none, a usable branch, or a value it skips.
+  const raw = repo.default_branch;
+  const stored = raw == null || raw === '' ? null : raw;
+  const recorded = stored !== null && branchNameOk(root, stored) ? stored : null;
+  const said = (v) => shown(typeof v === 'string' ? v : JSON.stringify(v));
+  // Cloned here and safe to run git in: only then is its remote's last-fetched state read (never the network).
+  const j = judgeRepo(root, repo);
+  const cwd = runnable(j) ? path.resolve(root, repo.path) : null;
+
+  if (branch === undefined) {
+    if (recorded) {
+      ok(`${shown(name)} — default branch ${shown(recorded)} (recorded in ${PROJECT_FILES.reposRegistry})`);
+      return done({ default_branch: recorded });
+    }
+    if (stored !== null) {
+      warn(`${shown(name)} records ${said(stored)} as its default branch, which is not a branch name git accepts — \`yad repo sync\` skips it; set it again with \`${usage}\``);
+      return done({ invalid: true });
+    }
+    // None recorded: `yad repo sync` uses the clone's origin/HEAD, else main; `yad open-pr` asks the platform first.
+    let syncs = null;
+    if (cwd) {
+      const h = git(cwd, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD');
+      const b = h.ok && h.stdout ? h.stdout.replace(/^origin\//, '') : null;
+      syncs = b === null ? { branch: 'main', source: 'fallback' } : branchNameOk(cwd, b) ? { branch: b, source: 'origin-head' } : null;
+    }
+    const where = syncs === null
+      ? (cwd ? 'its origin/HEAD here is not a branch name git accepts, so `yad repo sync` skips it' : '`yad repo sync` uses the clone\'s origin/HEAD, else main')
+      : `\`yad repo sync\` uses ${shown(syncs.branch)} (${syncs.source === 'origin-head' ? 'its origin/HEAD here' : 'no origin/HEAD here, so main'})`;
+    info(`${shown(name)} has no default branch recorded — ${where}; \`yad open-pr\` asks the platform for its default first. Record one with \`${usage}\``);
+    return done({ used: syncs?.branch ?? null, source: syncs?.source ?? null });
+  }
+
+  const previous = stored;
+  // The name is handed to `git fetch`/`git checkout` later (`yad repo sync`): the same test `defaultBranch` makes.
+  if (!branchNameOk(root, branch)) {
+    return no(`${shown(String(branch))} is not a branch name git accepts (nor HEAD, @ or a refs/ path) — nothing written`, { previous, default_branch: recorded });
+  }
+  // Never through a `.sdlc` the Product commits as a link (as `refresh`): the write would land where it points.
+  let sdlcLinked = false;
+  try { sdlcLinked = fs.lstatSync(path.dirname(regPath)).isSymbolicLink(); } catch { /* not there */ }
+  if (sdlcLinked) return no(`${path.dirname(PROJECT_FILES.reposRegistry)} in the Product is a link — ${PROJECT_FILES.reposRegistry} was not written`, { previous, default_branch: recorded });
+  if (previous === branch) {
+    info(`${shown(name)} already records ${shown(branch)} as its default branch`);
+    return done({ previous, default_branch: branch });
+  }
+  // As last fetched here: no network call. A branch not seen yet is written anyway (it may be pushed later).
+  if (!cwd) info(`${shown(name)}: ${shown(branch)} was not checked against its origin — ${notRunnableWhy(j)}`);
+  else if (!git(cwd, 'remote', 'get-url', 'origin').ok) info(`${shown(name)}: ${shown(branch)} was not checked — its clone here has no origin remote`);
+  else if (!git(cwd, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`).ok) {
+    warn(`${shown(name)}'s origin has no branch ${shown(branch)} (as last fetched here) — written anyway; push it, or \`git fetch\` and check the name`);
+  }
+  repo.default_branch = branch;
+  writeJSON(regPath, registry);
+  ok(`${shown(name)} — default branch ${previous !== null ? `${said(previous)} → ` : ''}${shown(branch)}`);
+  hand(`commit ${PROJECT_FILES.reposRegistry} in the Product so the team shares it; task PRs/MRs in ${shown(name)} now go to ${shown(branch)}`);
+  hand(`then \`yad repo sync\` switches this machine's clone of ${shown(name)} to ${shown(branch)}`);
+  hand(`yad does not change the platform — the person does: make ${shown(branch)} the repo's default branch there, and protect it as the old one was (yad ci check reads that)`);
+  hand(`if the platform's default branch stays another branch, set the CI variable YAD_TRUNK to ${shown(branch)} so yad's update guard checks pushes to it`);
+  hand(`if CodeRabbit reviews this repo and ${shown(branch)} is not the platform's default branch, list it under reviews.base_branches in .coderabbit.yaml`);
+  return done({ previous, default_branch: branch, changed: true });
 }
 
 // `yad repo preview <name> [<pattern>] [--clear]` (#359): show, set or clear the repo's preview address
