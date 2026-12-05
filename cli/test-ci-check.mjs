@@ -1192,3 +1192,113 @@ test('#433 GitLab: merge trains are a gap, merged-results pipelines are supporte
     assert.equal(app['merge-trains'].status, 'ok', 'trains are asked in solo mode too');
   } finally { done(solo); }
 });
+
+test('#731: yad doctor and yad check warn when GitLab\'s root CI file leaves out yad\'s jobs, offline', async () => {
+  const { ciIncludeFindings } = await import('./ci-check.mjs');
+  const { ciIncludeChecks } = await import('./doctor.mjs');
+  const doctorRows = (root) => { const checks = []; ciIncludeChecks(checks, root); return checks; };
+  const yadCheck = (root) => spawnSync(process.execPath, [path.join(ROOT, 'bin/yad.mjs'), 'check'], { cwd: root, env: { ...process.env, NO_COLOR: '1', YAD_PLATFORM_READ: '0' }, encoding: 'utf8' });
+  const w = workspace({ platform: 'gitlab', include: false });
+  try {
+    // No root CI file anywhere: GitLab runs none of yad's jobs, in the Product or the code repo.
+    const none = ciIncludeFindings(w.root);
+    assert.deepEqual(none.map((f) => [f.name, f.status, f.noRoot]), [['Product', 'gap', true], ['app', 'gap', true]]);
+    assert.equal(none[1].assumed, '.gitlab-ci.yml');
+    const rows = doctorRows(w.root);
+    assert.deepEqual(rows.map((x) => [x.id, x.status]), [['ci-include', 'warn'], ['ci-include', 'warn']]);
+    assert.match(rows[1].message, /^app: there is no \.gitlab-ci\.yml, so GitLab runs none of yad's jobs/);
+    assert.match(rows[1].hint, /create \.gitlab-ci\.yml with a top-level `include:`/);
+    assert.match(rows[1].hint, /yad assumed GitLab reads \.gitlab-ci\.yml/);
+
+    // One fragment left out of the code repo's file: named, with the line to add.
+    const app = path.join(w.root, '../app');
+    const frags = fs.readdirSync(path.join(app, '.gitlab/ci')).map((f) => `.gitlab/ci/${f}`);
+    assert.ok(frags.includes('.gitlab/ci/yad-checks.yml'));
+    const rest = frags.filter((f) => f !== '.gitlab/ci/yad-checks.yml');
+    put(path.join(app, '.gitlab-ci.yml'), `include:\n${rest.map((f) => `  - local: '${f}'\n`).join('')}`);
+    const partial = ciIncludeFindings(w.root).find((f) => f.name === 'app');
+    assert.equal(partial.status, 'gap');
+    assert.deepEqual(partial.lines, ["- local: '.gitlab/ci/yad-checks.yml'"]);
+    const row = doctorRows(w.root).find((x) => x.message.startsWith('app:'));
+    assert.match(row.message, /does not include \.gitlab\/ci\/yad-checks\.yml/);
+    assert.match(row.hint, /under the top-level `include:` of \.gitlab-ci\.yml \(add the key if there is none\), add - local: '\.gitlab\/ci\/yad-checks\.yml'/);
+    const out = yadCheck(w.root);
+    assert.match(out.stdout + out.stderr, /app: \.gitlab-ci\.yml does not include \.gitlab\/ci\/yad-checks\.yml/);
+    assert.match(out.stdout + out.stderr, /add: - local: '\.gitlab\/ci\/yad-checks\.yml'/);
+    assert.match(out.stdout + out.stderr, /yad ci check` gives the full steps \(yad assumed GitLab reads \.gitlab-ci\.yml\)/);
+
+    // Included only under its own rules: not known, never a gap — an `ok` in doctor, with the hint shown.
+    put(path.join(app, '.gitlab-ci.yml'), `include:\n${rest.map((f) => `  - local: '${f}'\n`).join('')}  - local: '.gitlab/ci/yad-checks.yml'\n    rules:\n      - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n`);
+    const gated = ciIncludeFindings(w.root).find((f) => f.name === 'app');
+    assert.equal(gated.status, 'unknown');
+    const gatedRow = doctorRows(w.root).find((x) => x.message.startsWith('app:'));
+    assert.equal(gatedRow.status, 'ok');
+    assert.equal(gatedRow.alwaysHint, true);
+    assert.match(gatedRow.hint, /yad assumed GitLab reads \.gitlab-ci\.yml/);
+    assert.match(yadCheck(w.root).stderr + yadCheck(w.root).stdout, /app: .*only under its own `rules:`.*`yad ci check` reads more/);
+
+    // A flow-style include is not read: not known either.
+    put(path.join(app, '.gitlab-ci.yml'), `include: [${frags.map((f) => `'${f}'`).join(', ')}]\n`);
+    assert.equal(ciIncludeFindings(w.root).find((f) => f.name === 'app').status, 'unknown');
+
+    // Every fragment included, in both: nothing new.
+    for (const dir of [w.root, app]) {
+      const all = fs.readdirSync(path.join(dir, '.gitlab/ci')).map((f) => `.gitlab/ci/${f}`);
+      put(path.join(dir, '.gitlab-ci.yml'), `include:\n${all.map((f) => `  - local: '${f}'\n`).join('')}`);
+    }
+    assert.deepEqual(ciIncludeFindings(w.root), []);
+    assert.deepEqual(doctorRows(w.root), []);
+    assert.doesNotMatch(yadCheck(w.root).stderr + yadCheck(w.root).stdout, /does not include|GitLab runs none/);
+  } finally { done(w); }
+
+  // Each guard alone stops a finding: fragments on disk and no root CI file, in every case below.
+  const fragsInto = (dir) => { for (const f of ['yad-checks.yml', 'yad-update-guard.yml']) put(path.join(dir, '.gitlab/ci', f), 'x: 1\n'); };
+  // A GitHub entry whose folder holds GitLab fragments: GitHub has no root file to include them.
+  const g = workspace({ platform: 'gitlab', include: false, repos: [{ name: 'gh', path: '../gh', platform: 'github', git_url: 'git@github.com:acme/gh.git' }] });
+  try {
+    fragsInto(path.join(g.root, '../gh'));
+    assert.deepEqual(ciIncludeFindings(g.root).map((f) => f.name), ['Product']);
+  } finally { done(g); }
+  // A Product that keeps its ledger locally: yad wires none of its CI, even with fragments on disk.
+  const local = workspace({ platform: 'gitlab', include: false, product: { ledger: 'local' } });
+  try {
+    fragsInto(local.root);
+    assert.deepEqual(ciIncludeFindings(local.root).map((f) => f.name), ['app']);
+  } finally { done(local); }
+  // A repo path that is a link to the clone: the plan refuses it, so it is not read, and nothing crashes.
+  const linked = workspace({ platform: 'gitlab', include: false, repos: [{ name: 'via', path: '../via', platform: 'gitlab', git_url: 'git@gitlab.com:acme/via.git' }], clone: false });
+  try {
+    const real = path.join(linked.T, 'real');
+    fs.mkdirSync(real);
+    execFileSync('git', ['init', '-q'], { cwd: real, env: { ...process.env, ...GIT_ENV } });
+    fragsInto(real);
+    fs.symlinkSync(real, path.join(linked.T, 'via'));
+    assert.deepEqual(ciIncludeFindings(linked.root).map((f) => f.name), ['Product']);
+  } finally { done(linked); }
+  // A folder inside another checkout (a monorepo): its CI file is the outer repo's, so it is not read here.
+  const mono = workspace({ platform: 'gitlab', include: false, repos: [{ name: 'web', path: 'apps/web', platform: 'gitlab', git_url: 'git@gitlab.com:acme/p.git' }], clone: false });
+  try {
+    fragsInto(path.join(mono.root, 'apps/web'));
+    assert.deepEqual(ciIncludeFindings(mono.root).map((f) => f.name), ['Product']);
+  } finally { done(mono); }
+  // The Product registered as its own code repo: one CI file, one finding.
+  const self = workspace({ platform: 'gitlab', include: false, repos: [{ name: 'self', path: '.', platform: 'gitlab', git_url: 'git@gitlab.com:acme/p.git' }], clone: false });
+  try { assert.equal(ciIncludeFindings(self.root).length, 1); } finally { done(self); }
+
+  // A fragment not on disk is the "files missing" finding, not a line to include — unless this run writes it.
+  const gone = workspace({ platform: 'gitlab', include: false });
+  try {
+    const app = path.join(gone.root, '../app');
+    fs.rmSync(path.join(app, '.gitlab/ci/yad-checks.yml'));
+    const without = ciIncludeFindings(gone.root).find((f) => f.name === 'app');
+    assert.ok(!without.lines.includes("- local: '.gitlab/ci/yad-checks.yml'"));
+    const planned = ciIncludeFindings(gone.root, { planned: true }).find((f) => f.name === 'app');
+    assert.ok(planned.lines.includes("- local: '.gitlab/ci/yad-checks.yml'"));
+  } finally { done(gone); }
+  // A fresh GitLab workspace: `yad check --fix` writes the fragments and says, in that run, that nothing includes them.
+  const fresh = workspace({ platform: 'gitlab', wire: false });
+  try {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/yad.mjs'), 'check', '--fix'], { cwd: fresh.root, env: { ...process.env, NO_COLOR: '1', YAD_PLATFORM_READ: '0' }, encoding: 'utf8' });
+    assert.match(r.stdout + r.stderr, /app: there is no \.gitlab-ci\.yml, so GitLab runs none of yad's jobs/);
+  } finally { done(fresh); }
+});

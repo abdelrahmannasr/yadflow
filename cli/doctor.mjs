@@ -35,6 +35,7 @@ import { signingDoctorLine } from './signing.mjs';
 import { localSetupWaiting, localSetupFixHint } from './local-setup.mjs';
 import { nodePins, satisfies, nodeFix, dockerReasons, dockerState, glabConfigs } from './machine.mjs';
 import { allStoryFrames, FRAMES_KEY } from './story-frames.mjs';
+import { ciIncludeFindings } from './ci-check.mjs';
 import { previewPattern, PREVIEW_KEY } from './preview.mjs';
 import { readBrand, contrastProblems, brandPath, sourceFingerprint, BRAND_FILE } from './brand.mjs';
 
@@ -905,7 +906,24 @@ export function projectChecks(checks, root, { headCount = null } = {}) {
   }
 
   ciTagsChecks(checks, root, productConfig, registry);
+  ciIncludeChecks(checks, root);
   return { productConfig, registry };
+}
+
+// GitLab runs yad's jobs only when the root CI file includes their fragments (#731). The same test as
+// `yad ci check`, offline: it assumes GitLab reads `.gitlab-ci.yml`, and says so. A gap warns; a file whose
+// include yad cannot read is `ok` with its hint shown, since a custom setup may well run the jobs.
+export function ciIncludeChecks(checks, root) {
+  for (const f of ciIncludeFindings(root)) {
+    const where = f.kind === 'product' ? 'the Product' : f.name;
+    if (f.status === 'gap') {
+      check(checks, 'ci-include', 'project', 'warn', `${where}: ${f.message}`,
+        `${f.noRoot ? `create ${f.file} with a top-level \`include:\` that lists` : `under the top-level \`include:\` of ${f.file} (add the key if there is none), add`} ${f.lines.join(', ')}, through a pull request — \`yad ci check\` gives the full steps (yad assumed GitLab reads ${f.assumed}; \`yad ci check\` asks GitLab)`);
+    } else {
+      check(checks, 'ci-include', 'project', 'ok', `${where}: ${f.message}`,
+        `${f.steps[0]} (yad assumed GitLab reads ${f.assumed})`, { alwaysHint: true });
+    }
+  }
 }
 
 // GitLab CI runner tags and Node line: the wired fragments run docker-image jobs. On instances whose

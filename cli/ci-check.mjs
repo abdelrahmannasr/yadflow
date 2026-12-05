@@ -120,6 +120,83 @@ function missingIncludes(dir, fragments, ciPath) {
   return { noRoot: false, file, missing: fragments.filter((f) => !included.has(f) && !gated.has(f)), gated: fragments.filter((f) => !included.has(f) && gated.has(f)) };
 }
 
+// The fragments yad wired that are on disk here (a missing one is the "files missing" finding instead).
+const gitlabFragments = (ci) => ci.filter((a) => a.item.startsWith('.gitlab/ci/') && !['missing', 'new'].includes(a.status)).map((a) => a.item);
+
+// Whether the root pipeline includes yad's fragments: null when it does (or there are none), else a finding —
+// `gap` (with the lines to add) or `unknown` (with why). `ciPath` is the CI file setting as for
+// `missingIncludes`. One test for `yad ci check`, `yad doctor` and `yad check` (#731).
+function includeFinding(dir, fragments, ciPath) {
+  if (!fragments.length) return null;
+  const inc = missingIncludes(dir, fragments, ciPath);
+  if (inc.unreadable) {
+    return {
+      status: 'unknown', file: null, lines: [],
+      message: `${forTerminal(inc.unreadable)}, so whether it includes yad's jobs is not known here`,
+      steps: ['Check that the pipeline of a merge request runs yad\'s jobs (their names start with yad-).'],
+    };
+  }
+  if (inc.gated.length && !inc.missing.length) {
+    return {
+      status: 'unknown', file: inc.file, lines: [],
+      message: `${forTerminal(inc.file)} includes ${few(inc.gated.map(forTerminal))} only under its own \`rules:\`, so whether GitLab runs those jobs depends on a condition yad does not read`,
+      steps: ['Include yad\'s files with no `rules:` of their own, or check that the pipeline of every merge request runs yad\'s jobs.'],
+    };
+  }
+  if (!inc.missing.length) return null;
+  const file = forTerminal(inc.file);
+  const lines = inc.missing.map((f) => `- local: '${forTerminal(f)}'`);
+  return {
+    status: 'gap', file: inc.file, lines, noRoot: !!inc.noRoot,
+    message: inc.noRoot
+      ? `there is no ${file}, so GitLab runs none of yad's jobs`
+      : `${file} does not include ${few(inc.missing.map(forTerminal))}, so GitLab does not run those jobs (as ${file} is on disk here)`,
+    steps: [inc.noRoot
+      ? `Create ${file}, through a pull request, with a top-level \`include:\` key and these lines under it, each indented two spaces:`
+      : `In ${file}, through a pull request: under its top-level \`include:\` (add the key if there is none), add these lines as list items, at the same indent as any items already there. If \`include:\` is not a list yet, first make it one without changing what it includes: move its value, exactly as written (quotes and braces too), to the first list item — a value on the key's own line goes on the next line after \`- \` (\`include: 'a.yml'\` becomes \`include:\` then \`  - 'a.yml'\`); a map spread over several lines gets \`- \` before its first line, and every other line of it moves two more spaces in.`,
+    ...lines,
+    'If it is included another way (a nested or remote include), yad cannot see it: check the pipeline of a merge request runs yad\'s jobs.'],
+  };
+}
+
+// The include test for every GitLab repo here, with no platform call (#731): `yad doctor` and `yad check` run
+// offline, so they assume GitLab reads `.gitlab-ci.yml` (`assumed`); `yad ci check` asks GitLab. A repo not
+// cloned here, a GitHub repo, or a Product with no CI of yad's is skipped. So is a folder inside another git
+// checkout (a monorepo's `apps/web`): its CI file is the outer repo's, which names the fragments by a longer
+// path. One CI file is tested once. `planned` also counts the fragments this run is about to write (`yad
+// check --fix`, `yad update`), so the person hears about them in that run. Each finding is `gap` or `unknown`.
+export function ciIncludeFindings(root, { planned = false } = {}) {
+  const out = [];
+  const seen = new Set();
+  for (const t of ciTargets(root).targets) {
+    if (t.target.platform !== 'gitlab') continue;
+    let dir = root;
+    let actions;
+    if (t.kind === 'product') {
+      if (!t.wired) continue;
+      actions = productActions(root);
+    } else {
+      if (!(typeof t.entry.path === 'string' && t.entry.path && runnable(judgeRepo(root, t.entry)))) continue;
+      dir = path.resolve(root, t.entry.path);
+      // A path the plan refuses (a link to the clone): not read here, and never a crash of doctor or check.
+      try { actions = repoActions(root, t.entry); } catch { continue; }
+    }
+    const top = run('git', ['rev-parse', '--show-toplevel'], { cwd: dir });
+    let real = dir;
+    try { real = fs.realpathSync(dir); } catch { /* read as given */ }
+    if (top.ok && path.resolve(top.stdout.trim()) !== real) continue;
+    if (seen.has(real)) continue;
+    seen.add(real);
+    const ci = actions.filter((a) => isCiItem(a.item));
+    const fragments = planned
+      ? ci.filter((a) => a.item.startsWith('.gitlab/ci/')).map((a) => a.item)
+      : gitlabFragments(ci);
+    const f = includeFinding(dir, fragments, '');
+    if (f) out.push({ name: t.name, kind: t.kind, assumed: '.gitlab-ci.yml', ...f });
+  }
+  return out;
+}
+
 // yad's CI files, from the same plan `yad check` makes. Nothing is written. The files are read on disk here:
 // CI reads them from the branch, so they must be committed too.
 function filesRow(add, root, t, s) {
@@ -184,33 +261,12 @@ function filesRow(add, root, t, s) {
   // GitLab: the fragments are on disk; the root pipeline must include them, or no yad job runs.
   let noInclude = false;
   if (t.target.platform === 'gitlab') {
-    const fragments = ci.filter((a) => a.item.startsWith('.gitlab/ci/') && !missing.includes(forTerminal(a.item))).map((a) => a.item);
     // The setting counts only as GitLab gave it: absent (not read, or left out of the answer) is not "empty".
     const ciPath = s.project && Object.hasOwn(s.project, 'ci_config_path') ? (s.project.ci_config_path ?? '') : undefined;
-    const inc = fragments.length ? missingIncludes(dir, fragments, ciPath) : { missing: [] };
-    if (inc.unreadable) {
+    const f = includeFinding(dir, gitlabFragments(ci), ciPath);
+    if (f) {
       noInclude = true;
-      add('files', 'unknown', `${forTerminal(inc.unreadable)}, so whether it includes yad's jobs is not known here`, {
-        actor: 'agent', steps: ['Check that the pipeline of a merge request runs yad\'s jobs (their names start with yad-).'],
-      });
-    } else if (inc.gated.length && !inc.missing.length) {
-      noInclude = true;
-      add('files', 'unknown', `${forTerminal(inc.file)} includes ${few(inc.gated.map(forTerminal))} only under its own \`rules:\`, so whether GitLab runs those jobs depends on a condition yad does not read`, {
-        actor: 'agent', steps: ['Include yad\'s files with no `rules:` of their own, or check that the pipeline of every merge request runs yad\'s jobs.'],
-      });
-    } else if (inc.missing.length) {
-      noInclude = true;
-      const file = forTerminal(inc.file);
-      add('files', 'gap', inc.noRoot
-        ? `there is no ${file}, so GitLab runs none of yad's jobs`
-        : `${file} does not include ${few(inc.missing.map(forTerminal))}, so GitLab does not run those jobs (as ${file} is on disk here)`, {
-        actor: 'agent',
-        steps: [inc.noRoot
-          ? `Create ${file}, through a pull request, with a top-level \`include:\` key and these lines under it, each indented two spaces:`
-          : `In ${file}, through a pull request: under its top-level \`include:\` (add the key if there is none), add these lines as list items, at the same indent as any items already there. If \`include:\` is not a list yet, first make it one without changing what it includes: move its value, exactly as written (quotes and braces too), to the first list item — a value on the key's own line goes on the next line after \`- \` (\`include: 'a.yml'\` becomes \`include:\` then \`  - 'a.yml'\`); a map spread over several lines gets \`- \` before its first line, and every other line of it moves two more spaces in.`,
-          ...inc.missing.map((f) => `- local: '${forTerminal(f)}'`),
-          'If it is included another way (a nested or remote include), yad cannot see it: check the pipeline of a merge request runs yad\'s jobs.'],
-      });
+      add('files', f.status, f.message, { actor: 'agent', steps: f.steps });
     }
   }
   if (!missing.length && !outdated.length && !modified.length && !other.length && !noInclude) {
