@@ -72,6 +72,19 @@ fi
 # from this branch's commits: `git log BASE..HEAD` (three dots in `log` would add the base's commits
 # too). The CHANGE is what merging the branch into the base makes it — the block below.
 RANGE="${BASE}..HEAD"
+
+# --- catch-up hint (byte-identical in spec-link / verified-commits / contract-check, #737) ---
+# Said after a FAIL when the range holds commits a merge brought in: the second parent of a merge is in the
+# range. That is how an old long-lived branch looks. A merge of the base brings in none. Read up to the tip of
+# the source branch, so the merges a platform makes to test a PR/MR are left out. It changes no result.
+catch_up_hint() {
+  _tip="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-HEAD}"
+  case "${GITHUB_REF:-}" in refs/pull/*/merge) [ "$(git rev-parse HEAD)" != "${GITHUB_SHA:-}" ] || _tip="HEAD^2" ;; esac
+  if git rev-list --parents "${BASE}..${_tip}" 2>/dev/null | awk '{ own[$1]; for (i = 3; i <= NF; i++) from[$i] } END { for (c in from) if (c in own) exit 0; exit 1 }'; then
+    echo "  -> This branch holds merged commits. Landing an old long-lived branch once? What works today: https://github.com/abdelrahmannasr/yadflow/blob/main/docs/GATES.md#landing-an-old-long-lived-branch-once"
+  fi
+  return 0
+}
 # What this branch changes is what MERGING it into BASE would change (#363 reviews 1, 3 and 4). A diff
 # from the base's TIP (two dots) blamed the branch for what the base did after it split off. A diff from
 # the merge base missed two things the real merge does: with several merge bases it reads from ONE, so a
@@ -98,6 +111,7 @@ if [ "$_mt" = 0 ] && [ -n "$DIFF_TO" ] && git rev-parse --verify --quiet "${DIFF
   [ "$_mb_count" = 1 ] || echo "note [contract-check]: '${BASE}' and HEAD have ${_mb_count} merge bases — the change is read as the merge into ${BASE} makes it."
 elif [ "$_mt" = 1 ]; then
   echo "FAIL [contract-check]: this branch does not merge cleanly into ${BASE}, so what it changes there cannot be read. Merge ${BASE} into the branch, resolve the conflicts, then push again."
+  catch_up_hint
   exit 1
 elif [ "$_mt" != 129 ]; then
   echo "FAIL [contract-check]: git could not build the merge of this branch into ${BASE} (git merge-tree exit ${_mt}) — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
@@ -1092,6 +1106,7 @@ QSTORIES
   echo "     gate, move the surface change to a new epic on the classic route,"
   echo "     re-run yad-spec, then implement with Contract-Change: yes (\`yad commit --contract-change\` adds"
   echo "     the trailer). The surface is never widened from inside a code repo."
+  catch_up_hint
   exit 1
 fi
 while IFS= read -r story; do
@@ -1279,6 +1294,7 @@ EOF
 
 if [ "$rc" != 0 ]; then
   echo "FAIL [contract-check]: a changed slice pins a stale or absent contract lock, or reads its Product from a place this PR chose (see above) — the surface was not proven re-locked upstream for every story in this diff."
+  catch_up_hint
   exit 1
 fi
 
