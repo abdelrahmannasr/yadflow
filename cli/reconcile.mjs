@@ -21,6 +21,7 @@ import { gitHead, packRepo } from './setup.mjs';
 import { judgedRepos, codeContextPathOk } from './workspace.mjs';
 import { groupByRoot, commitUpdates, openUpdatePrs, repoLabel, updatePrBlocker, updateTargets, HELD_KINDS, ignoreFileLines, ignoreRules } from './update-commit.mjs';
 import { createPr } from './platform.mjs';
+import { ciIncludeFindings } from './ci-check.mjs';
 import { hasSiblingRepo, workspaceFileState, writeWorkspaceFile, WORKSPACE_FILE } from './find-product.mjs';
 import { offerToolbox } from './toolbox.mjs';
 import { localSetupActions, localSetupSection } from './local-setup.mjs';
@@ -171,6 +172,16 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
   // A hook yad may not write (someone else's, or a hooks folder a tool manages) has no action; say so.
   const gitHookNote = gitHookAdvice(gitHookState(root));
   if (gitHookNote) warn(gitHookNote);
+  // GitLab runs yad's jobs only when the root CI file includes them (#731): the files above can all be current
+  // while no job runs. Offline, as `yad doctor` reads it; `yad ci check` asks GitLab which file it reads.
+  for (const f of ciIncludeFindings(root, { planned: fix })) {
+    const where = f.kind === 'product' ? 'the Product' : f.name;
+    if (f.status === 'gap') {
+      warn(`${forTerminal(where)}: ${f.message}`);
+      for (const l of f.lines) hand(`${f.noRoot ? 'create' : 'under the top-level `include:` (add the key if there is none) of'} ${forTerminal(f.file)}${f.noRoot ? ' with' : ', add'}: ${l}`);
+      hand(`\`yad ci check\` gives the full steps (yad assumed GitLab reads ${f.assumed})`);
+    } else info(`${forTerminal(where)}: ${f.message} — yad assumed GitLab reads ${f.assumed}; \`yad ci check\` reads more`);
+  }
   // The pull notice is a convenience, not a guard: its one line for a hook yad left alone only on --fix/update.
   const noticeNote = fix ? localSetupNoticeAdvice(root) : null;
   if (noticeNote) info(noticeNote);
