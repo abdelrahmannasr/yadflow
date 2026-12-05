@@ -475,6 +475,100 @@ test('yad repo preview: show, set, refuse a bad pattern, clear', () => {
   } finally { done(P, bare); }
 });
 
+test('yad repo branch: show, change one field, refuse bad input, warn on an unfetched branch (#738)', () => {
+  const { P, R, bare } = productWithRepo({ preview_url: 'https://pr-{pr}.x.dev' });
+  try {
+    const file = path.join(P, '.sdlc/repos.json');
+    const reg = () => JSON.parse(fs.readFileSync(file, 'utf8')).repos[0];
+    const own = (out) => { const j = JSON.parse(out); return Object.fromEntries(['action', 'name', 'previous', 'default_branch', 'changed'].filter((k) => k in j).map((k) => [k, j[k]])); };
+    // Shown: the recorded branch.
+    let r = yad(P, 'repo', 'branch', 'web', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(own(r.stdout), { action: 'branch', name: 'web', default_branch: 'main', changed: false });
+    r = yad(P, 'repo', 'branch', 'web');
+    assert.match(r.stdout + r.stderr, /web — default branch main \(recorded in \.sdlc\/repos\.json\)/);
+
+    // Changed: that one field, nothing else; the person's steps listed. origin has no `develop` yet: a warning.
+    r = yad(P, 'repo', 'branch', 'web', 'develop', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(own(r.stdout), { action: 'branch', name: 'web', previous: 'main', default_branch: 'develop', changed: true });
+    assert.deepEqual(reg(), { name: 'web', path: 'web', platform: 'github', default_branch: 'develop', preview_url: 'https://pr-{pr}.x.dev' });
+    assert.match(r.stderr, /origin has no branch develop \(as last fetched here\) — written anyway/);
+    for (const step of [/commit \.sdlc\/repos\.json in the Product/, /yad repo sync/, /make develop the repo's default branch there, and protect it/, /YAD_TRUNK to develop/, /reviews\.base_branches/])
+      assert.match(r.stdout + r.stderr, step);
+
+    // A branch origin has (as fetched): no warning. The same branch again: nothing written.
+    git(R, 'push', '-q', 'origin', 'HEAD:refs/heads/staging'); git(R, 'fetch', '-q', 'origin');
+    r = yad(P, 'repo', 'branch', 'web', 'staging');
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout + r.stderr, /as last fetched/);
+    assert.match(r.stdout + r.stderr, /web — default branch develop → staging/);
+    const before = fs.readFileSync(file, 'utf8');
+    r = yad(P, 'repo', 'branch', 'web', 'staging', '--json');
+    assert.equal(JSON.parse(r.stdout).changed, false);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+
+    // Refused, nothing written.
+    const refused = (args, re) => {
+      const x = yad(P, 'repo', 'branch', ...args);
+      assert.equal(x.status, 1, args.join(' '));
+      if (re) assert.match(x.stdout + x.stderr, re);
+      assert.equal(fs.readFileSync(file, 'utf8'), before, `${args.join(' ')}: nothing written`);
+    };
+    refused(['web', 'a..b'], /is not a branch name git accepts — nothing written/);
+    refused(['web', '--upload-pack=x'], null);
+    refused(['web', '+main'], /not a branch name git accepts/);
+    refused(['web', 'HEAD@{-1}'], /not a branch name git accepts/);
+    refused(['nope', 'main'], /unknown repo: nope/);
+    refused(['web', 'main', '--push'], /--push does not apply/);
+    refused([], /usage: yad repo branch <name> \[<branch>\]/);
+    const extra = yad(P, 'repo', 'branch', 'web', 'main', 'extra');
+    assert.notEqual(extra.status, 0, 'an extra word is refused');
+  } finally { done(P, bare); }
+});
+
+test('yad repo branch: none recorded says which branch is used; two entries of one name and a linked .sdlc are refused', () => {
+  const { P, R, bare } = productWithRepo({ default_branch: undefined });
+  try {
+    git(R, 'push', '-q', 'origin', 'HEAD:refs/heads/trunk'); git(R, 'fetch', '-q', 'origin');
+    git(R, 'remote', 'set-head', 'origin', 'trunk');
+    let r = yad(P, 'repo', 'branch', 'web', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).default_branch, null);
+    assert.match(r.stderr, /web has no default branch recorded — yad uses trunk \(its origin\/HEAD here\)/);
+
+    put(path.join(P, '.sdlc/repos.json'), { repos: [{ name: 'web', path: 'web' }, { name: 'web', path: 'web2' }] });
+    r = yad(P, 'repo', 'branch', 'web', 'main');
+    assert.equal(r.status, 1);
+    assert.match(r.stdout + r.stderr, /2 entries in \.sdlc\/repos\.json are named web/);
+
+    // The Product's .sdlc as a link: the write would land where it points.
+    const elsewhere = tmp();
+    fs.renameSync(path.join(P, '.sdlc'), path.join(elsewhere, '.sdlc'));
+    put(path.join(elsewhere, '.sdlc/repos.json'), { repos: [{ name: 'web', path: path.join(P, 'web') }] });
+    fs.symlinkSync(path.join(elsewhere, '.sdlc'), path.join(P, '.sdlc'));
+    const before = fs.readFileSync(path.join(elsewhere, '.sdlc/repos.json'), 'utf8');
+    r = yad(P, 'repo', 'branch', 'web', 'main');
+    assert.equal(r.status, 1);
+    assert.match(r.stdout + r.stderr, /\.sdlc in the Product is a link/);
+    assert.equal(fs.readFileSync(path.join(elsewhere, '.sdlc/repos.json'), 'utf8'), before);
+    done(elsewhere);
+  } finally { done(P, bare); }
+});
+
+test('yad repo branch: the next task PR/MR goes to the new branch (#738)', async () => {
+  const { P, bare } = productWithRepo();
+  const prev = process.exitCode;
+  try {
+    const r = yad(P, 'repo', 'branch', 'web', 'develop');
+    assert.equal(r.status, 0, r.stderr);
+    let seen;
+    const creator = (_p, o) => { seen = o; return { ok: true, url: 'https://github.com/o/r/pull/7' }; };
+    await runOpenPr(P, { repo: 'web', platform: 'github', creator, editBody: () => ({ ok: true }), runner: fakeRunner({}) });
+    assert.equal(seen.base, 'develop');
+  } finally { process.exitCode = prev; done(P, bare); }
+});
+
 test('yad repo preview: a registry that does not parse is refused, never overwritten', () => {
   const P = tmp();
   try {

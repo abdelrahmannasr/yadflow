@@ -563,6 +563,10 @@ ${c.bold('Build helpers')}
                                        Show, set or clear a repo's preview address pattern (#359), e.g.
                                        'https://pr-{pr}.myapp.dev' ({pr} {branch} {repo}). Review steps
                                        check the live page there; with none, they say "locally only"
+  yad repo branch <name> [<branch>]
+                                       Show or change the default branch recorded for one repo (#738):
+                                       its task PRs/MRs' base and what \`yad repo sync\` switches to.
+                                       Writes .sdlc/repos.json only; lists the platform steps left
   yad risk-map check [repo] [--json]   Warn where a code repo's .sdlc/risk-map (a risk level per
                                        directory, no names) has gone stale — advisory, never blocks
   yad risk-map draft [repo]            Add an 'unset' line for every directory the map does not cover
@@ -769,7 +773,7 @@ const ACTIONS = {
   tidy: { known: ['up'] },
   history: { known: ['list', 'show', 'search'], default: 'list' },
   brain: { known: ['build', 'query', 'file', 'story', 'status', 'view'], default: 'status' },
-  repo: { known: ['list', 'refresh', 'pack', 'sync', 'clone', 'preview'], default: 'list' },
+  repo: { known: ['list', 'refresh', 'pack', 'sync', 'clone', 'preview', 'branch'], default: 'list' },
   'risk-map': { known: ['check', 'draft'], default: 'check' },
   codeowners: { known: ['check'], default: 'check' },
   story: { known: ['frames', 'retire'] },
@@ -1629,6 +1633,9 @@ async function main() {
       // `yad repo preview <name> [<pattern>]` (#359): the one action with a third word.
       const pattern = action === 'preview' ? o._[3] : undefined;
       if (action === 'preview' && o._.length > 4) { refuse(`unexpected argument(s): ${o._.slice(4).join(' ')}`, 'use: yad repo preview <name> [<pattern>] [--clear] — quote the pattern'); break; }
+      // `yad repo branch <name> [<branch>]` (#738): the other action with a third word.
+      const branch = action === 'branch' ? o._[3] : undefined;
+      if (action === 'branch' && o._.length > 4) { refuse(`unexpected argument(s): ${o._.slice(4).join(' ')}`, 'use: yad repo branch <name> [<branch>]'); break; }
       let out;
       if (action === 'pack') {
         const usage = 'use: yad repo pack <name> [--include <globs>] [--logs] [-o <file>|-] — quote the globs';
@@ -1648,7 +1655,7 @@ async function main() {
           refuse(`--max takes a whole number from ${FEATURES_MAX.min} to ${FEATURES_MAX.max}, not "${forTerminal(String(o.max))}"`, 'use: yad repo features [<repo>] [--max <n>] [--json]'); break;
         }
       }
-      result = await commands.runRepo(o.dir, { action: action || 'list', name, pattern, clear: !!o.clear, today,
+      result = await commands.runRepo(o.dir, { action: action || 'list', name, pattern, branch, clear: !!o.clear, today,
         push: o.push, allowBranch: o.allowBranch, include: o.include, logs: !!o.logs, out, max });
       break;
     }
