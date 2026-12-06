@@ -9261,11 +9261,13 @@ test('verified-commits gate: the merge that lands the old branch passes unsigned
   fs.rmSync(T, { recursive: true, force: true });
 });
 
-test('commit-message gate: the Product profile never reads the catch-up record (#737 S02)', () => {
+test('commit-message gate: the record applies the same with --profile product, as on the push guard that passes none (#737 S02)', () => {
   const T = catchUpRepo();
   landWithRecord(T);
-  const r = runSigned('commit-message', T, { args: ['--profile', 'product', 'main'] });
-  assert.equal(r.code, 1, r.out);
-  assert.ok(!r.out.includes('covered by the catch-up record'), r.out);
+  const product = runSigned('commit-message', T, { args: ['--profile', 'product', 'main'] });
+  const plain = runSigned('commit-message', T);
+  assert.equal(product.code, 0, product.out);
+  assert.equal(plain.code, 0, plain.out);
+  assert.ok(product.out.includes('covered by the catch-up record (.sdlc/catch-up on main)'), product.out);
   fs.rmSync(T, { recursive: true, force: true });
 });
