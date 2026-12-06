@@ -1014,3 +1014,36 @@ test('#513: a host-only Product git_url falls back to origin for the platform re
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
+
+// #732: yad status gives each open epic's review counts, and names them on its line when not zero.
+test('#732 yad status counts an epic\'s ships with no review and self-approved, solo leaves the no-review count off the line', async () => {
+  const { P, T } = await statusFixture();
+  try {
+    const dir = path.join(T, 'epics/EP-pay/.sdlc/build-log');
+    const ship = (name, s) => put(path.join(dir, `${name}.json`), { repo: 'api', shippedAt: '2026-10-01', ...s });
+    ship('EP-pay-S01-T01-api', { story: 'EP-pay-S01', task: 'T01', author: 'dave', engineer_review: [{ approver: 'Dave' }] });
+    ship('EP-pay-S01-T02-api', { story: 'EP-pay-S01', task: 'T02', author: 'dave', engineer_review: [] });
+    ship('EP-pay-S01-T03-api', { story: 'EP-pay-S01', task: 'T03', engineer_review: [{ approver: 'bo' }] });
+    ship('EP-pay-S01-T04-api', { story: 'EP-pay-S01', task: 'T04', author: 'dave', engineer_review: [{ approver: 'bo' }] });
+    ship('EP-pay-S02-retro-api', { story: 'EP-pay-S02', task: 'retro', retroactive: true, engineer_review: [] });
+    const m = St.buildStatus(T, { cwd: T, fetch: false });
+    const pay = m.epics.find((e) => e.epic === 'EP-pay');
+    assert.deepEqual(pay.ships, { noReview: 1, selfApproved: 1, authorUnknown: 1 }, 'the retroactive ship is not counted');
+    const line = St.briefLines(m).find((l) => l.startsWith('  EP-pay '));
+    assert.match(line, / · ships: 1 merged with no review, 1 self-approved$/, line);
+    const settings = path.join(T, '.sdlc/product.json');
+    put(settings, { ...JSON.parse(fs.readFileSync(settings, 'utf8')), solo: true });
+    const solo = St.buildStatus(T, { cwd: T, fetch: false });
+    assert.equal(solo.solo, true);
+    assert.deepEqual(solo.epics.find((e) => e.epic === 'EP-pay').ships.noReview, 1, '--json keeps the count');
+    assert.match(St.briefLines(solo).find((l) => l.startsWith('  EP-pay ')), / · ships: 1 self-approved$/);
+  } finally { fs.rmSync(P, { recursive: true, force: true }); }
+});
+
+test('#732 shipWords says only counts that are not zero, and nothing for no counts', () => {
+  assert.equal(St.shipWords(null), '');
+  assert.equal(St.shipWords({ noReview: 0, selfApproved: 0, authorUnknown: 5 }), '', 'author not known is in --json only');
+  assert.equal(St.shipWords({ noReview: 2, selfApproved: 0, authorUnknown: 0 }), ' · ships: 2 merged with no review');
+  assert.equal(St.shipWords({ noReview: 2, selfApproved: 0, authorUnknown: 0 }, { solo: true }), '');
+  assert.equal(St.shipWords({ noReview: 0, selfApproved: 3, authorUnknown: 0 }, { solo: true }), ' · ships: 3 self-approved');
+});
