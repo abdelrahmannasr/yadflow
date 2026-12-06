@@ -6107,7 +6107,7 @@ test('review reconcile: stamps engagement onto the matching build-log ship recor
   fs.mkdirSync(ep, { recursive: true });
   fs.writeFileSync(path.join(ep, 'build-log.json'), JSON.stringify({
     epic: 'EP-test',
-    ships: [{ story: 'EP-test-S01', task: 'T01', repo: 'backend', pr: 'http://x/pull/5', engineer_review: [] }],
+    ships: [{ story: 'EP-test-S01', task: 'T01', repo: 'backend', pr: 'http://x/pull/5', author: 'zed', engineer_review: [] }],
   }));
   const reader = () => ({ ok: true, merged: true, headOid: 'h', reviews: [
     { login: 'al', state: 'APPROVED', body: 'read it\n<!-- yad:engagement verified -->' },
@@ -6121,6 +6121,7 @@ test('review reconcile: stamps engagement onto the matching build-log ship recor
   assert.equal(er.find((e) => e.approver === 'al').engagement, 'verified');
   assert.equal(er.find((e) => e.approver === 'ca').engagement, 'none');
   assert.equal(er.find((e) => e.approver === 'al').role, undefined);
+  assert.equal(bl.ships[0].author, 'zed', 'the author is kept when the reviews are re-stamped (#732)');
   fs.rmSync(T, { recursive: true, force: true });
 });
 
