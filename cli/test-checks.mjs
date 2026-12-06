@@ -6689,14 +6689,21 @@ test('gate-sync pin: every wired fragment carries the same resolver, and none fl
 // #434: the GitHub reconcile job lists the merged PRs with their branches in ONE paginated GraphQL search
 // (it made one `gh pr view` call per PR), and advances only the review/EP-* ones. This runs the real step
 // with a stand-in gh and npx on the PATH.
-const reconcileStep = () => {
+// The `run: |` body of a step of the GitHub workflow, by its name; `run: |` may follow an `id:` or an `if:`.
+const githubStep = (name) => {
   const lines = fs.readFileSync(GATE_SYNC_GITHUB, 'utf8').split('\n');
-  const at = lines.findIndex((l) => l.includes('- name: Reconcile recently-merged review PRs'));
-  assert.ok(at > 0 && /^\s+run: \|$/.test(lines[at + 1]), 'the reconcile step has a `run: |` block');
+  const at = lines.findIndex((l) => l.includes(`- name: ${name}`));
+  assert.ok(at > 0, `the step "${name}" is there`);
+  const run = lines.findIndex((l, i) => i > at && /^\s+run: \|$/.test(l));
+  assert.ok(run > at && run <= at + 3, `the step "${name}" has a \`run: |\` block`);
   const body = [];
-  for (const l of lines.slice(at + 2)) { if (l.trim() && !/^ {10}/.test(l)) break; body.push(l.slice(10)); }
+  for (const l of lines.slice(run + 1)) { if (l.trim() && !/^ {10}/.test(l)) break; body.push(l.slice(10)); }
   return body.join('\n');
 };
+// The scheduled sync: the listing step, then the per-PR step, as one script (#733 split them around the cache lookup).
+// `dir` moves its scratch files out of the shared /tmp, so two test runs on one machine cannot meet there.
+const reconcileStep = (dir = os.tmpdir()) => `${githubStep('List recently-merged review PRs')}\n${githubStep('Reconcile recently-merged review PRs')}`
+  .replaceAll('/tmp/', `${dir}/`);
 test('#434 gate-sync reconcile: one paginated search gives number + branch; only review/EP-* PRs advance', () => {
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-reconcile-'));
   try {
@@ -6707,16 +6714,16 @@ test('#434 gate-sync reconcile: one paginated search gives number + branch; only
     fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nprintf 'gh %s\\n' "$*" >> "${log}"\ncase "$*" in\n  *"pr view"*) exit 3 ;;\n  "api graphql --paginate"*) printf '%s\\n' "\${GH_OUT}"; exit "\${GH_RC:-0}" ;;\nesac\nexit 4\n`, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\nprintf 'npx %s\\n' "$*" >> "${log}"\nexit "\${NPX_RC:-0}"\n`, { mode: 0o755 });
     execFileSync('git', ['init', '-q', T]);
-    fs.writeFileSync(path.join(T, 'step.sh'), reconcileStep());
+    fs.writeFileSync(path.join(T, 'step.sh'), reconcileStep(T));
     const run = (env) => {
       fs.rmSync(log, { force: true });
-      const r = spawnSync('bash', ['step.sh'], { cwd: T, encoding: 'utf8', env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'acme/product', YAD_PKG: '4.9.0', ...env } });
+      const r = spawnSync('bash', ['step.sh'], { cwd: T, encoding: 'utf8', env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'acme/product', GITHUB_OUTPUT: path.join(T, 'out'), YAD_PKG: '4.9.0', ...env } });
       return { status: r.status, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [] };
     };
     const ok = run({ GH_OUT: '12 review/EP-cart-ui\n13 feat/x\n14 review/EP-pay-arch' });
     assert.equal(ok.status, 0);
     assert.equal(ok.calls.length, 3, ok.calls.join('\n'));
-    assert.match(ok.calls[0], /^gh api graphql --paginate -f query=query\(\$q: String!, \$endCursor: String\) \{ search\(query: \$q, type: ISSUE, first: 100, after: \$endCursor\) \{ pageInfo \{ hasNextPage endCursor \} nodes \{ \.\.\. on PullRequest \{ number headRefName \} \} \} \} -f q=repo:acme\/product type:pr is:merged merged:>=\d{4}-\d\d-\d\d --jq /);
+    assert.match(ok.calls[0], /^gh api graphql --paginate -f query=query\(\$q: String!, \$endCursor: String\) \{ search\(query: \$q, type: ISSUE, first: 100, after: \$endCursor\) \{ pageInfo \{ hasNextPage endCursor \} nodes \{ \.\.\. on PullRequest \{ number headRefName updatedAt \} \} \} \} -f q=repo:acme\/product type:pr is:merged merged:>=\d{4}-\d\d-\d\d --jq /);
     assert.deepEqual(ok.calls.slice(1), [
       'npx -y -p yadflow@4.9.0 yad gate ci --branch review/EP-cart-ui --pr 12 --merged',
       'npx -y -p yadflow@4.9.0 yad gate ci --branch review/EP-pay-arch --pr 14 --merged',
@@ -6725,9 +6732,9 @@ test('#434 gate-sync reconcile: one paginated search gives number + branch; only
     // The --jq filter itself, on one page of a real-shaped answer (a node that is not a PR comes back empty).
     const jqArg = reconcileStep().match(/--jq '([^']+)'/)?.[1];
     assert.ok(jqArg, 'the search has a --jq filter');
-    const page = JSON.stringify({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ number: 12, headRefName: 'review/EP-a' }, {}, { number: 13, headRefName: 'feat/x' }] } } });
+    const page = JSON.stringify({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ number: 12, headRefName: 'review/EP-a', updatedAt: '2026-12-01T10:00:00Z' }, {}, { number: 13, headRefName: 'feat/x', updatedAt: '2026-12-02T11:00:00Z' }] } } });
     const jq = spawnSync('jq', ['-r', jqArg], { input: page, encoding: 'utf8' });
-    if (jq.error?.code !== 'ENOENT') assert.equal(jq.stdout, '12 review/EP-a\n13 feat/x\n', jq.stderr);
+    if (jq.error?.code !== 'ENOENT') assert.equal(jq.stdout, '12 review/EP-a 2026-12-01T10:00:00Z\n13 feat/x 2026-12-02T11:00:00Z\n', jq.stderr);
     // A failed search, or a failed advance, still turns the run red — after the other PRs are tried.
     assert.equal(run({ GH_OUT: '', GH_RC: '1' }).status, 1, 'search failed');
     const bad = run({ GH_OUT: '12 review/EP-cart-ui\n14 review/EP-pay-arch', NPX_RC: '1' });
@@ -6757,8 +6764,8 @@ test('gate-sync: the GitHub merge and reconcile jobs run gate ci for skip/EP-* a
     fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nprintf 'gh %s\\n' "$*" >> "${log}"\nprintf '%s\\n' "\${GH_OUT}"\n`, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\nprintf 'npx %s\\n' "$*" >> "${log}"\n`, { mode: 0o755 });
     execFileSync('git', ['init', '-q', T]);
-    fs.writeFileSync(path.join(T, 'step.sh'), reconcileStep());
-    const r = spawnSync('bash', ['step.sh'], { cwd: T, encoding: 'utf8', env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'acme/product', YAD_PKG: '4.15.0',
+    fs.writeFileSync(path.join(T, 'step.sh'), reconcileStep(T));
+    const r = spawnSync('bash', ['step.sh'], { cwd: T, encoding: 'utf8', env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'acme/product', GITHUB_OUTPUT: path.join(T, 'out'), YAD_PKG: '4.15.0',
       GH_OUT: '12 review/EP-a/epic\n13 skip/EP-x/ui-design\n14 feat/x\n15 unskip/EP-x/ui-design\n16 reskip/EP-x/ui\n17 skipper/EP-x/ui' } });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').filter((c) => c.startsWith('npx')), [
@@ -6787,9 +6794,10 @@ test('gate-sync (GitLab): the merge rules, the sweep and the merge path take ski
   const jqArg = text.match(/jq -r '(\.\[\] \| select\(\.source_branch[^']+)'/)?.[1];
   assert.ok(jqArg, 'the sweep has a jq filter');
   for (const kind of ['review/EP-', 'skip/EP-', 'unskip/EP-']) assert.ok(jqArg.includes(`startswith("${kind}")`), kind);
-  const mrs = JSON.stringify([{ iid: 1, source_branch: 'review/EP-a/epic' }, { iid: 2, source_branch: 'skip/EP-x/ui' }, { iid: 3, source_branch: 'feat/x' }, { iid: 4, source_branch: 'unskip/EP-x/ui' }, { iid: 5, source_branch: 'reskip/EP-x/ui' }]);
+  const u = '2026-12-01T10:00:00Z';
+  const mrs = JSON.stringify([{ iid: 1, source_branch: 'review/EP-a/epic', updated_at: u }, { iid: 2, source_branch: 'skip/EP-x/ui', updated_at: u }, { iid: 3, source_branch: 'feat/x', updated_at: u }, { iid: 4, source_branch: 'unskip/EP-x/ui', updated_at: u }, { iid: 5, source_branch: 'reskip/EP-x/ui', updated_at: u }]);
   const jq = spawnSync('jq', ['-r', jqArg], { input: mrs, encoding: 'utf8' });
-  if (jq.error?.code !== 'ENOENT') assert.equal(jq.stdout, '1 review/EP-a/epic\n2 skip/EP-x/ui\n4 unskip/EP-x/ui\n', jq.stderr);
+  if (jq.error?.code !== 'ENOENT') assert.equal(jq.stdout, `1 review/EP-a/epic ${u}\n2 skip/EP-x/ui ${u}\n4 unskip/EP-x/ui ${u}\n`, jq.stderr);
 });
 
 // The ledger guard looks at what a commit changes, never at the branch name: a request branch that changes the
@@ -6828,7 +6836,126 @@ test('#434 gate-sync: npm download cache on the reconcile job and the GitLab job
   const gl = fs.readFileSync(GATE_SYNC_GITLAB, 'utf8');
   assert.match(gl, /\n {4}npm_config_cache: \$CI_PROJECT_DIR\/\.npm\n/);
   assert.doesNotMatch(gl, /^\s+fallback_keys:/m, 'no fallback key on GitLab either');
-  assert.match(gl, /\n {2}cache:\n {4}key:\n {6}prefix: yad-npx-\$YAD_VERSION\n {6}files: \[\.sdlc\/cli-version\.json, \.sdlc\/product\.json\]\n {4}paths: \[\.npm\/_cacache\/\]\n/);
+  assert.match(gl, /\n {2}cache:\n {4}- key:\n {8}prefix: yad-npx-\$YAD_VERSION\n {8}files: \[\.sdlc\/cli-version\.json, \.sdlc\/product\.json\]\n {6}paths: \[\.npm\/_cacache\/\]\n/);
+});
+
+// #733: the scheduled sync skips its per-PR runs when nothing changed since the last full run that succeeded —
+// a fingerprint of today's date, the trunk's commit and the merged list (with each PR's last update), kept in
+// the CI cache. The real steps run, with stand-ins for gh, glab and npx.
+const NO_SHA256SUM = spawnSync('sha256sum', ['--version']).error && 'needs sha256sum';
+test('#733 gate-sync (GitHub): the scheduled run looks its fingerprint up, and skips only on a full run that succeeded', { skip: NO_SHA256SUM }, () => {
+  const gh = fs.readFileSync(GATE_SYNC_GITHUB, 'utf8');
+  const job = gh.slice(gh.indexOf('\n  reconcile:\n'));
+  // The lookup downloads nothing and reads the key from the listing; the per-PR step and the save follow it.
+  assert.match(job, /\n {6}- uses: actions\/cache\/restore@[0-9a-f]{40} # v[\d.]+\n {8}id: seen\n {8}if: steps\.list\.outputs\.fp != ''\n {8}with:\n {10}path: \/tmp\/yad-gate-sync-seen\n {10}key: yad-gate-sync-seen-\$\{\{ steps\.list\.outputs\.fp \}\}\n {10}lookup-only: true\n/);
+  assert.match(job, /- name: Reconcile recently-merged review PRs\n {8}if: steps\.seen\.outputs\.cache-hit != 'true'\n/);
+  assert.match(job, /\n {6}- uses: actions\/cache\/save@[0-9a-f]{40} # v[\d.]+\n {8}if: success\(\) && steps\.list\.outputs\.fp != '' && steps\.seen\.outputs\.cache-hit != 'true'\n {8}with:\n {10}path: \/tmp\/yad-gate-sync-seen\n {10}key: yad-gate-sync-seen-\$\{\{ steps\.list\.outputs\.fp \}\}\n/);
+  assert.ok(job.indexOf('id: list') < job.indexOf('id: seen') && job.indexOf('id: seen') < job.indexOf('- name: Reconcile recently-merged') && job.indexOf('- name: Reconcile recently-merged') < job.indexOf('actions/cache/save@'), 'list, look up, sync, save');
+  // Nothing from an expression reaches a shell.
+  for (const name of ['List recently-merged review PRs', 'Reconcile recently-merged review PRs']) assert.doesNotMatch(githubStep(name), /\$\{\{/, name);
+  // The merge job is untouched: no fingerprint, no cache.
+  const merge = gh.slice(gh.indexOf('\n  mergesync:\n'), gh.indexOf('\n  reconcile:\n'));
+  assert.doesNotMatch(merge, /yad-gate-sync-seen|actions\/cache/);
+
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-733gh-'));
+  try {
+    const bin = path.join(T, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "\${GH_OUT}"\nexit "\${GH_RC:-0}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\nexit "\${NPX_RC:-0}"\n`, { mode: 0o755 });
+    execFileSync('git', ['init', '-q', T]);
+    execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'one'], { cwd: T, env: { ...process.env, ...GIT_ENV } });
+    fs.writeFileSync(path.join(T, 'step.sh'), reconcileStep(T));
+    const out = path.join(T, 'out');
+    const run = (env) => {
+      fs.rmSync(out, { force: true });
+      fs.rmSync(path.join(T, 'yad-gate-sync-seen'), { force: true });
+      const r = spawnSync('bash', ['step.sh'], { cwd: T, encoding: 'utf8', env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'acme/product', GITHUB_OUTPUT: out, YAD_PKG: '4.15.0', ...env } });
+      const fp = (fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '').match(/^fp=([0-9a-f]{64})$/m)?.[1] ?? null;
+      return { status: r.status, fp, seen: fs.existsSync(path.join(T, 'yad-gate-sync-seen')) };
+    };
+    const list = '12 review/EP-a/epic 2026-12-01T10:00:00Z\n13 feat/x 2026-12-01T11:00:00Z';
+    const a = run({ GH_OUT: list });
+    assert.equal(a.status, 0);
+    assert.ok(a.fp, 'a fingerprint for the lookup');
+    assert.ok(a.seen, 'a full run that succeeded is marked, for the save');
+    assert.equal(run({ GH_OUT: list.split('\n').reverse().join('\n') }).fp, a.fp, 'the order of the search does not matter');
+    assert.notEqual(run({ GH_OUT: list.replace('10:00:00Z', '10:05:00Z') }).fp, a.fp, 'a review updated since changes it');
+    assert.notEqual(run({ GH_OUT: `${list}\n14 review/EP-b/epic 2026-12-01T12:00:00Z` }).fp, a.fp, 'a newly merged review changes it');
+    assert.notEqual(run({ GH_OUT: list, YAD_PKG: '4.15.1' }).fp, a.fp, 'another yadflow version changes it');
+    execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'two'], { cwd: T, env: { ...process.env, ...GIT_ENV } });
+    assert.notEqual(run({ GH_OUT: list }).fp, a.fp, 'a new trunk commit changes it');
+    // A failed search: no fingerprint (so no lookup can skip), a red run, nothing marked.
+    const failed = run({ GH_OUT: '', GH_RC: '1' });
+    assert.deepEqual(failed, { status: 1, fp: null, seen: false });
+    // A failed sync: a red run, nothing marked, so the next run tries again.
+    const bad = run({ GH_OUT: list, NPX_RC: '1' });
+    assert.equal(bad.status, 1);
+    assert.equal(bad.seen, false);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// The GitLab job's script block that holds the sweep, as the runner runs it.
+const gitlabSweepBlock = () => {
+  const lines = fs.readFileSync(GATE_SYNC_GITLAB, 'utf8').split('\n');
+  const at = lines.findIndex((l, i) => /^\s+rc=0$/.test(l) && /^\s+- \|$/.test(lines[i - 1]) && /SCHEDULED SWEEP|"schedule"/.test(lines[i + 1] || ''));
+  assert.ok(at > 0, 'the sweep block is there');
+  const indent = lines[at].match(/^ */)[0];
+  const body = [];
+  for (let i = at; i < lines.length && (lines[i].startsWith(indent) || !lines[i].trim()); i++) body.push(lines[i].slice(indent.length));
+  return body.join('\n');
+};
+
+test('#733 gate-sync (GitLab): the sweep skips when its fingerprint matches the last full run, and a cache keeps it per branch', { skip: (spawnSync('jq', ['--version']).error && 'needs jq') || NO_SHA256SUM }, () => {
+  const gl = fs.readFileSync(GATE_SYNC_GITLAB, 'utf8');
+  assert.match(gl, /\n {4}- key: yad-gate-sync-seen-\$CI_COMMIT_REF_SLUG\n {6}paths: \[\.yad-gate-sync\/\]\n/);
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-733gl-'));
+  try {
+    const bin = path.join(T, 'bin');
+    const log = path.join(T, 'calls');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'glab'), `#!/bin/sh\nprintf '%s\\n' "\${GLAB_OUT}"\nexit "\${GLAB_RC:-0}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\nprintf 'npx %s\\n' "$*" >> "${log}"\nexit "\${NPX_RC:-0}"\n`, { mode: 0o755 });
+    const repo = path.join(T, 'repo');
+    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+    const commit = (m) => {
+      execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', m], { cwd: repo, env: { ...process.env, ...GIT_ENV } });
+      execFileSync('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: repo });
+    };
+    commit('one');
+    fs.writeFileSync(path.join(T, 'sweep.sh'), gitlabSweepBlock());
+    const run = (env) => {
+      fs.rmSync(log, { force: true });
+      const r = spawnSync('sh', [path.join(T, 'sweep.sh')], { cwd: repo, encoding: 'utf8', env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, CI_PIPELINE_SOURCE: 'schedule', YAD_SYNC_BRANCH: 'main', YAD_PKG: '4.15.0', ...env } });
+      return { status: r.status, out: r.stdout, synced: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').length : 0 };
+    };
+    const seen = path.join(repo, '.yad-gate-sync/seen');
+    const mrs = (u) => JSON.stringify([{ iid: 7, source_branch: 'review/EP-a/epic', updated_at: u }, { iid: 8, source_branch: 'feat/x', updated_at: u }]);
+    // No cache yet: a full sweep, then its fingerprint is kept.
+    const first = run({ GLAB_OUT: mrs('2026-12-01T10:00:00Z') });
+    assert.equal(first.status, 0, first.out);
+    assert.equal(first.synced, 1);
+    assert.ok(fs.existsSync(seen), 'the fingerprint is kept for the cache');
+    // Nothing changed: skipped, and the log says so.
+    const quiet = run({ GLAB_OUT: mrs('2026-12-01T10:00:00Z') });
+    assert.equal(quiet.status, 0);
+    assert.equal(quiet.synced, 0);
+    assert.match(quiet.out, /nothing changed since the last full run this hour/);
+    assert.equal(run({ GLAB_OUT: mrs('2026-12-01T10:00:00Z'), YAD_PKG: '4.15.1' }).synced, 1, 'another yadflow version');
+    // An MR updated since, or a new trunk commit: a full sweep.
+    assert.equal(run({ GLAB_OUT: mrs('2026-12-01T10:05:00Z') }).synced, 1);
+    commit('two');
+    assert.equal(run({ GLAB_OUT: mrs('2026-12-01T10:05:00Z') }).synced, 1);
+    // A fingerprint from another hour never matches this one's.
+    fs.writeFileSync(seen, `${execFileSync('sh', ['-c', `{ echo 2000-01-01T00; echo 4.15.0; git rev-parse origin/main; printf '%s\\n' '7 review/EP-a/epic 2026-12-01T10:05:00Z' | sort; } | sha256sum | cut -d' ' -f1`], { cwd: repo, encoding: 'utf8' }).trim()}\n`);
+    assert.equal(run({ GLAB_OUT: mrs('2026-12-01T10:05:00Z') }).synced, 1, 'an earlier hour\'s fingerprint');
+    // A failed sync keeps the old fingerprint, so the next sweep tries again; a failed listing never skips.
+    const before = fs.readFileSync(seen, 'utf8');
+    const bad = run({ GLAB_OUT: mrs('2026-12-01T10:09:00Z'), NPX_RC: '1' });
+    assert.equal(bad.status, 1);
+    assert.equal(fs.readFileSync(seen, 'utf8'), before);
+    assert.equal(run({ GLAB_OUT: mrs('2026-12-01T10:05:00Z'), GLAB_RC: '1' }).status, 1, 'a failed listing is red, not skipped');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
 // Issue #327: on GitLab the runner installs LFS git hooks into an LFS Product's clone, and node:20 has
