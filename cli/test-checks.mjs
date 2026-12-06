@@ -3977,6 +3977,209 @@ test('every per-commit gate carries the SAME SHA-exemption block, byte for byte'
   }
 });
 
+// ---------- the catch-up record (#737) ----------
+// A team that moves to one main branch merges its old long-lived branch once, as a real merge. The base's
+// `.sdlc/catch-up` names that branch's tip; it covers the commits behind it that the base does not hold.
+// The block is shared by the per-commit gates; S02–S04 of EP-catch-up-merge make them pass covered commits.
+const RECORD_GATES = [['spec-link', SPEC_LINK, 'spec-link'], ['lineage-check', LINEAGE, 'lineage-check'], ['epic-open', EPIC_OPEN, 'epic-open'], ['reconcile-debt', DEBT, 'reconcile-debt'], ['commit-message', path.join(CHECKS, 'commit-message.sh'), 'commit-message'], ['verified-commits', path.join(CHECKS, 'verified-commits.sh'), 'verified-commits'], ['contract-check', CONTRACT, 'contract-check']];
+function catchUpRegion(script) {
+  const src = fs.readFileSync(script, 'utf8');
+  const start = src.indexOf('# --- shared catch-up record');
+  const fn = src.indexOf('\nis_catch_up_sha() {', start);
+  const end = src.indexOf('\nload_catch_up ', fn);
+  assert.ok(start >= 0 && fn > start && end > fn, `${script}: catch-up block not found`);
+  return src.slice(start, end + 1);
+}
+// Run the block alone against BASE, and ask it about every commit in the repo.
+function catchUpCoverage(T, env = {}) {
+  const shas = git(T, 'rev-list', '--all').toString().trim().split('\n');
+  const probe = `set -euo pipefail\nBASE=main\n${catchUpRegion(SPEC_LINK)}load_catch_up probe\necho "tip=$catch_up_tip"\n`
+    + `for s in ${shas.join(' ')}; do if is_catch_up_sha "$s"; then echo "covered=$s"; fi; done\n`;
+  const out = execFileSync('bash', ['-c', probe], { cwd: T, env: { ...GIT_ENV, ...env }, stdio: 'pipe' }).toString();
+  const covered = new Set(out.split('\n').filter((l) => l.startsWith('covered=')).map((l) => l.slice(8)));
+  return { out, covered, tip: (out.match(/^tip=(.*)$/m) || [])[1] };
+}
+// An old branch (`feature`) with two commits, the second its tip.
+function oldBranchRepo(opts) {
+  const T = scaffoldRepo(opts);
+  const head = () => git(T, 'rev-parse', 'HEAD').toString().trim();
+  commit(T, 'old work one', { 'src/one.js': '1' });
+  const one = head();
+  commit(T, 'old work two', { 'src/two.js': '2' });
+  const tip = head();
+  return { T, one, tip, seed: git(T, 'rev-parse', 'main').toString().trim(), head };
+}
+
+for (const objectFormat of [null, 'sha256']) {
+  test(`catch-up record${objectFormat ? ' (SHA-256 repo)' : ''}: covers exactly the commits behind the named tip that the base does not hold`, () => {
+    const { T, one, tip, seed, head } = oldBranchRepo({ objectFormat });
+    exemptOnBase(T, `# land develop once\n\n  ${tip}   # old work two\n`, '.sdlc/catch-up');
+    commit(T, 'added after the record', { 'src/three.js': '3' });
+    const later = head();
+    const r = catchUpCoverage(T);
+    assert.equal(r.tip, tip, r.out);
+    assert.deepEqual([...r.covered].sort(), [one, tip].sort(), r.out);
+    assert.ok(!r.covered.has(later), 'a commit added after the record is not covered');
+    assert.ok(!r.covered.has(seed), 'a commit the base holds is not covered');
+    assert.ok(!r.out.includes('note ['), r.out);
+    fs.rmSync(T, { recursive: true, force: true });
+  });
+}
+
+test('catch-up record: once the base holds the tip it covers nothing', () => {
+  const { T, tip } = oldBranchRepo();
+  exemptOnBase(T, `${tip}\n`, '.sdlc/catch-up');
+  git(T, 'checkout', '-q', 'main');
+  git(T, 'merge', '-q', '--no-ff', '-m', 'land develop', 'feature');
+  git(T, 'checkout', '-q', 'feature');
+  const r = catchUpCoverage(T);
+  assert.equal(r.covered.size, 0, r.out);
+  assert.equal(r.tip, tip, 'the record still names it');
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: no record, an empty one, or one only on the PR covers nothing — the PR is told', () => {
+  const { T, tip } = oldBranchRepo();
+  let r = catchUpCoverage(T);
+  assert.equal(r.covered.size, 0);
+  assert.equal(r.out.trim(), 'tip=', 'no record: silent');
+  exemptOnBase(T, '# nothing yet\n\n', '.sdlc/catch-up');
+  r = catchUpCoverage(T);
+  assert.equal(r.covered.size, 0);
+  assert.ok(!r.out.includes('note ['), r.out);
+  commit(T, 'chore: cover myself', { '.sdlc/catch-up': `${tip}\n` });
+  r = catchUpCoverage(T);
+  assert.equal(r.covered.size, 0, 'the PR cannot cover its own commits');
+  assert.ok(r.out.includes('note [probe]: .sdlc/catch-up changes in this PR — the record is read from main, not from this PR; the new one counts once it merges.'), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: a bad record covers nothing, and says why', () => {
+  const { T, one, tip } = oldBranchRepo();
+  const cases = [
+    [`${one}\n${tip}\n`, 'names more than one commit — it covers nothing (a record names one branch tip; land another branch with a new record afterwards).'],
+    ['feature\n', "entry 'feature' is not a lowercase hex SHA — it covers nothing."],
+    [`${tip.toUpperCase()}\n`, 'is not a lowercase hex SHA — it covers nothing.'],
+    [`${tip.slice(0, 12)}\n`, `entry '${tip.slice(0, 12)}' is not a full SHA (40 characters, or 64 in a SHA-256 repo) — it covers nothing`],
+    [`${'d'.repeat(40)}\n`, `entry '${'d'.repeat(40)}' is not the full SHA of a commit here — it covers nothing (CI must fetch the old branch's history).`],
+  ];
+  for (const [body, words] of cases) {
+    exemptOnBase(T, body, '.sdlc/catch-up');
+    const r = catchUpCoverage(T);
+    assert.equal(r.covered.size, 0, `${body}: ${r.out}`);
+    assert.equal(r.tip, '', `${body}: ${r.out}`);
+    assert.ok(r.out.includes('note [probe]: .sdlc/catch-up ') && r.out.includes(words), `${body}: ${r.out}`);
+  }
+  // An annotated tag's own SHA is not a commit's: the record names commits.
+  git(T, 'tag', '-a', '-m', 'old', 'old-tip', tip);
+  const tagSha = git(T, 'rev-parse', 'old-tip').toString().trim();
+  exemptOnBase(T, `${tagSha}\n`, '.sdlc/catch-up');
+  const r = catchUpCoverage(T);
+  assert.equal(r.covered.size, 0, r.out);
+  assert.ok(r.out.includes(`entry '${tagSha}' is not the full SHA of a commit here`), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: SDLC_CATCH_UP names another file in the repo', () => {
+  const { T, tip } = oldBranchRepo();
+  exemptOnBase(T, `${tip}\n`, 'ops/catch-up.txt');
+  assert.equal(catchUpCoverage(T).covered.size, 0);
+  assert.equal(catchUpCoverage(T, { SDLC_CATCH_UP: 'ops/catch-up.txt' }).tip, tip);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: spec-link reads it and prints its notes, and still decides as before (#737 S01)', () => {
+  const { T, sha } = badTrailerRepo();
+  const before = runGate(SPEC_LINK, T);
+  exemptOnBase(T, `${sha}\n`, '.sdlc/catch-up');
+  let r = runGate(SPEC_LINK, T);
+  assert.equal(r.code, before.code, r.out);
+  assert.equal(r.code, 1, r.out);
+  exemptOnBase(T, 'feature\n', '.sdlc/catch-up');
+  r = runGate(SPEC_LINK, T);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes("note [spec-link]: .sdlc/catch-up entry 'feature' is not a lowercase hex SHA — it covers nothing."), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: a file saved with Windows line endings reads the same', () => {
+  const { T, one, tip } = oldBranchRepo();
+  exemptOnBase(T, `# land develop once\r\n${tip}  # old work two\r\n`, '.sdlc/catch-up');
+  const r = catchUpCoverage(T);
+  assert.deepEqual([...r.covered].sort(), [one, tip].sort(), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: thousands of covered commits are each found, and nothing else is', () => {
+  const { T, seed } = oldBranchRepo();
+  // 3000 commits on the old branch, made at once with fast-import.
+  const n = 3000;
+  let stream = '';
+  for (let i = 1; i <= n; i++) {
+    stream += `commit refs/heads/feature\nmark :${i}\ncommitter alice <alice@corp.io> ${1700000000 + i} +0000\ndata 5\nold ${i % 10}\n`;
+    stream += i === 1 ? 'from refs/heads/feature^0\n' : '';
+    stream += `M 100644 inline f.txt\ndata ${String(i).length}\n${i}\n\n`;
+  }
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: T, input: stream, env: GIT_ENV });
+  git(T, 'checkout', '-q', '-f', 'feature');
+  const tip = git(T, 'rev-parse', 'HEAD').toString().trim();
+  exemptOnBase(T, `${tip}\n`, '.sdlc/catch-up');
+  commit(T, 'added after the record', { 'src/late.js': 'late' });
+  const late = git(T, 'rev-parse', 'HEAD').toString().trim();
+  const r = catchUpCoverage(T);
+  const want = git(T, 'rev-list', `main..${tip}`).toString().trim().split('\n');
+  assert.equal(want.length, n + 2);
+  assert.equal(r.covered.size, want.length, 'every commit behind the tip is found');
+  for (const s of want) assert.ok(r.covered.has(s), s);
+  assert.ok(!r.covered.has(late) && !r.covered.has(seed));
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: the lookup refuses an empty or non-hex argument instead of failing the gate', () => {
+  const { T, tip } = oldBranchRepo();
+  exemptOnBase(T, `${tip}\n`, '.sdlc/catch-up');
+  const probe = `set -euo pipefail\nBASE=main\n${catchUpRegion(SPEC_LINK)}load_catch_up probe\n`
+    + 'is_catch_up_sha && echo bad1; is_catch_up_sha "" && echo bad2; is_catch_up_sha "zz;echo pwned" && echo bad3; echo done\n';
+  const out = execFileSync('bash', ['-c', probe], { cwd: T, env: GIT_ENV, stdio: 'pipe' }).toString();
+  assert.equal(out.trim(), 'done', out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: a record the base changed after the PR branched is not this PR\'s change', () => {
+  const { T, tip } = oldBranchRepo();
+  exemptOnBase(T, `${tip}\n`, '.sdlc/catch-up');
+  const r = catchUpCoverage(T);
+  assert.equal(r.tip, tip);
+  assert.ok(!r.out.includes('changes in this PR'), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+for (const [name, script] of RECORD_GATES) {
+  test(`${name} gate: a valid catch-up record changes nothing it decides yet (#737 S01, R7)`, () => {
+    const { T, sha } = badTrailerRepo();
+    const before = runGate(script, T, ['main'], { SDLC_PLATFORM: 'none' });
+    exemptOnBase(T, `${sha}\n`, '.sdlc/catch-up');
+    const after = runGate(script, T, ['main'], { SDLC_PLATFORM: 'none' });
+    assert.equal(after.code, before.code, after.out);
+    // The base moved by one commit (the record), so compare the lines that do not name it.
+    const keep = (o) => o.split('\n').filter((l) => !l.includes('.sdlc/catch-up') && !l.includes('chore: list a waived commit')).join('\n');
+    assert.equal(keep(after.out).replace(/[0-9a-f]{7,64}/g, '<sha>'), keep(before.out).replace(/[0-9a-f]{7,64}/g, '<sha>'), name);
+    fs.rmSync(T, { recursive: true, force: true });
+  });
+}
+
+test('every per-commit gate carries the SAME catch-up block, byte for byte, followed by its call', () => {
+  const [[, first], ...rest] = RECORD_GATES;
+  const canonical = catchUpRegion(first);
+  for (const [name, script] of rest) assert.equal(catchUpRegion(script), canonical, `${name} drifted from the canonical catch-up block`);
+  for (const [name, script, tag] of RECORD_GATES) {
+    const src = fs.readFileSync(script, 'utf8');
+    assert.ok(src.includes(`\n${catchUpRegion(script)}load_catch_up ${tag}\n`), `${name}: the block is not followed by its call`);
+    const shipped = fs.readFileSync(path.join(ROOT, 'checks', path.basename(script)), 'utf8');
+    assert.equal(shipped, src, `${name}: checks/ and the template copy differ`);
+  }
+});
+
 test('contract-check gate: a changed slice needs its link.md; removing a whole slice does not (E117 review 2)', () => {
   // Deleting link.md dropped a stale pin: the story deferred.
   const T = scaffoldRepo();
