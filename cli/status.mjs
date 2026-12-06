@@ -247,6 +247,8 @@ export function shipCounts(root, id) {
 // The epic line's words for those counts, only those not zero. On a solo Product nobody else can review, so
 // every ship has none: that count is left off the line (it stays in --json), and self-approval stays.
 export function shipWords(n, { solo = false } = {}) {
+  // An unreadable build log is said, so an empty line is never read as "no gaps".
+  if (n === null) return ' · ships: build log not read';
   if (!n) return '';
   const words = [
     ...(!solo && n.noReview ? [`${n.noReview} merged with no review`] : []),

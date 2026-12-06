@@ -1037,11 +1037,17 @@ test('#732 yad status counts an epic\'s ships with no review and self-approved, 
     assert.equal(solo.solo, true);
     assert.deepEqual(solo.epics.find((e) => e.epic === 'EP-pay').ships.noReview, 1, '--json keeps the count');
     assert.match(St.briefLines(solo).find((l) => l.startsWith('  EP-pay ')), / · ships: 1 self-approved$/);
+    // An unreadable build log is said on the line, never shown as no gaps.
+    fs.writeFileSync(path.join(T, 'epics/EP-pay/.sdlc/build-log.json'), '{ not json');
+    const bad = St.buildStatus(T, { cwd: T, fetch: false });
+    assert.equal(bad.epics.find((e) => e.epic === 'EP-pay').ships, null);
+    assert.match(St.briefLines(bad).find((l) => l.startsWith('  EP-pay ')), / · ships: build log not read$/);
   } finally { fs.rmSync(P, { recursive: true, force: true }); }
 });
 
 test('#732 shipWords says only counts that are not zero, and nothing for no counts', () => {
-  assert.equal(St.shipWords(null), '');
+  assert.equal(St.shipWords(null), ' · ships: build log not read');
+  assert.equal(St.shipWords(undefined), '', 'an entry with no counts (a problem epic) says nothing');
   assert.equal(St.shipWords({ noReview: 0, selfApproved: 0, authorUnknown: 5 }), '', 'author not known is in --json only');
   assert.equal(St.shipWords({ noReview: 2, selfApproved: 0, authorUnknown: 0 }), ' · ships: 2 merged with no review');
   assert.equal(St.shipWords({ noReview: 2, selfApproved: 0, authorUnknown: 0 }, { solo: true }), '');
