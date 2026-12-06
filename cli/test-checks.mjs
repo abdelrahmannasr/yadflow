@@ -4154,7 +4154,9 @@ test('catch-up record: a record the base changed after the PR branched is not th
   fs.rmSync(T, { recursive: true, force: true });
 });
 
-for (const [name, script] of RECORD_GATES) {
+// The gates that pass covered commits have tests of their own (#737 S02 onwards); the rest decide as before.
+const HONOURS_RECORD = new Set(['verified-commits', 'commit-message']);
+for (const [name, script] of RECORD_GATES.filter(([n]) => !HONOURS_RECORD.has(n))) {
   test(`${name} gate: a valid catch-up record changes nothing it decides yet (#737 S01, R7)`, () => {
     const { T, sha } = badTrailerRepo();
     const before = runGate(script, T, ['main'], { SDLC_PLATFORM: 'none' });
