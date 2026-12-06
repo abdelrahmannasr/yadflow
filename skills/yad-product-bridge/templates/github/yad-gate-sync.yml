@@ -20,7 +20,8 @@
 #   recently-merged review PRs from the API and advances any not yet done. Idempotent DOWN TO THE
 #   BYTES: a step that is already `done` is never re-advanced (the chain is one-way), and re-syncing it
 #   rewrites the ledger in a canonical order, so an unchanged approval record produces an unchanged file
-#   and nothing is committed — re-visiting a merged review for a week costs one no-op read per pass. That
+#   and nothing is committed — re-visiting a merged review for a week costs one no-op read per full run
+#   (a run whose fingerprint matches the last full one this hour skips even that, #733). That
 #   last part is load-bearing: before the #163 fix the re-sync re-appended each step's approvals at the
 #   tail, so this job rotated approvals.json and committed the reorder every 15 minutes, forever (issue
 #   #163). These jobs run an EXACT version resolved from the repo (see the resolver in each job), so a
@@ -242,27 +243,62 @@ jobs:
         with:
           path: ~/.npm/_cacache
           key: yad-npx-${{ runner.os }}-${{ env.YAD_PKG }}
+      # One paginated GraphQL search returns each PR's number, branch and last update (#434: it was one
+      # `gh pr view` call per merged PR). A stuck merged review is always recent; window generously and let
+      # `gate ci` no-op the rest. Page the search fully (GitHub's search stops at 1000 results; 7 days stays
+      # far below that) so a stuck PR is never missed for volume.
+      # The fingerprint (#733): the hour (UTC), the yadflow that runs, the trunk's commit and that list. When a full
+      # run already succeeded on the same fingerprint, nothing a sync reads has changed, and the per-PR runs are
+      # skipped. The hour makes the first run of each hour a full one, whatever else matched: a review a run left
+      # held after a passing hiccup of the platform (its gate exits 0), or an act that does not move a PR's update
+      # time, waits an hour at most. A failed search gives no fingerprint, so the run is a full one.
+      - name: List recently-merged review PRs
+        id: list
+        run: |
+          SINCE="$(date -u -d '7 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-7d +%Y-%m-%d)"
+          rm -f /tmp/yad-merged-prs.failed
+          if gh api graphql --paginate \
+            -f query='query($q: String!, $endCursor: String) { search(query: $q, type: ISSUE, first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number headRefName updatedAt } } } }' \
+            -f q="repo:${GITHUB_REPOSITORY} type:pr is:merged merged:>=${SINCE}" \
+            --jq '.data.search.nodes[] | select(.number != null) | "\(.number) \(.headRefName) \(.updatedAt)"' > /tmp/yad-merged-prs; then
+            FP="$( { date -u +%Y-%m-%dT%H; echo "$YAD_PKG"; git rev-parse HEAD; sort /tmp/yad-merged-prs; } | sha256sum | cut -d' ' -f1)"
+            echo "fp=${FP}" >> "$GITHUB_OUTPUT"
+          else
+            touch /tmp/yad-merged-prs.failed
+          fi
+      # Only a lookup: nothing is downloaded, and a scheduled run reads only the default branch's caches, so
+      # an entry a PR's run wrote never counts. A wrong hit could only skip one run, never run anything.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: seen
+        if: steps.list.outputs.fp != ''
+        with:
+          path: /tmp/yad-gate-sync-seen
+          key: yad-gate-sync-seen-${{ steps.list.outputs.fp }}
+          lookup-only: true
+      - name: Nothing changed since the last full run
+        if: steps.seen.outputs.cache-hit == 'true'
+        run: echo "yad-gate-sync: nothing changed since the last full run this hour — skipped the per-PR sync."
       - name: Reconcile recently-merged review PRs
+        if: steps.seen.outputs.cache-hit != 'true'
         run: |
           git config user.name  "yad-gate-sync[bot]"
           git config user.email "yad-gate-sync[bot]@users.noreply.github.com"
-          # A stuck merged review is always recent; window generously and let `gate ci` no-op the rest.
-          # Page the search fully (GitHub's search stops at 1000 results; 7 days stays far below that) so
-          # a stuck PR is never missed for volume. One paginated GraphQL search returns each PR's number
-          # AND branch (#434: it was one `gh pr view` call per merged PR).
           # Aggregate failures and exit nonzero so a persistent API/push failure
           # surfaces (red run) instead of silently stranding a merged gate behind a green safety-net.
           # Read from a file, not a pipe, so the failure flag survives (a piped `while` runs in a subshell).
-          SINCE="$(date -u -d '7 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-7d +%Y-%m-%d)"
           rc=0
-          gh api graphql --paginate \
-            -f query='query($q: String!, $endCursor: String) { search(query: $q, type: ISSUE, first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number headRefName } } } }' \
-            -f q="repo:${GITHUB_REPOSITORY} type:pr is:merged merged:>=${SINCE}" \
-            --jq '.data.search.nodes[] | select(.number != null) | "\(.number) \(.headRefName)"' > /tmp/yad-merged-prs || rc=1
-          while read -r N REF; do
+          [ ! -e /tmp/yad-merged-prs.failed ] || rc=1
+          while read -r N REF _UPDATED; do
             [ -n "$N" ] || continue
             case "$REF" in
               review/EP-*|skip/EP-*|unskip/EP-*) npx -y -p "yadflow@${YAD_PKG}" yad gate ci --branch "$REF" --pr "$N" --merged || rc=1 ;;
             esac
           done < /tmp/yad-merged-prs
+          # Only a run that fully succeeded marks its fingerprint as seen: a failed one is tried again.
+          [ "$rc" -ne 0 ] || : > /tmp/yad-gate-sync-seen
           exit $rc
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: success() && steps.list.outputs.fp != '' && steps.seen.outputs.cache-hit != 'true'
+        with:
+          path: /tmp/yad-gate-sync-seen
+          key: yad-gate-sync-seen-${{ steps.list.outputs.fp }}

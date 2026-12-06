@@ -1,0 +1,27 @@
+# Never runs. It lists the actions a yadflow template uses that no workflow of this repo runs, so that
+# Dependabot (which reads only .github/workflows) bumps their pins here, and the test that holds every
+# copy of a pin to one hash then fails until the templates get the same bump (#429).
+# Delete an entry when a workflow here starts to use that action; delete the file when it empties.
+name: action-pins
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  pins:
+    if: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      # The scheduled gate sync's fingerprint lookup and save (#733).
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/unused
+          key: unused
+          lookup-only: true
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/unused
+          key: unused

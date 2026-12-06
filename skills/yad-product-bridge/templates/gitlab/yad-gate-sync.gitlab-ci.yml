@@ -87,11 +87,16 @@ yad-gate-sync:
   # (_npx), which it runs as it is. (A Product with only the older hub.json shares the key until that file
   # goes.) Set the pipeline schedule on the default branch (or the YAD_TRUNK branch), and keep that branch
   # protected (bridge.md).
+  # The second cache holds only the fingerprint of the sweep's last full run (#733), one per branch. GitLab keeps
+  # the caches of protected branches apart from the others, so a pipeline of an unprotected branch cannot
+  # write the trunk's; a wrong one could only skip one sweep, never run anything.
   cache:
-    key:
-      prefix: yad-npx-$YAD_VERSION
-      files: [.sdlc/cli-version.json, .sdlc/product.json]
-    paths: [.npm/_cacache/]
+    - key:
+        prefix: yad-npx-$YAD_VERSION
+        files: [.sdlc/cli-version.json, .sdlc/product.json]
+      paths: [.npm/_cacache/]
+    - key: yad-gate-sync-seen-$CI_COMMIT_REF_SLUG
+      paths: [.yad-gate-sync/]
   rules:
     # With YAD_TRUNK naming another branch, a push anywhere else never runs this job (#232): a promotion
     # push to the default branch whose tip names a review branch would otherwise run the merge path there
@@ -226,12 +231,25 @@ yad-gate-sync:
         SINCE="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-7d +%Y-%m-%dT%H:%M:%SZ)"
         glab api --paginate "projects/:id/merge_requests?state=merged&updated_after=${SINCE}&per_page=100&order_by=updated_at" > /tmp/yad-raw-mrs 2>/dev/null || rc=1
         # A merged `skip/EP-…` or `unskip/EP-…` request MR (`yad skip` / `yad unskip` once CI owns the ledger) is swept too.
-        jq -r '.[] | select(.source_branch | startswith("review/EP-") or startswith("skip/EP-") or startswith("unskip/EP-")) | "\(.iid) \(.source_branch)"' /tmp/yad-raw-mrs > /tmp/yad-merged-mrs || rc=1
-        while read -r IID REF; do
-          [ -n "$IID" ] || continue
-          git checkout -q -B "$YAD_SYNC_BRANCH" "origin/$YAD_SYNC_BRANCH"
-          npx -y -p "yadflow@${YAD_PKG}" yad gate ci --branch "$REF" --pr "$IID" --merged || rc=1
-        done < /tmp/yad-merged-mrs
+        jq -r '.[] | select(.source_branch | startswith("review/EP-") or startswith("skip/EP-") or startswith("unskip/EP-")) | "\(.iid) \(.source_branch) \(.updated_at)"' /tmp/yad-raw-mrs > /tmp/yad-merged-mrs || rc=1
+        # The fingerprint (#733): the hour (UTC), the yadflow that runs, the trunk's commit and the swept list with
+        # each MR's last update. When the last full run that succeeded had the same one, nothing a sync reads has
+        # changed, and the per-MR runs are skipped. The hour makes the first sweep of each hour a full one: an MR a
+        # sweep left held after a passing hiccup of the platform, or an approval that does not move its update
+        # time, waits an hour at most. A failed listing never skips.
+        FP=""
+        [ "$rc" -ne 0 ] || FP="$( { date -u +%Y-%m-%dT%H; echo "$YAD_PKG"; git rev-parse "origin/$YAD_SYNC_BRANCH"; sort /tmp/yad-merged-mrs; } | sha256sum | cut -d' ' -f1)"
+        if [ -n "$FP" ] && [ "$(cat .yad-gate-sync/seen 2>/dev/null)" = "$FP" ]; then
+          echo "yad-gate-sync: nothing changed since the last full run this hour — skipped the per-MR sync."
+        else
+          while read -r IID REF _UPDATED; do
+            [ -n "$IID" ] || continue
+            git checkout -q -B "$YAD_SYNC_BRANCH" "origin/$YAD_SYNC_BRANCH"
+            npx -y -p "yadflow@${YAD_PKG}" yad gate ci --branch "$REF" --pr "$IID" --merged || rc=1
+          done < /tmp/yad-merged-mrs
+          # Only a sweep that fully succeeded marks its fingerprint as seen: a failed one is tried again.
+          if [ "$rc" -eq 0 ] && [ -n "$FP" ]; then mkdir -p .yad-gate-sync && printf '%s\n' "$FP" > .yad-gate-sync/seen; fi
+        fi
       else
         # MERGE push to the default branch whose commit names a review branch: resolve the merged MR's
         # IID from its source branch so `gate ci` can re-read approvals, then advance there.
