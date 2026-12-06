@@ -269,7 +269,8 @@ export function shipHygiene(root, { since, until } = {}) {
     for (const s of readShips(epicRoot(root, epic))) {
       if (!inWindow(s.shippedAt, since, until)) continue;
       if (s.retroactive) continue;
-      if (!Array.isArray(s.engineer_review) || s.engineer_review.length === 0) {
+      // The same rule as `yad status` (#732): no approver with a name is no review.
+      if (shipReview(s)?.review === 'none') {
         items.push({ epic, story: s.story || null, task: s.task || null, repo: s.repo || null, shippedAt: s.shippedAt || null });
       }
     }

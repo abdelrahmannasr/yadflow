@@ -6125,6 +6125,22 @@ test('review reconcile: stamps engagement onto the matching build-log ship recor
   fs.rmSync(T, { recursive: true, force: true });
 });
 
+test('review reconcile: a fresh ship in its own shard keeps its author too (#732)', async () => {
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-recon-shard-'));
+  fs.mkdirSync(path.join(T, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(T, '.sdlc/hub.json'), JSON.stringify({ platform: 'github' }));
+  fs.writeFileSync(path.join(T, '.sdlc/repos.json'), JSON.stringify({ repos: [{ name: 'backend', path: 'demo/backend', platform: 'github' }] }));
+  const dir = path.join(T, 'epics/EP-test/.sdlc/build-log');
+  fs.mkdirSync(dir, { recursive: true });
+  const shard = path.join(dir, 'EP-test-S01-T01-backend.json');
+  fs.writeFileSync(shard, JSON.stringify({ story: 'EP-test-S01', task: 'T01', repo: 'backend', pr: 'http://x/pull/5', author: 'zed', engineer_review: [] }));
+  const res = await reviewReconcile(T, { epic: 'EP-test', repo: 'backend', pr: 5, reader: () => ({ ok: true, headOid: 'h', reviews: [{ login: 'al', state: 'APPROVED' }], threads: [] }) });
+  assert.equal(res.written, true);
+  const ship = JSON.parse(fs.readFileSync(shard, 'utf8'));
+  assert.deepEqual([ship.author, ship.engineer_review.map((e) => e.approver)], ['zed', ['al']]);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
 test('review reconcile: matches a ship by exact PR number, never substring', async () => {
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-recon2-'));
   fs.mkdirSync(path.join(T, '.sdlc'), { recursive: true });
@@ -17173,6 +17189,8 @@ test('shipReview: none, self (with how many others), reviewed, unknown author; a
   assert.deepEqual(shipReview({ author: 'dave', engineer_review: er('bob') }), { review: 'reviewed', approvers: ['bob'], others: 1 });
   assert.deepEqual(shipReview({ engineer_review: er('bob') }), { review: 'unknown-author', approvers: ['bob'], others: 1 }, 'a ship from before #732');
   assert.deepEqual(shipReview({ author: '  ', engineer_review: er('bob', '', null) }), { review: 'unknown-author', approvers: ['bob'], others: 1 }, 'a blank author is not known; blank approvers are not approvers');
+  assert.deepEqual(shipReview({ author: 'dave', engineer_review: er('dave', 'Bob', 'bob') }), { review: 'self', approvers: ['dave', 'Bob'], others: 1 }, 'Bob and bob are one other person');
+  assert.deepEqual(shipReview({ author: 'dave', engineer_review: er('', '  ') }), { review: 'none', approvers: [], others: 0 }, 'blank approvers are no review');
 });
 
 test('usage: self-approved ships are listed beside the ships with no review, in range (#732)', () => {
@@ -17189,6 +17207,8 @@ test('usage: self-approved ships are listed beside the ships with no review, in 
   // The fixture's EP-x-S01 ship has a reviewer and no author (recorded before #732): it cannot be checked.
   assert.equal(model.selfApproved.authorUnknown, 1);
   assert.equal(model.hygiene.length, 1, 'the no-review list keeps its shape and its one gap');
+  shard('EP-x-S07-T01-backend', { story: 'EP-x-S07', task: 'T01', engineer_review: [{ approver: '' }], shippedAt: '2026-01-15' });
+  assert.deepEqual(buildModel(T, {}).hygiene.map((h) => h.story), ['EP-x-S02', 'EP-x-S07'], 'a blank approver is no review, as yad status counts it');
   const jan = buildModel(T, { since: '2026-01-01', until: '2026-01-31' });
   assert.deepEqual(jan.selfApproved.items.map((h) => h.task), ['T01'], 'the window applies');
   const html = renderHtml(model, '2026-07-02');

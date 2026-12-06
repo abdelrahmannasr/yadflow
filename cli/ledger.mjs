@@ -207,8 +207,13 @@ export function readShips(epicDir) {
 //   unknown-author  approvers, but no author recorded (a ship from before #732, or one recorded by hand)
 export function shipReview(ship) {
   if (!ship || typeof ship !== 'object' || ship.retroactive) return null;
-  const approvers = [...new Set((Array.isArray(ship.engineer_review) ? ship.engineer_review : [])
-    .map((r) => (typeof r?.approver === 'string' ? r.approver.trim() : '')).filter(Boolean))];
+  // One person once, in any case: logins are case-insensitive, so `Bob` and `bob` are one approver.
+  const byKey = new Map();
+  for (const r of Array.isArray(ship.engineer_review) ? ship.engineer_review : []) {
+    const name = typeof r?.approver === 'string' ? r.approver.trim() : '';
+    if (name && !byKey.has(name.toLowerCase())) byKey.set(name.toLowerCase(), name);
+  }
+  const approvers = [...byKey.values()];
   if (!approvers.length) return { review: 'none', approvers, others: 0 };
   const author = typeof ship.author === 'string' ? ship.author.trim().toLowerCase() : '';
   if (!author) return { review: 'unknown-author', approvers, others: approvers.length };
