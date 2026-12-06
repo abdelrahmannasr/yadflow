@@ -65,6 +65,60 @@ if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
 fi
 RANGE="${BASE}..HEAD"
 
+# --- shared catch-up record (byte-identical in the seven per-commit gates, #737; the gates are
+# --- deliberately standalone, so it is duplicated, not sourced) ---
+# A team that moves to one main branch merges its old long-lived branch once, as a real merge, to keep its
+# history, whose old commits may be unsigned and carry no trailer. `.sdlc/catch-up` names ONE commit, the
+# tip of that branch, as a full SHA (`#` comments allowed): merging that file is a person accepting the
+# history behind it. It covers only `BASE..tip`, the commits behind the tip that the base does not hold yet,
+# so a commit added to the old branch later, and the merge commit itself, are checked in full; once the
+# base holds the tip it covers nothing. A rebase or squash makes new SHAs, which it does not name. Read from
+# the BASE, never from this PR, so a PR cannot cover its own commits — the record counts once it merges.
+# An entry must be a FULL hex SHA, as in `.sdlc/gate-exempt`: a short one is looked up as a tag or branch
+# first. A bad record covers nothing, and says why. SDLC_CATCH_UP names another path in the repo.
+CATCH_UP_FILE="${SDLC_CATCH_UP:-.sdlc/catch-up}"
+catch_up_tip=''
+catch_up_shas=''
+load_catch_up() {
+  # Three dots: against the merge base, so a base that moved on is not mistaken for this PR's change.
+  _cu_rc=0
+  git diff --quiet "${BASE}...HEAD" -- "$CATCH_UP_FILE" 2>/dev/null || _cu_rc=$?
+  if [ "$_cu_rc" -eq 1 ]; then
+    echo "note [$1]: ${CATCH_UP_FILE} changes in this PR — the record is read from ${BASE}, not from this PR; the new one counts once it merges."
+  fi
+  git cat-file -e "${BASE}:${CATCH_UP_FILE}" 2>/dev/null || return 0
+  _cu="$(git show "${BASE}:${CATCH_UP_FILE}" 2>/dev/null | sed -E 's/#.*//; s/^[[:space:]]+//; s/[[:space:]]+$//' | sed '/^$/d')" || _cu=""
+  [ -n "$_cu" ] || return 0
+  case "$_cu" in
+    *"
+"*) echo "note [$1]: ${CATCH_UP_FILE} names more than one commit — it covers nothing (a record names one branch tip; land another branch with a new record afterwards)." ; return 0 ;;
+    *[!0123456789abcdef]*) echo "note [$1]: ${CATCH_UP_FILE} entry '${_cu}' is not a lowercase hex SHA — it covers nothing." ; return 0 ;;
+  esac
+  if [ "${#_cu}" -ne 40 ] && [ "${#_cu}" -ne 64 ]; then
+    echo "note [$1]: ${CATCH_UP_FILE} entry '${_cu}' is not a full SHA (40 characters, or 64 in a SHA-256 repo) — it covers nothing (a short one could be taken over by a tag or branch of that name)."
+    return 0
+  fi
+  # Only an entry git reads back as exactly itself names that commit (see .sdlc/gate-exempt above).
+  _cu_full="$(git rev-parse --verify --quiet "${_cu}^{commit}" 2>/dev/null)" || _cu_full=""
+  if [ -z "$_cu_full" ] || [ "$_cu_full" != "$_cu" ]; then
+    echo "note [$1]: ${CATCH_UP_FILE} entry '${_cu}' is not the full SHA of a commit here — it covers nothing (CI must fetch the old branch's history)."
+    return 0
+  fi
+  if ! _cu_list="$(git rev-list "${BASE}..${_cu_full}" 2>/dev/null)"; then
+    echo "note [$1]: git could not list the commits behind ${CATCH_UP_FILE} entry '${_cu}' — it covers nothing."
+    return 0
+  fi
+  catch_up_tip="$_cu_full"
+  # One string with a newline on each side of every SHA, so a lookup is a pattern match, not a pipe.
+  [ -z "$_cu_list" ] || catch_up_shas="
+${_cu_list}
+"
+}
+is_catch_up_sha() { case "$catch_up_shas" in *"
+$1
+"*) return 0 ;; esac; return 1; }
+load_catch_up lineage-check
+
 # A promotion merge request (#684): its source branch is a long-lived branch the team named in the
 # YAD_PROMOTE_FROM CI variable (names separated by commas or spaces). Each of its commits was gated when it
 # merged into that branch, so this gate does not judge them again against today's state. The source branch
