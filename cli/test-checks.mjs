@@ -3986,9 +3986,9 @@ function catchUpRegion(script) {
   const src = fs.readFileSync(script, 'utf8');
   const start = src.indexOf('# --- shared catch-up record');
   const fn = src.indexOf('\nis_catch_up_sha() {', start);
-  const end = src.indexOf('return 1; }\n', fn);
+  const end = src.indexOf('\nload_catch_up ', fn);
   assert.ok(start >= 0 && fn > start && end > fn, `${script}: catch-up block not found`);
-  return src.slice(start, end + 'return 1; }\n'.length);
+  return src.slice(start, end + 1);
 }
 // Run the block alone against BASE, and ask it about every commit in the repo.
 function catchUpCoverage(T, env = {}) {
@@ -4101,6 +4101,72 @@ test('catch-up record: spec-link reads it and prints its notes, and still decide
   assert.ok(r.out.includes("note [spec-link]: .sdlc/catch-up entry 'feature' is not a lowercase hex SHA — it covers nothing."), r.out);
   fs.rmSync(T, { recursive: true, force: true });
 });
+
+test('catch-up record: a file saved with Windows line endings reads the same', () => {
+  const { T, one, tip } = oldBranchRepo();
+  exemptOnBase(T, `# land develop once\r\n${tip}  # old work two\r\n`, '.sdlc/catch-up');
+  const r = catchUpCoverage(T);
+  assert.deepEqual([...r.covered].sort(), [one, tip].sort(), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: thousands of covered commits are each found, and nothing else is', () => {
+  const { T, seed } = oldBranchRepo();
+  // 3000 commits on the old branch, made at once with fast-import.
+  const n = 3000;
+  let stream = '';
+  for (let i = 1; i <= n; i++) {
+    stream += `commit refs/heads/feature\nmark :${i}\ncommitter alice <alice@corp.io> ${1700000000 + i} +0000\ndata 5\nold ${i % 10}\n`;
+    stream += i === 1 ? 'from refs/heads/feature^0\n' : '';
+    stream += `M 100644 inline f.txt\ndata ${String(i).length}\n${i}\n\n`;
+  }
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: T, input: stream, env: GIT_ENV });
+  git(T, 'checkout', '-q', '-f', 'feature');
+  const tip = git(T, 'rev-parse', 'HEAD').toString().trim();
+  exemptOnBase(T, `${tip}\n`, '.sdlc/catch-up');
+  commit(T, 'added after the record', { 'src/late.js': 'late' });
+  const late = git(T, 'rev-parse', 'HEAD').toString().trim();
+  const r = catchUpCoverage(T);
+  const want = git(T, 'rev-list', `main..${tip}`).toString().trim().split('\n');
+  assert.equal(want.length, n + 2);
+  assert.equal(r.covered.size, want.length, 'every commit behind the tip is found');
+  for (const s of want) assert.ok(r.covered.has(s), s);
+  assert.ok(!r.covered.has(late) && !r.covered.has(seed));
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: the lookup refuses an empty or non-hex argument instead of failing the gate', () => {
+  const { T, tip } = oldBranchRepo();
+  exemptOnBase(T, `${tip}\n`, '.sdlc/catch-up');
+  const probe = `set -euo pipefail\nBASE=main\n${catchUpRegion(SPEC_LINK)}load_catch_up probe\n`
+    + 'is_catch_up_sha && echo bad1; is_catch_up_sha "" && echo bad2; is_catch_up_sha "zz;echo pwned" && echo bad3; echo done\n';
+  const out = execFileSync('bash', ['-c', probe], { cwd: T, env: GIT_ENV, stdio: 'pipe' }).toString();
+  assert.equal(out.trim(), 'done', out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('catch-up record: a record the base changed after the PR branched is not this PR\'s change', () => {
+  const { T, tip } = oldBranchRepo();
+  exemptOnBase(T, `${tip}\n`, '.sdlc/catch-up');
+  const r = catchUpCoverage(T);
+  assert.equal(r.tip, tip);
+  assert.ok(!r.out.includes('changes in this PR'), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+for (const [name, script] of RECORD_GATES) {
+  test(`${name} gate: a valid catch-up record changes nothing it decides yet (#737 S01, R7)`, () => {
+    const { T, sha } = badTrailerRepo();
+    const before = runGate(script, T, ['main'], { SDLC_PLATFORM: 'none' });
+    exemptOnBase(T, `${sha}\n`, '.sdlc/catch-up');
+    const after = runGate(script, T, ['main'], { SDLC_PLATFORM: 'none' });
+    assert.equal(after.code, before.code, after.out);
+    // The base moved by one commit (the record), so compare the lines that do not name it.
+    const keep = (o) => o.split('\n').filter((l) => !l.includes('.sdlc/catch-up') && !l.includes('chore: list a waived commit')).join('\n');
+    assert.equal(keep(after.out).replace(/[0-9a-f]{7,64}/g, '<sha>'), keep(before.out).replace(/[0-9a-f]{7,64}/g, '<sha>'), name);
+    fs.rmSync(T, { recursive: true, force: true });
+  });
+}
 
 test('every per-commit gate carries the SAME catch-up block, byte for byte, followed by its call', () => {
   const [[, first], ...rest] = RECORD_GATES;

@@ -78,7 +78,6 @@ RANGE="${BASE}..HEAD"
 # first. A bad record covers nothing, and says why. SDLC_CATCH_UP names another path in the repo.
 CATCH_UP_FILE="${SDLC_CATCH_UP:-.sdlc/catch-up}"
 catch_up_tip=''
-catch_up_shas=''
 load_catch_up() {
   # Three dots: against the merge base, so a base that moved on is not mistaken for this PR's change.
   _cu_rc=0
@@ -108,15 +107,29 @@ load_catch_up() {
     echo "note [$1]: git could not list the commits behind ${CATCH_UP_FILE} entry '${_cu}' — it covers nothing."
     return 0
   fi
+  # catch_up_tip names the record's tip even once the base holds it: read the coverage from
+  # is_catch_up_sha, never from catch_up_tip being set.
   catch_up_tip="$_cu_full"
-  # One string with a newline on each side of every SHA, so a lookup is a pattern match, not a pipe.
-  [ -z "$_cu_list" ] || catch_up_shas="
-${_cu_list}
-"
+  # One string per first two hex characters, a newline on each side of every SHA: a lookup is a pattern
+  # match over 1/256th of the list, with no pipe and no subprocess, so a history of thousands of commits
+  # stays fast on bash 3.2. The bucket name is built from hex characters only, which the rev-list output is.
+  while IFS= read -r _cu_s; do
+    [ -n "$_cu_s" ] || continue
+    eval "catch_up_b_${_cu_s:0:2}=\"\${catch_up_b_${_cu_s:0:2}:-
+}\${_cu_s}
+\""
+  done <<CATCH_UP_LIST
+$_cu_list
+CATCH_UP_LIST
 }
-is_catch_up_sha() { case "$catch_up_shas" in *"
+is_catch_up_sha() {
+  case "${1:-}" in ''|*[!0123456789abcdef]*) return 1 ;; esac
+  eval "_cu_b=\"\${catch_up_b_${1:0:2}:-}\""
+  case "$_cu_b" in *"
 $1
-"*) return 0 ;; esac; return 1; }
+"*) return 0 ;; esac
+  return 1
+}
 load_catch_up lineage-check
 
 # A promotion merge request (#684): its source branch is a long-lived branch the team named in the
