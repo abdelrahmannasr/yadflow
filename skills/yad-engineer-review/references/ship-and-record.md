@@ -29,9 +29,12 @@ Append-only, one record per shipped task, written by **`yad build ship <story> -
 that passed on GitHub; the passing job names of the MR's head pipeline on GitLab, one page, child pipelines
 not included), `engineer_review` (approvers bound to the merged head, with the engagement signal), `risk`
 (the body's `Risk level:`, or `null`), `companion.trailer` (the body's `<!-- yad:trailer -->` marker; `cards`
-and `chat` are `false`), `ai_review` (`null`: the platform does not say) and `shippedAt` (the merge date).
-With no platform to read, `--merge-commit <sha>` and `--approver <login>` record the commit and the
-approvers, and the rest is empty. **`yad build merged <story> --task <T> --repo <r> [--pr <n>] --ship`**
+and `chat` are `false`), `ai_review` (`null`: the platform does not say), `shippedAt` (the merge date) and
+`author` (the PR/MR author's login, #732; left out when the platform does not say, as on a ship recorded
+before it). With no platform to read, `--merge-commit <sha>` and `--approver <login>` record the commit and
+the approvers, and the rest is empty: such a ship has no `author`. A ship whose approvers include its author
+is reported as self-approved by `yad usage` and `yad status`; the verdict is worked out on each read, never
+stored, because `yad review reconcile` replaces `engineer_review` (and keeps `author`). **`yad build merged <story> --task <T> --repo <r> [--pr <n>] --ship`**
 (#355) asks the platform whether the task's PR/MR has merged — found by the task id in its source branch,
 among the repo's newest 100 — and, once it has, records the ship by running `yad build ship` for it; its
 `state` is `shipped`, `merged`, `open`, `closed` or `none`, so the agent checks by itself instead of waiting
@@ -72,6 +75,7 @@ without the `{ epic, ships }` wrapper):
       "companion": { "trailer": true, "cards": false, "chat": false },
       "risk": "low",
       "shippedAt": "2026-06-06",
+      "author": "dave-dev",
       "followUps": [
         { "pr": "<url|#|local>", "branch": "fix/EP-checkout-S01-T01-followup-null-check", "mergeCommit": "<sha>", "date": "2026-06-09" }
       ]

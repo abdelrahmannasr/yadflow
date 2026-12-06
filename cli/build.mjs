@@ -623,9 +623,10 @@ export function readMergedPr(platform, n, { cwd, runner = run } = {}) {
       // A fast-forward merge has no merge commit: the MR's head is what landed.
       ok: true, state: glState(mr.state), merged: mr.state === 'merged', mergeCommit: mr.merge_commit_sha || mr.squash_commit_sha || (mr.state === 'merged' ? mr.sha : null) || null, checksRead,
       mergedAt: mr.merged_at || null, branch: mr.source_branch || null, url: mr.web_url || null, body: mr.description || '', checks,
+      author: loginOf(mr.author?.username),
     };
   }
-  const r = runner('gh', ['pr', 'view', String(n), '--json', 'state,mergedAt,mergeCommit,headRefName,url,body,statusCheckRollup'], { cwd });
+  const r = runner('gh', ['pr', 'view', String(n), '--json', 'state,mergedAt,mergeCommit,headRefName,url,body,statusCheckRollup,author'], { cwd });
   if (!r.ok) return { ok: false, reason: r.stderr || 'gh pr view failed' };
   let pr; try { pr = JSON.parse(r.stdout); } catch { return { ok: false, reason: 'unreadable gh answer' }; }
   // The gates that passed on the merged head: a check run's name, or a status context's.
@@ -634,9 +635,13 @@ export function readMergedPr(platform, n, { cwd, runner = run } = {}) {
     .map((c) => c.name || c.context).filter(Boolean))].sort();
   return {
     ok: true, state: ghState(pr.state), merged: pr.state === 'MERGED', mergeCommit: pr.mergeCommit?.oid || null, mergedAt: pr.mergedAt || null, checksRead: true,
-    branch: pr.headRefName || null, url: pr.url || null, body: pr.body || '', checks,
+    branch: pr.headRefName || null, url: pr.url || null, body: pr.body || '', checks, author: loginOf(pr.author?.login),
   };
 }
+
+// The PR/MR author's login, as the platform gives it (#732), or null: a ship keeps it so a review by the
+// author can be told from one by a second person. Only a plain, non-empty string is taken.
+const loginOf = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
 // The task ids a branch names, lower-case: `feat/EP-auth-S01-T02-2fa-setup` → ['ep-auth-s01-t02'], under any
 // folders, in any case. Each id is the shortest one from a folder or `_` boundary that ends at a word
@@ -817,6 +822,8 @@ export async function buildShip(root, { story, task, repo, pr, mergeCommit = nul
       ai_review: null, engineer_review: engineerReview,
       companion: { trailer: /<!--\s*yad:trailer\s*-->/.test(got.body), cards: false, chat: false },
       risk: riskFromBody(got.body), shippedAt: (got.mergedAt || '').slice(0, 10) || today,
+      // Who opened the PR/MR (#732). Left out when the platform does not say, as on a ship from before it.
+      ...(got.author ? { author: got.author } : {}),
     };
   } else {
     // No platform to ask: the person says what merged — never `yad build sync`, where no person vouches.

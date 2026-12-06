@@ -26,6 +26,7 @@ import { taskFromBranch } from './commit.mjs';
 import { isFollowUpBranch, storyEpic } from './build.mjs';
 import { loadDebt } from './thread.mjs';
 import { registryEntryFor } from './find-product.mjs';
+import { readShips, shipReview } from './ledger.mjs';
 import { readRegistry } from './workspace.mjs';
 
 // How many rows each section shows before "+N more": the whole view stays near 20 lines (#349).
@@ -219,12 +220,41 @@ export function buildStatus(root, { cwd = root, fetch = true, env = process.env,
         .map((s) => `open: ${s.id} (${stepStatus(s) ?? (typeof s.status === 'string' ? s.status : 'no status')})`) : []),
     ];
     epics.push({ epic: id, product: PRODUCT_EPICS.includes(id), kind: action.kind, step: action.step ?? null, status: action.status ?? null,
-      next: stripAnsi([actionLine(action, { solo, bindings: view, verified }), ...also].join(' · ')) });
+      next: stripAnsi([actionLine(action, { solo, bindings: view, verified }), ...also].join(' · ')), ships: shipCounts(root, id) });
   }
   const here = hereOf(root, cwd, ledgers, views);
   const prs = fetch ? prsOf(root, { env, runner }) : { asked: false };
   for (const f of prs.followUps || []) owed.push({ kind: 'follow-up-pr', repo: f.repo, platform: f.platform, number: f.number, task: f.task });
-  return { setUp: true, here, epics, finished: finishedCount, prs, owed };
+  return { setUp: true, solo, here, epics, finished: finishedCount, prs, owed };
+}
+
+// How an epic's ships were reviewed (#732): how many had no recorded review, were approved by their own
+// author, or were reviewed with no author recorded (so they cannot be checked). `null` when the build log
+// cannot be read; a retroactive ship is not counted.
+export function shipCounts(root, id) {
+  let ships;
+  try { ships = readShips(epicRoot(root, id)); } catch { return null; }
+  const n = { noReview: 0, selfApproved: 0, authorUnknown: 0 };
+  for (const s of ships) {
+    const r = shipReview(s)?.review;
+    if (r === 'none') n.noReview += 1;
+    else if (r === 'self') n.selfApproved += 1;
+    else if (r === 'unknown-author') n.authorUnknown += 1;
+  }
+  return n;
+}
+
+// The epic line's words for those counts, only those not zero. On a solo Product nobody else can review, so
+// every ship has none: that count is left off the line (it stays in --json), and self-approval stays.
+export function shipWords(n, { solo = false } = {}) {
+  // An unreadable build log is said, so an empty line is never read as "no gaps".
+  if (n === null) return ' · ships: build log not read';
+  if (!n) return '';
+  const words = [
+    ...(!solo && n.noReview ? [`${n.noReview} merged with no review`] : []),
+    ...(n.selfApproved ? [`${n.selfApproved} self-approved`] : []),
+  ];
+  return words.length ? ` · ships: ${words.join(', ')}` : '';
 }
 
 // The view as lines, each section held to its budget.
@@ -241,7 +271,7 @@ export function briefLines(m) {
   } else out.push(`here: ${h.branch ? `${safe(h.branch)}, ` : ''}${safe(h.why)}`);
   out.push(`epics: ${m.epics.length} open${m.finished ? `, ${m.finished} finished (not shown)` : ''}`);
   for (const e of m.epics.slice(0, BUDGET.epics)) {
-    out.push(e.problem ? `  ${e.epic} — ${e.problem}` : `  ${e.epic} ${e.step ?? '—'}${e.status && e.status !== e.step ? ` (${e.status})` : ''} — next: ${e.next}`);
+    out.push(e.problem ? `  ${e.epic} — ${e.problem}` : `  ${e.epic} ${e.step ?? '—'}${e.status && e.status !== e.step ? ` (${e.status})` : ''} — next: ${e.next}${shipWords(e.ships, { solo: m.solo })}`);
   }
   out.push(...more(m.epics.length - BUDGET.epics, 'yad next --all'));
   const p = m.prs;

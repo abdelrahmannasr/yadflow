@@ -2377,3 +2377,42 @@ test('EP-inbox-open-pr-keys yad build step … blocked: the halt key names the t
     assert.equal(await halt('checks', true), 'halt:EP-l-S01:checks:api:T02', 'a bare --task names no task of its own');
   } finally { fs.rmSync(W, { recursive: true, force: true }); }
 });
+
+// #732: a ship keeps the PR/MR's author, so a review by the author can be told from a second person's.
+test('readMergedPr reads the PR/MR author in the call it already makes, on GitHub and GitLab (#732)', async () => {
+  const { readMergedPr } = await import('./build.mjs');
+  const calls = [];
+  const gh = (answer) => (cmd, args) => { calls.push([cmd, ...args]); return { ok: true, stdout: JSON.stringify(answer), stderr: '' }; };
+  const base = { state: 'MERGED', mergedAt: '2026-10-18T10:00:00Z', mergeCommit: { oid: 'abc1234' }, headRefName: 'b', url: 'u', body: '', statusCheckRollup: [] };
+  assert.equal(readMergedPr('github', 7, { runner: gh({ ...base, author: { login: 'carol' } }) }).author, 'carol');
+  assert.equal(calls.length, 1, 'one gh call, as before');
+  assert.match(calls[0].join(' '), /--json \S*,author\b/, 'author is in the field list');
+  for (const author of [undefined, null, { login: '' }, { login: 7 }]) {
+    assert.equal(readMergedPr('github', 7, { runner: gh({ ...base, author }) }).author, null, `no usable author: ${JSON.stringify(author)}`);
+  }
+  calls.length = 0;
+  const mr = { iid: 7, state: 'merged', merge_commit_sha: 'abc1234', source_branch: 'b', web_url: 'w', description: '', author: { username: 'dave' } };
+  const r = readMergedPr('gitlab', 7, { runner: gh(mr) });
+  assert.equal(r.author, 'dave');
+  assert.equal(calls.length, 1, 'no extra GitLab call: the MR answer already holds its author');
+  assert.equal(readMergedPr('gitlab', 7, { runner: gh({ ...mr, author: null }) }).author, null);
+});
+
+test('yad build ship records the author when the platform names one, and leaves it out when not (#732)', async () => {
+  const { buildShip } = await import('./build.mjs');
+  const { W, P, dir, sha } = workspace();
+  try {
+    write(P, { '.sdlc/repos.json': JSON.stringify({ repos: [{ name: 'api', path: '../api', platform: 'github' }] }) });
+    const view = (over = {}) => ({ state: 'MERGED', mergedAt: '2026-10-18T10:00:00Z', mergeCommit: { oid: sha.T01 }, headRefName: 'feat/EP-l-S01-T01-orders', url: 'https://github.com/o/api/pull/7', body: '', statusCheckRollup: [], ...over });
+    let answer = view({ author: { login: 'carol' } });
+    const runner = (cmd, args) => (cmd === 'gh' && args[0] === 'pr' ? { ok: true, stdout: JSON.stringify(answer), stderr: '' } : { ok: false, stdout: '', stderr: 'x' });
+    const prReader = () => ({ ok: true, reviews: [{ login: 'bob', state: 'APPROVED', body: '' }], headOid: null });
+    await buildShip(P, { story: 'EP-l-S01', task: 'T01', repo: 'api', pr: '7', today: '2026-10-19', runner, prReader });
+    const shard = path.join(dir, '.sdlc/build-log/EP-l-S01-T01-api.json');
+    assert.equal(read(shard).author, 'carol');
+    fs.rmSync(shard);
+    answer = view();
+    await buildShip(P, { story: 'EP-l-S01', task: 'T01', repo: 'api', pr: '7', today: '2026-10-19', runner, prReader });
+    assert.equal(Object.hasOwn(read(shard), 'author'), false, 'no author key, as on a ship from before #732');
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
