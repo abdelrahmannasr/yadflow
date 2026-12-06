@@ -197,6 +197,25 @@ export function readShips(epicDir) {
   return [...byKey.values()];
 }
 
+// How a ship was reviewed (#732), worked out on each read and never stored, because `yad review reconcile`
+// replaces `engineer_review` later. PURE. `null` for a `retroactive` ship (a reconciliation record with no PR
+// to review). Otherwise `{ review, approvers, others }`:
+//   none            no approver recorded
+//   self            an approver is the PR/MR's author (logins compared case-insensitively) — even when
+//                   someone else approved too; `others` says how many did
+//   reviewed        approvers, none of them the author
+//   unknown-author  approvers, but no author recorded (a ship from before #732, or one recorded by hand)
+export function shipReview(ship) {
+  if (!ship || typeof ship !== 'object' || ship.retroactive) return null;
+  const approvers = [...new Set((Array.isArray(ship.engineer_review) ? ship.engineer_review : [])
+    .map((r) => (typeof r?.approver === 'string' ? r.approver.trim() : '')).filter(Boolean))];
+  if (!approvers.length) return { review: 'none', approvers, others: 0 };
+  const author = typeof ship.author === 'string' ? ship.author.trim().toLowerCase() : '';
+  if (!author) return { review: 'unknown-author', approvers, others: approvers.length };
+  const others = approvers.filter((a) => a.toLowerCase() !== author).length;
+  return { review: others === approvers.length ? 'reviewed' : 'self', approvers, others };
+}
+
 // Record a RETROACTIVE ship for a pre-tracking story — one merged & shipped before the Build
 // ledger existed, so it has no build-log ship and `yad checkpoint` can't carry its `status:` flip
 // (issue #142). Writes ONE minimal ship shard, marked `retroactive: true`, so `readShips` now proves

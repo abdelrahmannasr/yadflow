@@ -17160,6 +17160,55 @@ test('usage: the Build-step counts appear in the page, the Markdown and the JSON
   fs.rmSync(T, { recursive: true, force: true });
 });
 
+// #732: a ship approved by its own author, worked out from `author` and `engineer_review` on each read.
+test('shipReview: none, self (with how many others), reviewed, unknown author; a retroactive ship is not judged (#732)', async () => {
+  const { shipReview } = await import('./ledger.mjs');
+  const er = (...names) => names.map((approver) => ({ approver, engagement: 'none' }));
+  assert.equal(shipReview({ retroactive: true, engineer_review: er('a') }), null);
+  assert.equal(shipReview(null), null);
+  assert.deepEqual(shipReview({ author: 'dave', engineer_review: [] }), { review: 'none', approvers: [], others: 0 });
+  assert.deepEqual(shipReview({ author: 'dave' }), { review: 'none', approvers: [], others: 0 }, 'no engineer_review at all');
+  assert.deepEqual(shipReview({ author: 'Dave', engineer_review: er('dave') }), { review: 'self', approvers: ['dave'], others: 0 }, 'logins compared case-insensitively');
+  assert.deepEqual(shipReview({ author: 'dave', engineer_review: er('dave', 'bob', 'bob') }), { review: 'self', approvers: ['dave', 'bob'], others: 1 }, 'another approver still leaves it self-approved, and is counted once');
+  assert.deepEqual(shipReview({ author: 'dave', engineer_review: er('bob') }), { review: 'reviewed', approvers: ['bob'], others: 1 });
+  assert.deepEqual(shipReview({ engineer_review: er('bob') }), { review: 'unknown-author', approvers: ['bob'], others: 1 }, 'a ship from before #732');
+  assert.deepEqual(shipReview({ author: '  ', engineer_review: er('bob', '', null) }), { review: 'unknown-author', approvers: ['bob'], others: 1 }, 'a blank author is not known; blank approvers are not approvers');
+});
+
+test('usage: self-approved ships are listed beside the ships with no review, in range (#732)', () => {
+  const T = usageFixture();
+  const dir = path.join(T, 'epics/EP-x/.sdlc/build-log');
+  fs.mkdirSync(dir, { recursive: true });
+  const shard = (name, ship) => fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ repo: 'backend', risk: 'low', ...ship }));
+  shard('EP-x-S04-T01-backend', { story: 'EP-x-S04', task: 'T01', author: 'dave', engineer_review: [{ approver: 'DAVE' }], shippedAt: '2026-01-15' });
+  shard('EP-x-S04-T02-backend', { story: 'EP-x-S04', task: 'T02', author: 'dave', engineer_review: [{ approver: 'dave' }, { approver: 'bo' }], shippedAt: '2026-03-01' });
+  shard('EP-x-S05-T01-backend', { story: 'EP-x-S05', task: 'T01', author: 'dave', engineer_review: [{ approver: 'bo' }], shippedAt: '2026-01-15' });
+  shard('EP-x-S06-retro-backend', { story: 'EP-x-S06', task: 'retro', retroactive: true, author: 'dave', engineer_review: [{ approver: 'dave' }], shippedAt: '2026-01-15' });
+  const model = buildModel(T, {});
+  assert.deepEqual(model.selfApproved.items.map((h) => [h.story, h.task, h.author, h.others]), [['EP-x-S04', 'T01', 'dave', 0], ['EP-x-S04', 'T02', 'dave', 1]]);
+  // The fixture's EP-x-S01 ship has a reviewer and no author (recorded before #732): it cannot be checked.
+  assert.equal(model.selfApproved.authorUnknown, 1);
+  assert.equal(model.hygiene.length, 1, 'the no-review list keeps its shape and its one gap');
+  const jan = buildModel(T, { since: '2026-01-01', until: '2026-01-31' });
+  assert.deepEqual(jan.selfApproved.items.map((h) => h.task), ['T01'], 'the window applies');
+  const html = renderHtml(model, '2026-07-02');
+  assert.match(html, /<h2>Self-approved ships<\/h2>/);
+  assert.match(html, /EP-x-S04\/T01 \(backend\) — by dave, no one else approved, shipped 2026-01-15/);
+  assert.match(html, /also approved by 1 other person/);
+  assert.match(html, /1 reviewed ship with no recorded author/);
+  const md = renderMarkdown(model, '2026-07-02');
+  assert.match(md, /## Self-approved ships\nShips approved by their own author:\n- \*\*EP-x\*\* EP-x-S04\/T01 \(backend\) — by dave, no one else approved, shipped 2026-01-15/);
+  const T2 = usageFixture();
+  const none = buildModel(T2, {});
+  fs.rmSync(T2, { recursive: true, force: true });
+  assert.match(renderMarkdown(none), /No self-approved ships in range\. ✓/);
+  assert.match(renderHtml(none), /No self-approved ships in range\. ✓/);
+  // An author name cannot inject HTML.
+  const odd = { ...model, selfApproved: { items: [{ ...model.selfApproved.items[0], author: '<i>x</i>' }], authorUnknown: 0 } };
+  assert.match(renderHtml(odd), /by &lt;i&gt;x&lt;\/i&gt;/);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
 test('usage: deriveEvents degrades to [] when the Product is not a git repo', () => {
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-usage-nogit-'));
   fs.mkdirSync(path.join(T, '.sdlc'), { recursive: true });

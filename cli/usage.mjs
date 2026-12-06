@@ -33,7 +33,7 @@ import { c, log, ok, note, warn, fail, readJSON, readPlainJSON, NOT_PLAIN_FILE, 
 import { brandForPage } from './brand.mjs';
 import { writeOrSave } from './reports-dir.mjs';
 import { PROJECT_FILES, epicFiles, productConfigPath } from './manifest.mjs';
-import { readShips } from './ledger.mjs';
+import { readShips, shipReview } from './ledger.mjs';
 import { epicRoot, ledgerPersonLogin, FOUNDATION_DIR, FOUNDATION_EPIC, FOUNDATION_FILES } from './epic-state.mjs';
 import { legacyLogins } from './gate.mjs';
 
@@ -324,10 +324,34 @@ export function buildCloses(root, { since, until } = {}) {
   return { totals, members };
 }
 
+// Ships approved by their own PR/MR author (#732), beside the ships with no review above: `items` lists
+// each, with the approvers and how many of them were someone else; `authorUnknown` counts the reviewed
+// ships whose author was never recorded (before #732, or by hand), which cannot be checked. The window
+// applies; a retroactive ship is left out, as above.
+export function selfApprovals(root, { since, until } = {}) {
+  const items = [];
+  let authorUnknown = 0;
+  for (const epic of listEpics(root)) {
+    for (const s of readShips(epicRoot(root, epic))) {
+      if (!inWindow(s.shippedAt, since, until)) continue;
+      const r = shipReview(s);
+      if (r?.review === 'unknown-author') authorUnknown += 1;
+      if (r?.review !== 'self') continue;
+      items.push({ epic, story: s.story || null, task: s.task || null, repo: s.repo || null, shippedAt: s.shippedAt || null, author: s.author, approvers: r.approvers, others: r.others });
+    }
+  }
+  items.sort((a, b) => String(a.epic).localeCompare(String(b.epic)) || String(a.story).localeCompare(String(b.story)) || String(a.task).localeCompare(String(b.task)));
+  return { items, authorUnknown };
+}
+
 // ---- rendering ---------------------------------------------------------------------------------
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const rangeLabel = (w) => (!w.since && !w.until ? 'all time' : `${w.since || '…'} → ${w.until || '…'}`);
+
+// The words for a self-approved ship, and for the reviewed ships whose author is not known.
+const selfWords = (h) => (h.others ? `also approved by ${h.others} other ${h.others === 1 ? 'person' : 'people'}` : 'no one else approved');
+const unknownWords = (n) => `${n} reviewed ship${n === 1 ? '' : 's'} with no recorded author (recorded before authors were, or by hand) could not be checked.`;
 
 // A single self-contained HTML file — inline CSS + inline SVG bars, no build step, no external assets —
 // so the caller can drop it anywhere and open it in a browser.
@@ -362,6 +386,10 @@ function renderHtmlPage(model, today = '') {
         .map((h) => `<li><b>${esc(h.epic)}</b> ${esc(h.story || '')}${h.task ? `/${esc(h.task)}` : ''} ${h.repo ? `(${esc(h.repo)})` : ''} — shipped ${esc(h.shippedAt || '?')}</li>`)
         .join('')}</ul></section>`
     : '<section class="hygiene"><h2>Workflow hygiene</h2><p>No ship-without-review gaps in range. ✓</p></section>';
+  const sa = model.selfApproved || { items: [], authorUnknown: 0 };
+  const selfApproved = `<section class="hygiene"><h2>Self-approved ships</h2>${sa.items.length
+    ? `<p>Ships approved by their own author:</p><ul>${sa.items.map((h) => `<li><b>${esc(h.epic)}</b> ${esc(h.story || '')}${h.task ? `/${esc(h.task)}` : ''} ${h.repo ? `(${esc(h.repo)})` : ''} — by ${esc(h.author)}, ${esc(selfWords(h))}, shipped ${esc(h.shippedAt || '?')}</li>`).join('')}</ul>`
+    : '<p>No self-approved ships in range. ✓</p>'}${sa.authorUnknown ? `<p>${esc(unknownWords(sa.authorUnknown))}</p>` : ''}</section>`;
   const bsm = model.buildSteps || { totals: zeroVias(), members: [] };
   const viaRow = (label, r) => `<tr><td>${label}</td>${BUILD_VIAS.map((v) => `<td>${r[v]}</td>`).join('')}<td><b>${r.total}</b></td></tr>`;
   const buildSteps = `<section class="hygiene"><h2>Build steps closed</h2><p>${esc(BUILD_VIA_NOTE)}</p>
@@ -394,6 +422,7 @@ footer{color:var(--dim);font-size:12px;margin-top:28px;border-top:1px solid var(
 ${model.members.map(memberCard).join('')}
 ${buildSteps}
 ${hygiene}
+${selfApproved}
 <footer>Derived, read-only view — reconstructed from git history and the SDLC ledgers. Regenerate any time with <code>yad usage</code>. No emails, commit messages, or comment bodies are included. People are listed as the ledgers and git name them: someone whose git name differs from their platform login may appear twice.</footer>
 </div></body></html>\n`;
 }
@@ -421,6 +450,13 @@ export function renderMarkdown(model, today = '') {
   } else {
     L.push('No ship-without-review gaps in range. ✓');
   }
+  const sa = model.selfApproved || { items: [], authorUnknown: 0 };
+  L.push('', '## Self-approved ships');
+  if (sa.items.length) {
+    L.push('Ships approved by their own author:');
+    for (const h of sa.items) L.push(`- **${mdText(h.epic)}** ${mdText(h.story || '')}${h.task ? `/${mdText(h.task)}` : ''} ${h.repo ? `(${mdText(h.repo)})` : ''} — by ${mdText(h.author)}, ${selfWords(h)}, shipped ${mdText(h.shippedAt || '?')}`);
+  } else L.push('No self-approved ships in range. ✓');
+  if (sa.authorUnknown) L.push('', unknownWords(sa.authorUnknown));
   L.push('', '_Derived, read-only — reconstructed from git + the SDLC ledgers; no emails/comment bodies. People are listed as the ledgers and git name them, so one person may appear twice._', '');
   return L.join('\n');
 }
@@ -431,6 +467,7 @@ export function buildModel(root, { since, until, repos = false, member } = {}) {
   const events = deriveEvents(root, { since, until, repos });
   const model = analyze(events, { since: since || null, until: until || null });
   model.hygiene = shipHygiene(root, { since, until });
+  model.selfApproved = selfApprovals(root, { since, until });
   model.buildSteps = buildCloses(root, { since, until });
   if (member) {
     model.members = model.members.filter((m) => m.name === member || m.login === member);
