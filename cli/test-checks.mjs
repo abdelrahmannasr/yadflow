@@ -9206,7 +9206,7 @@ function landWithRecord(T) {
   return tip;
 }
 
-for (const gate of ['verified-commits']) {
+for (const gate of ['verified-commits', 'commit-message']) {
   test(`${gate} gate: the commits behind the catch-up record's tip pass, on the PR and on the push to main (#737 S02)`, () => {
     const T = catchUpRepo();
     git(T, 'checkout', '-q', '-b', 'land0', 'main');
@@ -9261,3 +9261,11 @@ test('verified-commits gate: the merge that lands the old branch passes unsigned
   fs.rmSync(T, { recursive: true, force: true });
 });
 
+test('commit-message gate: the Product profile never reads the catch-up record (#737 S02)', () => {
+  const T = catchUpRepo();
+  landWithRecord(T);
+  const r = runSigned('commit-message', T, { args: ['--profile', 'product', 'main'] });
+  assert.equal(r.code, 1, r.out);
+  assert.ok(!r.out.includes('covered by the catch-up record'), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});

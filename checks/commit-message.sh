@@ -204,6 +204,12 @@ fi
 rc=0
 while IFS= read -r sha; do
   [ -z "$sha" ] && continue
+  # Behind the catch-up record's tip (#737): its subject and trailers were written before the team used
+  # these rules. Code repos only — the Product's own commit-message never reads the record.
+  if [ "$PROFILE" = code ] && is_catch_up_sha "$sha"; then
+    echo "PASS [commit-message]: ${sha:0:12} — covered by the catch-up record (${CATCH_UP_FILE} on ${BASE})"
+    continue
+  fi
   short="$(git log -1 --format=%h "$sha")"
   subject="$(git log -1 --format=%s "$sha")"
 
