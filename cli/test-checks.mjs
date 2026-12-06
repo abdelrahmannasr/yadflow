@@ -3981,7 +3981,7 @@ test('every per-commit gate carries the SAME SHA-exemption block, byte for byte'
 // A team that moves to one main branch merges its old long-lived branch once, as a real merge. The base's
 // `.sdlc/catch-up` names that branch's tip; it covers the commits behind it that the base does not hold.
 // The block is shared by the per-commit gates; S02–S04 of EP-catch-up-merge make them pass covered commits.
-const RECORD_GATES = [['spec-link', SPEC_LINK, 'spec-link'], ['lineage-check', LINEAGE, 'lineage-check'], ['epic-open', EPIC_OPEN, 'epic-open'], ['reconcile-debt', DEBT, 'reconcile-debt']];
+const RECORD_GATES = [['spec-link', SPEC_LINK, 'spec-link'], ['lineage-check', LINEAGE, 'lineage-check'], ['epic-open', EPIC_OPEN, 'epic-open'], ['reconcile-debt', DEBT, 'reconcile-debt'], ['commit-message', COMMIT_MSG, 'commit-message']];
 function catchUpRegion(script) {
   const src = fs.readFileSync(script, 'utf8');
   const start = src.indexOf('# --- shared catch-up record');
