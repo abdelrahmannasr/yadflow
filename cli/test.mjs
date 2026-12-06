@@ -17044,6 +17044,121 @@ test('usage: same fixture derives a byte-identical JSON model (deterministic)', 
   fs.rmSync(T, { recursive: true, force: true });
 });
 
+// #735: how each Build step closed, from the build-state files — the place AI help shows in the report.
+function usageBuildFixture() {
+  const T = usageFixture();
+  const dir = path.join(T, 'epics/EP-x/.sdlc/build-state');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'EP-x-S01.json'), JSON.stringify({
+    story: 'EP-x-S01',
+    repos: {
+      backend: {
+        currentStep: 'checks',
+        steps: [
+          { id: 'spec', status: 'done', closed: { by: 'al', date: '2026-01-05', via: 'agent', run: 'aa' } },
+          // A per-task step: two earlier closes in `runs`, the latest in `closed` — amended from agent to human.
+          {
+            id: 'implement', status: 'done',
+            runs: [
+              { by: 'AL', date: '2026-01-06', via: 'auto', run: 'bb', task: 'T01' },
+              { by: 'al', date: '2026-01-07', via: 'agent', task: 'T02' },
+            ],
+            closed: { by: 'bo', date: '2026-02-07', via: 'human', task: 'T03', amended: [{ via: 'agent', by: 'bo', date: '2026-02-08', reason: 'a person wrote it' }] },
+          },
+          { id: 'checks', status: 'in_progress', closed: null },
+          { id: 'engineer-review', status: 'todo' },
+        ],
+      },
+      web: { steps: [{ id: 'spec', status: 'done', closed: { date: '2026-01-09', via: 'auto' } }, { id: 'tasks', status: 'done', closed: { by: 'bo', date: '2026-01-09' } }] },
+    },
+  }));
+  return T;
+}
+
+test('usage: counts closed Build steps by how they closed, with earlier per-task closes and amends (#735)', () => {
+  const T = usageBuildFixture();
+  const { buildSteps } = buildModel(T, {});
+  assert.deepEqual(buildSteps.totals, { human: 1, agent: 2, auto: 2, unknown: 1, total: 6 }, 'every close, the no-`by` one included');
+  assert.deepEqual(buildSteps.members, [
+    { name: 'al', human: 0, agent: 2, auto: 1, unknown: 0, total: 3 }, // `AL` and `al` are one person
+    { name: 'bo', human: 1, agent: 0, auto: 0, unknown: 1, total: 2 }, // the amended close counts as human; no `via` is unknown
+  ]);
+  // The existing action counts and totals are unchanged by the new section.
+  assert.deepEqual(Object.keys(buildModel(T, {}).totals), ['authored', 'commented', 'approved', 'shipped', 'committed']);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('usage: the Build-step counts follow the window and --member (#735)', () => {
+  const T = usageBuildFixture();
+  const feb = { human: 1, agent: 0, auto: 0, unknown: 0, total: 1 };
+  assert.deepEqual(buildModel(T, { since: '2026-02-01', until: '2026-02-28' }).buildSteps.totals, feb, 'only the February close');
+  assert.deepEqual(buildModel(T, { since: '2026-02-07', until: '2026-02-07' }).buildSteps.totals, feb, 'a close on either edge of the window counts');
+  const bo = buildModel(T, { member: 'bo' }).buildSteps;
+  assert.deepEqual(bo.members.map((p) => p.name), ['bo']);
+  assert.deepEqual(bo.totals, { human: 1, agent: 0, auto: 0, unknown: 1, total: 2 }, 'totals of the shown person only');
+  // The same people as the main table: a case the main table does not match shows no Build row either.
+  assert.equal(buildModel(T, { member: 'BO' }).members.length, 0);
+  assert.deepEqual(buildModel(T, { member: 'BO' }).buildSteps.members, []);
+  // `--member al` keeps al's main-table row, and so al's Build row, and nobody else's.
+  assert.deepEqual(buildModel(T, { member: 'al' }).buildSteps.members.map((p) => p.name), ['al']);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('usage: counts what planStep and planAmend really write — a reopened per-task step counts each close once (#735)', async () => {
+  const { planStep, planAmend } = await import('./build.mjs');
+  const story = 'EP-x-S05';
+  let bs = { story, repos: { api: { currentStep: 'implement', steps: [{ id: 'implement', status: 'in_progress' }, { id: 'checks', status: 'todo' }, { id: 'engineer-review', status: 'todo' }] } } };
+  const step = (id, to, task) => { bs = planStep(bs, { story, repo: 'api', step: id, to, by: 'al', date: '2026-03-01', via: 'agent', task }).buildState; };
+  step('implement', 'done', 'T01');
+  step('checks', 'done', 'T01');
+  step('implement', 'in_progress', 'T02'); // the next task reopens implement and checks; each close moves to `runs`
+  step('implement', 'done', 'T02');
+  step('checks', 'done', 'T02');
+  bs = planAmend(bs, { story, repo: 'api', step: 'implement', via: 'human', reason: 'a person wrote it', by: 'al', date: '2026-03-02' }).buildState;
+  const T = usageFixture();
+  const dir = path.join(T, 'epics/EP-x/.sdlc/build-state');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${story}.json`), JSON.stringify(bs));
+  assert.equal(bs.repos.api.steps[0].runs.length, 1, 'the T01 close is in runs, the T02 close in closed');
+  assert.deepEqual(buildModel(T, {}).buildSteps.totals, { human: 1, agent: 3, auto: 0, unknown: 0, total: 4 }, 'each close once; implement T02 as amended');
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('usage: no build-state gives zeros, and an unreadable one is warned about and skipped (#735)', () => {
+  const T = usageFixture();
+  assert.deepEqual(buildModel(T, {}).buildSteps, { totals: { human: 0, agent: 0, auto: 0, unknown: 0, total: 0 }, members: [] });
+  const dir = path.join(T, 'epics/EP-x/.sdlc/build-state');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'EP-x-S09.json'), '{ not json');
+  fs.writeFileSync(path.join(dir, 'EP-x-S08.json'), '[]');
+  const errs = [];
+  const orig = console.error;
+  console.error = (...a) => errs.push(a.join(' '));
+  try { assert.equal(buildModel(T, {}).buildSteps.totals.total, 0); } finally { console.error = orig; }
+  assert.ok(errs.some((e) => /skipped unreadable ledger .*EP-x-S09\.json/.test(e)), 'the broken file is named');
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('usage: the Build-step counts appear in the page, the Markdown and the JSON model (#735)', () => {
+  const T = usageBuildFixture();
+  const model = buildModel(T, {});
+  const html = renderHtml(model, '2026-07-02');
+  assert.match(html, /<h2>Build steps closed<\/h2>/);
+  assert.match(html, /<th>by an agent, advanced by a person<\/th>/);
+  assert.match(html, /<tr><td>al<\/td><td>0<\/td><td>2<\/td><td>1<\/td><td>0<\/td><td><b>3<\/b><\/td><\/tr>/);
+  const md = renderMarkdown(model, '2026-07-02');
+  assert.match(md, /## Build steps closed/);
+  assert.match(md, /\| member \| by a person \| by an agent, advanced by a person \| advanced on its own \| not recorded \| total \|/);
+  assert.match(md, /\| \*\*all\*\* \| 1 \| 2 \| 2 \| 1 \| 6 \|/);
+  assert.match(md, /Co-Authored-By commit line is off by default/);
+  assert.equal(JSON.parse(JSON.stringify(model)).buildSteps.totals.total, 6);
+  // A name with `|` or HTML in it cannot break the table.
+  const odd = { ...model, buildSteps: { totals: model.buildSteps.totals, members: [{ name: 'a|<b>', human: 1, agent: 0, auto: 0, unknown: 0, total: 1 }] } };
+  assert.match(renderMarkdown(odd), /\| a\\\|<b> \| 1 \|/);
+  assert.match(renderHtml(odd), /<td>a\|&lt;b&gt;<\/td>/);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
 test('usage: deriveEvents degrades to [] when the Product is not a git repo', () => {
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-usage-nogit-'));
   fs.mkdirSync(path.join(T, '.sdlc'), { recursive: true });
@@ -17197,7 +17312,8 @@ test('usage: renderMarkdown escapes pipes/newlines so table structure survives h
   };
   const md = renderMd(model, '2026-07-02');
   // The single data row must not spawn extra columns: raw '|' escaped, newline flattened to a space.
-  const rows = md.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('|---') && !l.startsWith('| member'));
+  // The member table only: the Build-steps table below it (#735) has rows of its own.
+  const rows = md.split('## Build steps closed')[0].split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('|---') && !l.startsWith('| member'));
   assert.equal(rows.length, 1, 'exactly one data row (no newline split it in two)');
   assert.ok(rows[0].includes('a\\|b'), 'pipe in the name is escaped');
   assert.ok(!rows[0].includes('a|b'), 'no raw pipe leaks into the cell');

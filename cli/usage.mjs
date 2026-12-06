@@ -277,6 +277,53 @@ export function shipHygiene(root, { since, until } = {}) {
   return items.sort((a, b) => String(a.epic).localeCompare(String(b.epic)) || String(a.story).localeCompare(String(b.story)));
 }
 
+// How each Build step was closed (#735), counted from the build-state files: `human` (a person's work),
+// `agent` (an agent's work, advanced by a person), `auto` (advanced on its own), and `unknown` for a close
+// written before `via` existed. This is how the report shows AI help without a line in every commit — the
+// `Co-Authored-By` line stays off by default. A per-task step keeps its earlier closes in `runs`, so those
+// count too, as `yad standup` reads them. `yad build amend` rewrites `closed.via` in place (the old value
+// goes into `closed.amended`), so a corrected close counts as its corrected value. A close is the person's
+// its `by` names, keyed case-insensitively like the rest of the report; a close with no `by` counts in the
+// total only.
+export const BUILD_VIAS = ['human', 'agent', 'auto', 'unknown'];
+// The words the page and the Markdown use for each value, and the line that explains them.
+const BUILD_VIA_WORDS = { human: 'by a person', agent: 'by an agent, advanced by a person', auto: 'advanced on its own', unknown: 'not recorded' };
+const BUILD_VIA_NOTE = 'How each Build step was closed, from the build-state records (with the earlier per-task closes). This is where AI help shows: the Co-Authored-By commit line is off by default.';
+const zeroVias = () => ({ ...Object.fromEntries(BUILD_VIAS.map((v) => [v, 0])), total: 0 });
+
+export function buildCloses(root, { since, until } = {}) {
+  const totals = zeroVias();
+  const people = new Map();
+  for (const epic of listEpics(root)) {
+    const dir = epicFiles(epicRoot(root, epic)).buildStateDir;
+    let files;
+    try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort(); } catch { continue; } // no Build yet
+    for (const f of files) {
+      const bs = readLedger(path.join(dir, f), null);
+      if (!bs || typeof bs !== 'object' || Array.isArray(bs) || !bs.repos || typeof bs.repos !== 'object') continue;
+      for (const lane of Object.values(bs.repos)) {
+        for (const s of Array.isArray(lane?.steps) ? lane.steps : []) {
+          for (const cl of [...(Array.isArray(s?.runs) ? s.runs : []), s?.closed]) {
+            if (!cl || typeof cl !== 'object' || typeof cl.date !== 'string' || !inWindow(cl.date, since, until)) continue;
+            const via = ['human', 'agent', 'auto'].includes(cl.via) ? cl.via : 'unknown';
+            totals[via] += 1;
+            totals.total += 1;
+            const who = typeof cl.by === 'string' ? cl.by.trim() : '';
+            if (!who) continue;
+            const key = who.toLowerCase();
+            if (!people.has(key)) people.set(key, { name: who, ...zeroVias() });
+            const p = people.get(key);
+            p[via] += 1;
+            p.total += 1;
+          }
+        }
+      }
+    }
+  }
+  const members = [...people.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return { totals, members };
+}
+
 // ---- rendering ---------------------------------------------------------------------------------
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -315,6 +362,11 @@ function renderHtmlPage(model, today = '') {
         .map((h) => `<li><b>${esc(h.epic)}</b> ${esc(h.story || '')}${h.task ? `/${esc(h.task)}` : ''} ${h.repo ? `(${esc(h.repo)})` : ''} — shipped ${esc(h.shippedAt || '?')}</li>`)
         .join('')}</ul></section>`
     : '<section class="hygiene"><h2>Workflow hygiene</h2><p>No ship-without-review gaps in range. ✓</p></section>';
+  const bsm = model.buildSteps || { totals: zeroVias(), members: [] };
+  const viaRow = (label, r) => `<tr><td>${label}</td>${BUILD_VIAS.map((v) => `<td>${r[v]}</td>`).join('')}<td><b>${r.total}</b></td></tr>`;
+  const buildSteps = `<section class="hygiene"><h2>Build steps closed</h2><p>${esc(BUILD_VIA_NOTE)}</p>
+<table class="counts"><tr><th></th>${BUILD_VIAS.map((v) => `<th>${esc(BUILD_VIA_WORDS[v])}</th>`).join('')}<th>total</th></tr>
+${bsm.members.map((p) => viaRow(esc(p.name), p)).join('')}${viaRow('<b>all</b>', bsm.totals)}</table></section>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>yadflow — team usage report</title><style>
 :root{--bg:#0f1115;--fg:#e6e8ee;--dim:#9aa0ad;--card:#181b22;--line:#262a33;--accent:#5b9dff}
@@ -340,6 +392,7 @@ footer{color:var(--dim);font-size:12px;margin-top:28px;border-top:1px solid var(
 <p class="sub">Range: ${esc(rangeLabel(model.window))} · ${model.members.length} member(s)${today ? ` · generated ${esc(today)}` : ''}</p>
 <div class="totals">${ACTIONS.map((a) => `<div>${a}<b>${model.totals[a]}</b></div>`).join('')}</div>
 ${model.members.map(memberCard).join('')}
+${buildSteps}
 ${hygiene}
 <footer>Derived, read-only view — reconstructed from git history and the SDLC ledgers. Regenerate any time with <code>yad usage</code>. No emails, commit messages, or comment bodies are included. People are listed as the ledgers and git name them: someone whose git name differs from their platform login may appear twice.</footer>
 </div></body></html>\n`;
@@ -356,6 +409,11 @@ export function renderMarkdown(model, today = '') {
   for (const m of model.members) {
     L.push(`| ${mdCell(`${m.name}${m.login && m.login !== m.name ? ` (@${m.login})` : ''}`)} | ${ACTIONS.map((a) => m.counts[a]).join(' | ')} | ${m.total} | ${mdCell(m.flags.join(', ') || '—')} |`);
   }
+  const bsm = model.buildSteps || { totals: zeroVias(), members: [] };
+  L.push('', '## Build steps closed', BUILD_VIA_NOTE, '', `| member | ${BUILD_VIAS.map((v) => BUILD_VIA_WORDS[v]).join(' | ')} | total |`, `|---|${BUILD_VIAS.map(() => '--:').join('|')}|--:|`);
+  const mdRow = (label, r) => `| ${label} | ${BUILD_VIAS.map((v) => r[v]).join(' | ')} | ${r.total} |`;
+  for (const p of bsm.members) L.push(mdRow(mdCell(p.name), p));
+  L.push(mdRow('**all**', bsm.totals));
   L.push('', '## Workflow hygiene');
   if (model.hygiene?.length) {
     L.push('Ships with no recorded engineer review:');
@@ -373,11 +431,19 @@ export function buildModel(root, { since, until, repos = false, member } = {}) {
   const events = deriveEvents(root, { since, until, repos });
   const model = analyze(events, { since: since || null, until: until || null });
   model.hygiene = shipHygiene(root, { since, until });
+  model.buildSteps = buildCloses(root, { since, until });
   if (member) {
     model.members = model.members.filter((m) => m.name === member || m.login === member);
     const totals = zeroCounts();                                     // totals track the shown members, not the whole team
     for (const m of model.members) for (const a of ACTIONS) totals[a] += m.counts[a];
     model.totals = totals;
+    // The Build-step counts follow the same filter: the rows of the people kept above (a close names the
+    // login, which the report keys case-insensitively) or the exact name given, and totals of those rows only.
+    const kept = new Set(model.members.flatMap((m) => [m.login, m.name]).filter(Boolean).map((k) => String(k).toLowerCase()));
+    const rows = model.buildSteps.members.filter((p) => p.name === member || kept.has(p.name.toLowerCase()));
+    const bt = zeroVias();
+    for (const p of rows) for (const k of Object.keys(bt)) bt[k] += p[k];
+    model.buildSteps = { totals: bt, members: rows };
   }
   return model;
 }
