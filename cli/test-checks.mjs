@@ -4154,7 +4154,9 @@ test('catch-up record: a record the base changed after the PR branched is not th
   fs.rmSync(T, { recursive: true, force: true });
 });
 
-for (const [name, script] of RECORD_GATES) {
+// The gates that pass covered commits have tests of their own (#737 S02 onwards); the rest decide as before.
+const HONOURS_RECORD = new Set(['verified-commits', 'commit-message']);
+for (const [name, script] of RECORD_GATES.filter(([n]) => !HONOURS_RECORD.has(n))) {
   test(`${name} gate: a valid catch-up record changes nothing it decides yet (#737 S01, R7)`, () => {
     const { T, sha } = badTrailerRepo();
     const before = runGate(script, T, ['main'], { SDLC_PLATFORM: 'none' });
@@ -9185,4 +9187,89 @@ test('spec-link, verified-commits and contract-check carry the SAME catch-up blo
   const block = (f) => fs.readFileSync(path.join(CHECKS, `${f}.sh`), 'utf8').match(/^# --- catch-up hint[^]*?\n}\n/m)?.[0];
   assert.ok(block('spec-link'));
   for (const f of ['verified-commits', 'contract-check']) assert.equal(block(f), block('spec-link'), f);
+});
+
+// ---------- #737 S02: verified-commits and commit-message pass what the catch-up record covers ----------
+// One gate run with a stand-in for `gh` that calls only `signed` commits Verified.
+function runSigned(gate, T, { args = ['main'], signed = [], env = {} } = {}) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-fakegh-'));
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$*" in\n${signed.map((x) => `*${x}*) echo true ;;\n`).join('')}*) echo false ;;\nesac\n`, { mode: 0o755 });
+  try {
+    return runGate(path.join(CHECKS, `${gate}.sh`), T, args, { SDLC_PLATFORM: 'github', PATH: `${bin}:${process.env.PATH}`, ...env });
+  } finally { fs.rmSync(bin, { recursive: true, force: true }); }
+}
+// The record goes on main first (its own reviewed PR), then a branch from main merges develop for real.
+function landWithRecord(T) {
+  const tip = git(T, 'rev-parse', 'develop').toString().trim();
+  git(T, 'checkout', '-q', 'main');
+  commit(T, 'chore: accept the develop history once', { '.sdlc/catch-up': `${tip}  # develop, landed once\n` });
+  git(T, 'checkout', '-q', '-b', 'land', 'main');
+  git(T, 'merge', '-q', '--no-ff', '-m', 'Merge branch develop', 'develop');
+  return tip;
+}
+
+for (const gate of ['verified-commits', 'commit-message']) {
+  test(`${gate} gate: the commits behind the catch-up record's tip pass, on the PR and on the push to main (#737 S02)`, () => {
+    const T = catchUpRepo();
+    git(T, 'checkout', '-q', '-b', 'land0', 'main');
+    git(T, 'merge', '-q', '--no-ff', '-m', 'Merge branch develop', 'develop');
+    assert.equal(runSigned(gate, T).code, 1, 'without a record the old commits fail');
+    landWithRecord(T);
+    let r = runSigned(gate, T);
+    assert.equal(r.code, 0, r.out);
+    const old = git(T, 'rev-list', ...(gate === 'commit-message' ? ['--no-merges'] : []), 'main..develop').toString().trim().split('\n');
+    for (const s of old) assert.ok(r.out.includes(`PASS [${gate}]: ${s.slice(0, 12)} — covered by the catch-up record (.sdlc/catch-up on main)`), `${s}\n${r.out}`);
+    // The push guard: the same gates over before..HEAD on main, where `before` holds the record.
+    const before = git(T, 'rev-parse', 'main').toString().trim();
+    git(T, 'checkout', '-q', 'main');
+    git(T, 'merge', '-q', '--ff-only', 'land');
+    r = runSigned(gate, T, { args: [before] });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.out.includes(`covered by the catch-up record (.sdlc/catch-up on ${before})`), r.out);
+    fs.rmSync(T, { recursive: true, force: true });
+  });
+
+  test(`${gate} gate: a commit added to the old branch after the record still fails (#737 S02)`, () => {
+    const T = catchUpRepo();
+    landWithRecord(T);
+    git(T, 'checkout', '-q', 'develop');
+    commit(T, 'old work after the record', { 'src/late.js': 'late' });
+    const late = headSha(T);
+    git(T, 'checkout', '-q', 'land');
+    git(T, 'merge', '-q', '--no-ff', '-m', 'Merge branch develop again', 'develop');
+    const r = runSigned(gate, T);
+    assert.equal(r.code, 1, r.out);
+    assert.ok(r.out.includes(`FAIL [${gate}]: ${git(T, 'rev-parse', '--short', late).toString().trim()}`), r.out);
+    assert.ok(!r.out.includes(`PASS [${gate}]: ${late.slice(0, 12)}`), r.out);
+    fs.rmSync(T, { recursive: true, force: true });
+  });
+}
+
+test('verified-commits gate: the merge that lands the old branch passes unsigned only when it adds nothing of its own (#737 S02)', () => {
+  const T = catchUpRepo();
+  landWithRecord(T);
+  let r = runSigned('verified-commits', T);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /WARN \[verified-commits\]: \S+ unsigned merge commit — introduces no content of its own/);
+  // A hand edit inside the merge: the merge itself needs a signature.
+  git(T, 'reset', '-q', '--hard', 'HEAD^');
+  git(T, 'merge', '-q', '--no-ff', '--no-commit', 'develop');
+  fs.writeFileSync(path.join(T, 'src/a.js'), 'changed in the merge');
+  git(T, 'commit', '-q', '-am', 'Merge branch develop');
+  r = runSigned('verified-commits', T);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes(`FAIL [verified-commits]: ${git(T, 'rev-parse', '--short', 'HEAD').toString().trim()} signature missing/unverified`), r.out);
+  assert.equal(runSigned('verified-commits', T, { signed: [headSha(T)] }).code, 0, 'signed, it passes');
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('commit-message gate: the record applies the same with --profile product, as on the push guard that passes none (#737 S02)', () => {
+  const T = catchUpRepo();
+  landWithRecord(T);
+  const product = runSigned('commit-message', T, { args: ['--profile', 'product', 'main'] });
+  const plain = runSigned('commit-message', T);
+  assert.equal(product.code, 0, product.out);
+  assert.equal(plain.code, 0, plain.out);
+  assert.ok(product.out.includes('covered by the catch-up record (.sdlc/catch-up on main)'), product.out);
+  fs.rmSync(T, { recursive: true, force: true });
 });
