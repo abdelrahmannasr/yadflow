@@ -204,6 +204,13 @@ fi
 rc=0
 while IFS= read -r sha; do
   [ -z "$sha" ] && continue
+  # Behind the catch-up record's tip (#737): its subject and trailers were written before the team used
+  # these rules. Every profile, as verified-commits: the push guard runs this gate without --profile, so a
+  # Product rule here would differ between its PR and its push.
+  if is_catch_up_sha "$sha"; then
+    echo "PASS [commit-message]: ${sha:0:12} — covered by the catch-up record (${CATCH_UP_FILE} on ${BASE})"
+    continue
+  fi
   short="$(git log -1 --format=%h "$sha")"
   subject="$(git log -1 --format=%s "$sha")"
 

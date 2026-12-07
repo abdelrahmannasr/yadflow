@@ -310,6 +310,12 @@ merge_introduces_no_content() {
 rc=0
 while IFS= read -r sha; do
   [ -z "$sha" ] && continue
+  # Behind the catch-up record's tip: a person accepted that old history once, in a reviewed change on the
+  # base (#737). The merge that lands it is not behind the tip, so it is checked below like any merge.
+  if is_catch_up_sha "$sha"; then
+    echo "PASS [verified-commits]: ${sha:0:12} — covered by the catch-up record (${CATCH_UP_FILE} on ${BASE})"
+    continue
+  fi
   short="$(git rev-parse --short "$sha")"
 
   # A merge commit of two parents whose content is all in its parents may go unsigned — see
