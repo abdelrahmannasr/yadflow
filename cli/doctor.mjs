@@ -2853,6 +2853,88 @@ export function codeownersChecks(checks, root) {
     unguardedHint(p.platform, p.unguarded), { findings: codeownersFindings(p).filter((f) => f.code === 'unguarded') });
 }
 
+// #737 S05 — the catch-up record (`.sdlc/catch-up`) on the default branch of each connected repo and of the
+// Product. The gates read it from their base and say what is wrong on every pull request; this says it once,
+// where a person looks: a record the branch already holds (spent: it covers nothing, remove it), and one the
+// gates would ignore. A valid record still waiting for its merge is an `ok` line. No record, no line.
+export const CATCH_UP_FILE = '.sdlc/catch-up';
+// What the record on `ref` says, read as the gates read it (S01's load_catch_up): `#` comments and blank lines
+// dropped, ONE full lowercase hex SHA that git reads back as exactly itself.
+export function catchUpState(repoRoot, ref) {
+  const git = (...args) => run('git', args, { cwd: repoRoot });
+  if (!git('cat-file', '-e', `${ref}:${CATCH_UP_FILE}`).ok) return { state: 'none' };
+  const shownRaw = git('show', `${ref}:${CATCH_UP_FILE}`);
+  if (!shownRaw.ok) return { state: 'unreadable' };
+  const entries = shownRaw.stdout.split('\n').map((l) => l.replace(/\r$/, '').replace(/#.*/, '').trim()).filter(Boolean);
+  if (!entries.length) return { state: 'empty' };
+  if (entries.length > 1) return { state: 'several', count: entries.length };
+  const [e] = entries;
+  if (/[^0-9a-f]/.test(e)) return { state: 'not-hex', entry: e };
+  if (e.length !== 40 && e.length !== 64) return { state: 'short', entry: e };
+  const commit = git('rev-parse', '--verify', '--quiet', `${e}^{commit}`);
+  if (!commit.ok || commit.stdout !== e) {
+    const type = git('cat-file', '-t', e);
+    if (type.ok && type.stdout === 'tag') return { state: 'tag', entry: e, commit: commit.ok ? commit.stdout : null };
+    return { state: type.ok ? 'not-commit' : 'missing', entry: e };
+  }
+  const held = git('merge-base', '--is-ancestor', e, ref);
+  if (held.ok) return { state: 'spent', tip: e };
+  if (held.code !== 1) return { state: 'unreadable' };
+  const n = git('rev-list', '--count', `${ref}..${e}`);
+  return { state: 'pending', tip: e, count: n.ok ? Number(n.stdout) : null };
+}
+// The default branch of a repo, as yad reads it elsewhere: the registry's, else origin/HEAD, else main. Read
+// from `origin/<branch>` when this clone has it (what CI's base is), else the local branch.
+function catchUpRef(repoRoot, branch) {
+  const ok = (r) => run('git', ['rev-parse', '--verify', '--quiet', `${r}^{commit}`], { cwd: repoRoot }).ok;
+  let b = typeof branch === 'string' && /^\w[\w./-]*$/.test(branch) && !branch.includes('..') ? branch : null;
+  if (!b) {
+    const h = run('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: repoRoot });
+    b = h.ok && h.stdout ? h.stdout.replace(/^origin\//, '') : 'main';
+  }
+  if (ok(`refs/remotes/origin/${b}`)) return { ref: `refs/remotes/origin/${b}`, shown: `origin/${b}`, branch: b };
+  if (ok(`refs/heads/${b}`)) return { ref: `refs/heads/${b}`, shown: b, branch: b };
+  return null;
+}
+export function catchUpChecks(checks, root) {
+  const real = (d) => { try { return fs.realpathSync.native(d); } catch { return d; } };
+  const seen = new Set();
+  const one = (id, nm, repoRoot, branch) => {
+    const at = catchUpRef(repoRoot, branch);
+    if (!at) return;
+    const s = catchUpState(repoRoot, at.ref);
+    const rec = `${CATCH_UP_FILE} on ${at.shown}`;
+    const remove = `remove ${CATCH_UP_FILE} from ${at.branch} through a reviewed pull request`;
+    const said = {
+      spent: () => ['warn', `${nm}: the catch-up record is spent — ${at.shown} already holds ${s.tip.slice(0, 12)}, so ${rec} covers nothing now`, `the old branch has landed: ${remove}`],
+      pending: () => ['ok', `${nm}: ${rec} names ${s.tip.slice(0, 12)}${s.count == null ? '' : ` — ${s.count} commit${s.count === 1 ? '' : 's'} behind it that ${at.shown} does not hold yet`}; the gates pass them until the merge lands`, `once the old branch has landed, ${remove}`],
+      empty: () => ['warn', `${nm}: ${rec} names no commit — it covers nothing`, `${remove}, or name the old branch's tip in it`],
+      several: () => ['warn', `${nm}: ${rec} names ${s.count} commits — it covers nothing (a record names one branch tip)`, 'keep one full SHA: the tip of the one branch you land now; land another branch with a new record afterwards'],
+      'not-hex': () => ['warn', `${nm}: ${rec} entry '${forTerminal(s.entry)}' is not a lowercase hex SHA — it covers nothing`, 'write the commit\'s full SHA, not a branch, tag or HEAD: `git rev-parse origin/<old-branch>`'],
+      short: () => ['warn', `${nm}: ${rec} entry '${s.entry}' is not a full SHA (40 characters, or 64 in a SHA-256 repo) — it covers nothing`, `write the whole SHA: \`git rev-parse ${s.entry}\``],
+      tag: () => ['warn', `${nm}: ${rec} entry '${s.entry.slice(0, 12)}…' is an annotated tag's SHA, not a commit's — it covers nothing`, `write the commit the tag points at${s.commit ? ` (${s.commit})` : ''}: \`git rev-parse ${s.entry}^{commit}\``],
+      'not-commit': () => ['warn', `${nm}: ${rec} entry '${s.entry.slice(0, 12)}…' is not a commit — it covers nothing`, 'write the old branch tip\'s full commit SHA: `git rev-parse origin/<old-branch>`'],
+      missing: () => ['warn', `${nm}: ${rec} entry '${s.entry.slice(0, 12)}…' is not a commit in this clone — the gates cover nothing with it unless CI fetches it`, 'fetch the old branch (`git fetch origin <old-branch>`) and check the SHA; CI must check the code out with full history'],
+      unreadable: () => ['warn', `${nm}: ${rec} could not be read`, 'run `git fsck` in that repo, then `yad doctor` again'],
+    }[s.state];
+    if (!said) return;
+    const [status, message, hint] = said();
+    check(checks, id, 'catch-up', status, message, hint);
+  };
+  const registry = readJSON(path.join(root, PROJECT_FILES.reposRegistry), { repos: [] });
+  for (const repo of Array.isArray(registry?.repos) ? registry.repos : []) {
+    if (!repo || typeof repo.name !== 'string' || typeof repo.path !== 'string' || !repo.path) continue;
+    const repoRoot = path.resolve(root, repo.path);
+    if (!isCheckout(root, repo) || !gitHead(repoRoot) || seen.has(real(repoRoot))) continue;
+    seen.add(real(repoRoot));
+    one(`catch-up:${repo.name}`, forTerminal(repo.name), repoRoot, repo.default_branch);
+  }
+  // The Product runs commit-message and verified-commits too (S02), so its own record counts (once).
+  const productConfig = readJSON(productConfigPath(root), null);
+  if (!gitHead(root) || seen.has(real(root))) return;
+  one('catch-up:(the Product)', 'the Product', root, isPlainObject(productConfig) ? productConfig.default_branch : null);
+}
+
 // E70 — what the platform holds on the Product's branch and on each connected repo's: branch
 // protection, and whether a rule requires an approval before a merge (cli/protection.mjs). Never quiet
 // (rule 6): every repo gets a line, and a read that failed says "not known" and why — never "fine", never
@@ -3059,6 +3141,7 @@ export function collectDoctor(root, { headCount = null } = {}) {
   projectChecks(checks, root, { headCount });
   riskMapChecks(checks, root);
   codeownersChecks(checks, root);
+  catchUpChecks(checks, root);
   protectionChecks(checks, root);
   productTokenChecks(checks, root);
   foundationChecks(checks, root);

@@ -24566,6 +24566,85 @@ test('yad doctor: the risk-map section — no map is a note, a stale map warns a
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
+test('yad doctor: the catch-up record — spent and invalid records warn, a pending one is ok, none says nothing (#737 S05)', async () => {
+  const { catchUpChecks } = await import('./doctor.mjs');
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-737-doc-'));
+  const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...a], { cwd, stdio: 'pipe' }).toString().trim();
+  try {
+    const mk = (name, sha256 = false) => {
+      const repo = path.join(T, name);
+      fs.mkdirSync(repo, { recursive: true });
+      g(repo, 'init', '-q', '-b', 'main', ...(sha256 ? ['--object-format=sha256'] : []));
+      fs.writeFileSync(path.join(repo, 'a.txt'), 'a');
+      g(repo, 'add', 'a.txt'); g(repo, 'commit', '-q', '-m', 'seed');
+      g(repo, 'switch', '-q', '-c', 'develop');
+      for (const n of [1, 2]) { fs.writeFileSync(path.join(repo, `d${n}.txt`), `${n}`); g(repo, 'add', `d${n}.txt`); g(repo, 'commit', '-q', '-m', `old ${n}`); }
+      g(repo, 'switch', '-q', 'main');
+      return repo;
+    };
+    const record = (repo, body) => {
+      fs.mkdirSync(path.join(repo, '.sdlc'), { recursive: true });
+      fs.writeFileSync(path.join(repo, '.sdlc/catch-up'), body);
+      g(repo, 'add', '.sdlc/catch-up'); g(repo, 'commit', '-q', '-m', 'chore: the record');
+    };
+    const tipOf = (repo) => g(repo, 'rev-parse', 'develop');
+    const names = ['none', 'pending', 'spent', 'empty', 'several', 'nothex', 'short', 'tag', 'missing', 'remote'];
+    const R = Object.fromEntries(names.map((n) => [n, mk(n)]));
+    record(R.pending, `# land develop once\r\n${tipOf(R.pending)}  # develop\r\n`);
+    record(R.spent, `${tipOf(R.spent)}\n`);
+    g(R.spent, 'merge', '-q', '--no-ff', '-m', 'Merge develop', 'develop');
+    record(R.empty, '# nothing yet\n\n');
+    record(R.several, `${tipOf(R.several)}\n${g(R.several, 'rev-parse', 'develop^')}\n`);
+    record(R.nothex, 'develop\n');
+    record(R.short, `${tipOf(R.short).slice(0, 10)}\n`);
+    g(R.tag, 'tag', '-a', '-m', 'old', 'v-old', 'develop');
+    const tagSha = g(R.tag, 'rev-parse', 'v-old');
+    record(R.tag, `${tagSha}\n`);
+    record(R.missing, `${'d'.repeat(40)}\n`);
+    // origin/main holds a record the local main does not: the remote-tracking branch is read first.
+    const local = g(R.remote, 'rev-parse', 'main');
+    record(R.remote, `${tipOf(R.remote)}\n`);
+    g(R.remote, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    g(R.remote, 'update-ref', 'refs/heads/main', local);
+    g(R.remote, 'reset', '-q', '--hard', 'main');
+    fs.mkdirSync(path.join(T, '.sdlc'), { recursive: true });
+    fs.writeFileSync(path.join(T, '.sdlc/repos.json'), JSON.stringify({ repos: [
+      ...names.map((n) => ({ name: n, path: n, default_branch: 'main' })), { name: 'absent', path: 'absent' },
+    ] }));
+    const checks = [];
+    catchUpChecks(checks, T);
+    const by = Object.fromEntries(checks.map((x) => [x.id.replace('catch-up:', ''), x]));
+    assert.deepEqual(Object.keys(by), names.filter((n) => n !== 'none'), 'no record (and a repo not on disk) says nothing; the workspace is no git repo, so no Product line');
+    assert.ok(checks.every((x) => x.section === 'catch-up'));
+    assert.equal(by.pending.status, 'ok');
+    assert.equal(by.pending.message, `pending: .sdlc/catch-up on main names ${tipOf(R.pending).slice(0, 12)} — 2 commits behind it that main does not hold yet; the gates pass them until the merge lands`);
+    assert.equal(by.spent.status, 'warn');
+    assert.match(by.spent.message, /^spent: the catch-up record is spent — main already holds [0-9a-f]{12}, so \.sdlc\/catch-up on main covers nothing now$/);
+    assert.equal(by.spent.hint, 'the old branch has landed: remove .sdlc/catch-up from main through a reviewed pull request');
+    assert.match(by.empty.message, /names no commit — it covers nothing$/);
+    assert.match(by.several.message, /names 2 commits — it covers nothing \(a record names one branch tip\)$/);
+    assert.match(by.nothex.message, /entry 'develop' is not a lowercase hex SHA — it covers nothing$/);
+    assert.match(by.short.message, /is not a full SHA \(40 characters, or 64 in a SHA-256 repo\) — it covers nothing$/);
+    assert.match(by.tag.message, /is an annotated tag's SHA, not a commit's — it covers nothing$/);
+    assert.equal(by.tag.hint, `write the commit the tag points at (${tipOf(R.tag)}): \`git rev-parse ${tagSha}^{commit}\``);
+    assert.match(by.missing.message, /is not a commit in this clone — the gates cover nothing with it unless CI fetches it$/);
+    assert.match(by.missing.hint, /git fetch origin <old-branch>/);
+    assert.equal(by.remote.status, 'ok');
+    assert.match(by.remote.message, /^remote: \.sdlc\/catch-up on origin\/main names /);
+    for (const n of names.filter((x) => !['none', 'pending', 'remote'].includes(x))) assert.equal(by[n].status, 'warn', n);
+    assert.ok(!checks.some((x) => x.status === 'fail'));
+    // The Product's own record, read once; a SHA-256 repo reads a 64-character tip.
+    const P = mk('.', true);
+    record(P, `${tipOf(P)}\n`);
+    const again = [];
+    catchUpChecks(again, T);
+    const product = again.find((x) => x.id === 'catch-up:(the Product)');
+    assert.equal(product.status, 'ok');
+    assert.match(product.message, /^the Product: \.sdlc\/catch-up on main names [0-9a-f]{12} — 2 commits behind it/);
+    assert.equal(tipOf(P).length, 64);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
 test('risk map: draft never writes a line the map cannot read — a parent line covers such a directory', async () => {
   const { draftRiskMap, parseRiskMap, riskMapFindings } = await import('./riskmap.mjs');
   // Next.js route folders: `app/[slug]/` cannot be a line, so `app/` is added and covers it.
