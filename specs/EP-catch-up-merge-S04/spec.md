@@ -27,6 +27,10 @@ should read only what the catch-up pull request changes beyond that history.
   under `specs/`) still reads every commit: the record accepts history, never a link.
 - **R6. Fails closed.** With an active record, the gate fails and says why when git is older than 2.38,
   when the base and the tip do not merge cleanly, or when git cannot build that merge.
+- **R8. Both sides changed a slice (review).** When the base and the old branch both changed a slice since
+  they split, the record is not applied in this gate, and it says which slices. The merge of the base and
+  the tip reads both sides from that split, so a squash landing then a revert, or old commits that mirror
+  a base slice and then undo it, would otherwise land a slice change unseen.
 - **R7. No record.** With no record, or an inactive one, every existing test passes unchanged.
 
 ## Decisions
