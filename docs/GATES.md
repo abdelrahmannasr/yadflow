@@ -334,24 +334,98 @@ epic-open and reconcile-debt pass it:
 
 A team that moves to one main branch merges its old long-lived branch (such as `develop`) one last time. Its
 old commits may have no signature and no `Task:` trailer, so that merge can fail several gates. These are
-the options today:
+the options:
 
-| Gate | `YAD_PROMOTE_FROM` | `.sdlc/gate-exempt` | One new signed commit |
-|---|---|---|---|
-| spec-link, lineage-check, epic-open, reconcile-debt | passes | passes the listed commits | passes |
-| commit-message | passes | no | passes |
-| verified-commits | no | no | passes |
-| contract-check | no | no | passes once each changed slice is settled (step 2) |
+| Gate | Catch-up record | `YAD_PROMOTE_FROM` | `.sdlc/gate-exempt` | One new signed commit |
+|---|---|---|---|---|
+| spec-link, lineage-check, epic-open, reconcile-debt | passes the old commits | passes | passes the listed commits | passes |
+| commit-message | passes the old commits | passes | no | passes |
+| verified-commits | passes the old commits | no | no | passes |
+| contract-check | passes the old branch's slices (see below) | no | no | passes once each changed slice is settled (step 2) |
 
+- **The catch-up record** keeps the old branch's history, as a real merge. Use it first:
+  [The catch-up record](#the-catch-up-record).
 - `YAD_PROMOTE_FROM` is a CI variable that names long-lived branches:
   [On a promotion merge request](#which-gates-run-where). Use it only for a branch whose every change came
   through a pull request.
 - `.sdlc/gate-exempt` is a reviewed list of commits:
   [Waiving a commit already on a shared branch](#waiving-a-commit-already-on-a-shared-branch).
-- **If old commits have no verified signature, only the one new commit passes verified-commits.**
+- **The platform's own signature rule still applies.** If the default branch has GitHub's "Require signed
+  commits" or GitLab's "Reject unsigned commits" on, the platform refuses the old unsigned commits whatever
+  the gates say: [Signed commits and the platform](branch-protection.md#signed-commits-and-the-platform).
+
+#### The catch-up record
+
+`.sdlc/catch-up` is a file on the default branch that names **one** commit: the tip of the old branch, as a
+full SHA. Merging that file is a person accepting the history behind it. Every per-commit gate then passes
+the commits behind that tip that the default branch does not hold yet. The merge commit itself, and any
+commit added to the old branch after the record, are checked as always.
+
+1. **Freeze the old branch.** Protect it from pushes, so its tip stays the one you name.
+2. **Make the old branch merge cleanly.** Merge the default branch into it and resolve any conflicts there,
+   so its tip holds every conflict resolution. contract-check needs the default branch and the tip to
+   merge cleanly.
+3. **Write the record** on a branch from the default branch, and merge it through its own pull request:
+
+   ```
+   git fetch origin
+   git switch --no-track -c chore/catch-up-record origin/main
+   mkdir -p .sdlc
+   printf '%s  # develop, landed once\n' "$(git rev-parse origin/develop)" > .sdlc/catch-up
+   git add .sdlc/catch-up
+   git commit -S -m "chore: accept the develop history once"
+   ```
+
+   A code owner reviews it (`.sdlc/` is a gate file: [CODEOWNERS](branch-protection.md)). **Before
+   approving, read what it accepts:**
+   - `git log --oneline origin/main..<tip>`: the commits it passes.
+   - `git log --merges origin/main..<tip>`: its merge commits. A hand edit inside an old merge is accepted
+     too.
+   - `git log --stat origin/main..<tip> -- specs`: the contract slices it accepts.
+4. **Open the pull request that merges the old branch**, from a branch off the default branch:
+   `git switch --no-track -c chore/land-develop origin/main`, then
+   `git merge --no-ff origin/develop`. Sign that merge commit (`git commit -S`), or keep it free of changes
+   of its own: an unsigned merge passes verified-commits only when it adds nothing.
+5. **Merge it with a merge commit** (or a fast-forward). **Never squash or rebase it:** both make new
+   commits, which the record does not name, so every gate checks them in full again.
+6. **Clean up.** Once the default branch holds the tip, the record covers nothing. `yad doctor` says it is
+   spent: remove `.sdlc/catch-up` through a reviewed pull request, and retire the old branch.
+
+The record is read from the base of each pull request, never from the pull request itself, so a pull
+request cannot cover its own commits. `SDLC_CATCH_UP` names another path in the repo. CI must check the code
+out with full history, so the old branch's commits are there to read.
+
+**contract-check** reads only what the pull request changes beyond the tip: it diffs from the merge of the
+default branch and the tip to the merge it reads for any pull request. An old commit's `Contract-Change: yes`
+is not a claim for the new change. It still asks for `Contract-Change: yes` when:
+
+- a commit after the tip, or a hand edit inside the landing merge, changes a slice;
+- the default branch **and** the old branch both changed a slice since they split. The record is not applied
+  to contract-check then, and the gate says which slices;
+- git is older than 2.38, or the default branch and the tip do not merge cleanly. Then it fails closed.
+
+A symlink or submodule under `specs/` fails as always: the record accepts history, never a link.
+
+| Message | What to change |
+|---|---|
+| `PASS [<gate>]: <sha> '<subject>' — covered by the catch-up record (.sdlc/catch-up on <base>)` (or, from verified-commits and commit-message, `PASS [<gate>]: <sha> — covered by …`) | Nothing. The commit is behind the record's tip. |
+| `PASS [contract-check]: nothing beyond <tip> touches the contract surface; the old branch's changes to these slices are covered by the catch-up record (.sdlc/catch-up on <base>):` | Nothing. The slices listed are the old branch's. |
+| `note [<gate>]: .sdlc/catch-up changes in this PR — the record is read from <base>, not from this PR; the new one counts once it merges.` | Merge the record on its own first (step 3), then run the pipeline again. |
+| `note [<gate>]: .sdlc/catch-up names more than one commit — it covers nothing …` | Keep one SHA: the tip of the branch you land now. Land another branch with a new record afterwards. |
+| `note [<gate>]: .sdlc/catch-up entry '<entry>' is not a lowercase hex SHA — it covers nothing.` | Write the commit's SHA, not a branch, tag or `HEAD`: `git rev-parse origin/<old-branch>`. |
+| `note [<gate>]: .sdlc/catch-up entry '<entry>' is not a full SHA (40 characters, or 64 in a SHA-256 repo) — it covers nothing …` | Write the whole SHA: `git rev-parse <short>`. |
+| `note [<gate>]: .sdlc/catch-up entry '<entry>' is not the full SHA of a commit here — it covers nothing (CI must fetch the old branch's history).` | Check the SHA. An annotated tag's SHA is not its commit's: `git rev-parse <tag>^{commit}` prints the commit's (`yad doctor` names this case). Check that CI fetches full history. |
+| `note [contract-check]: the catch-up record (…) is not applied here: <base> and the old branch both changed these contract slices since they split …` | The old branch's side of those slices needs `Contract-Change: yes`, as without a record. |
+| `FAIL [contract-check]: the catch-up record (…) names <tip>, which does not merge cleanly into <base> …` | Step 2: merge the default branch into the old branch, resolve the conflicts there, and name its new tip in the record. |
+| `FAIL [contract-check]: the catch-up record (…) names <tip>, and this git (older than 2.38) cannot build the merge …` | Run the job with git 2.38 or newer. |
+
+`yad doctor` reads the record on each connected repo's default branch and the Product's: a record waiting for
+its merge is an `ok` line, a spent record or one the gates would ignore is a warning, with the fix.
+
+#### One new signed commit
 
 **One new signed commit** puts everything the old branch changed into one commit, on a new branch from the
-default branch. It rewrites no history:
+default branch. It rewrites no history, and it needs no change to the platform's signature rule:
 
 ```
 git fetch origin
@@ -397,6 +471,7 @@ the trailer. With no `--task`, `yad commit` reads the id from a branch named lik
 - Merge commits are skipped.
 - A commit listed in `.sdlc/gate-exempt` on the base. See
   [Waiving a commit already on a shared branch](#waiving-a-commit-already-on-a-shared-branch).
+- A commit the catch-up record on the base covers. See [The catch-up record](#the-catch-up-record).
 
 **Reads:** each commit's `Task:` trailer; whether `specs/<story>/link.md` exists.
 
@@ -413,6 +488,9 @@ the trailer. With no `--task`, `yad commit` reads the id from a branch named lik
 everything under `specs/<story>/contracts/` — the part of the shared contract (APIs, events, schemas)
 that this repo builds against. The contract is owned and locked in the Product, and a code repo must
 not change it on its own.
+
+With a catch-up record on the base, it reads only what the pull request changes beyond the record's tip:
+[The catch-up record](#the-catch-up-record).
 
 A change to the surface passes when either of these is true:
 
@@ -549,6 +627,7 @@ the Product. An epic with no type counts as `feature`.
 - Merge commits.
 - A commit listed in `.sdlc/gate-exempt` on the base. See
   [Waiving a commit already on a shared branch](#waiving-a-commit-already-on-a-shared-branch).
+- A commit the catch-up record on the base covers. See [The catch-up record](#the-catch-up-record).
 - A commit with no usable `Task:` trailer (spec-link reports it) or no `link.md` (spec-link fails it):
   a note.
 - The Product cannot be reached: passes with a note.
@@ -579,6 +658,7 @@ change epic that threads to it.
 - Merge commits.
 - A commit listed in `.sdlc/gate-exempt` on the base. See
   [Waiving a commit already on a shared branch](#waiving-a-commit-already-on-a-shared-branch).
+- A commit the catch-up record on the base covers. See [The catch-up record](#the-catch-up-record).
 - No usable `Task:` trailer, or no `link.md`: a note (spec-link reports it).
 - The Product cannot be reached: passes with a note.
 
@@ -609,6 +689,7 @@ another epic, no other change may ship on that thread.
 - Merge commits.
 - A commit listed in `.sdlc/gate-exempt` on the base. See
   [Waiving a commit already on a shared branch](#waiving-a-commit-already-on-a-shared-branch).
+- A commit the catch-up record on the base covers. See [The catch-up record](#the-catch-up-record).
 - No usable `Task:` trailer, or no `link.md`: skipped without a note (spec-link reports it).
 - The Product cannot be reached: passes with a note.
 - An epic's own debt never blocks it.
@@ -665,6 +746,8 @@ then `Contract-Change`, then `Co-Authored-By`.
 - Merge commits.
 - The `Task:` trailer is not required here (spec-link checks it on code repos).
 - `Ledger-Override` is not part of the order check.
+- A commit the catch-up record on the base covers, on every profile. See
+  [The catch-up record](#the-catch-up-record).
 
 **Reads:** each commit's subject and trailers. `--profile code` or `--profile product` (the subject rule
 is the same).
@@ -759,6 +842,7 @@ author commits is decided by write access to the repo, not by a list.
   A change added to the merge, a conflict resolved by hand, a mix of two unrelated histories, or a merge
   git fails to redo, needs a signature. On older git or in a shallow clone, the gate uses the older
   check instead: the combined diff (`git diff-tree --cc`) must be empty.
+- A commit the catch-up record on the base covers. See [The catch-up record](#the-catch-up-record).
 
 **Reads:** each commit's verification status, from the platform's API. On GitHub it uses `gh` with
 `GH_TOKEN`; on GitLab, the `GITLAB_TOKEN` (or `SDLC_API_TOKEN`) CI/CD variable with the `read_api` scope.

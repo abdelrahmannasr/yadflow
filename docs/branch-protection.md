@@ -57,7 +57,9 @@ whose branch is not the platform's default. It cannot read the variable's value,
 "if it is not set already".
 
 **Moving to one main branch?** An old long-lived branch often fails the gates when it is merged one last time.
-[Landing an old long-lived branch once](GATES.md#landing-an-old-long-lived-branch-once) says what works today.
+[Landing an old long-lived branch once](GATES.md#landing-an-old-long-lived-branch-once) says what works: first,
+the catch-up record, a reviewed file that names the old branch's tip. The platform's own signature rule
+still applies to that merge: [Signed commits and the platform](#signed-commits-and-the-platform).
 
 On the Product, the same variable also moves `yad-gate-sync` (the CI job that moves a gate on after its
 review merges) to the trunk (#232):
@@ -69,6 +71,23 @@ review merges) to the trunk (#232):
   "Protect variable": a protected variable is invisible to the pipelines of an unprotected branch.
 
 Unset or empty, the gate sync follows the default branch only, as before.
+
+## Signed commits and the platform
+
+GitHub's "Require signed commits" rule and GitLab's "Reject unsigned commits" push rule are the platform's,
+not yad's. When one is on for a branch, the platform refuses every unsigned commit that would land there,
+whatever yad's gates say. yad's `verified-commits` gate passes the old commits a catch-up record covers, but
+the platform rule still refuses them, so the merge cannot land.
+
+To land an old branch with unsigned commits as a real merge, either:
+
+- **turn the rule off for that one merge, then on again.** This is a person's act: changing a repository's
+  rules is never yad's or an agent's to do. Turn it back on as soon as the merge lands. On GitHub, a ruleset
+  can instead let one named person bypass it for that merge; or
+- **land it as one new signed commit** instead, which needs no change to the rule:
+  [One new signed commit](GATES.md#one-new-signed-commit).
+
+On the Product, keep the rule off, as the table below says: yad's CI writes the ledger in unsigned commits.
 
 ## GitHub
 
