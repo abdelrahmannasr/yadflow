@@ -22,8 +22,9 @@ should read only what the catch-up pull request changes beyond that history.
 - **R4. A slice changed beyond the tip** is checked as today: by a commit after the tip, or by a hand edit
   inside the landing merge.
 - **R5. Old trailers.** The covered commits are left out of every read of the branch's own commits: the
-  `Contract-Change` trailers, the slice files its commits touch, the files whose type they change, and
-  the quote proof's commit reads. An old `Contract-Change: yes` is not a claim for the new change.
+  `Contract-Change` trailers, the slice files its commits touch, and the quote proof's commit reads. An
+  old `Contract-Change: yes` is not a claim for the new change. The links rule (no symlink or submodule
+  under `specs/`) still reads every commit: the record accepts history, never a link.
 - **R6. Fails closed.** With an active record, the gate fails and says why when git is older than 2.38,
   when the base and the tip do not merge cleanly, or when git cannot build that merge.
 - **R7. No record.** With no record, or an inactive one, every existing test passes unchanged.
