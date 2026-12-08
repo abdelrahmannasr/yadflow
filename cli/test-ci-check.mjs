@@ -1345,3 +1345,42 @@ test('#745: a repo whose path is a link to its clone — check, check --fix, upd
     assert.deepEqual(fs.readdirSync(outside), []);
   } finally { done(w); }
 });
+
+test('#746: the include check reads a folder inside another repo with the paths from that repo\'s top folder', async () => {
+  const { includeFinding } = await import('./ci-check.mjs');
+  // os.tmpdir() is reached through a link on macOS (/var → /private/var); git answers with the real path.
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-746-'));
+  try {
+    const outer = path.join(T, 'mono');
+    const web = path.join(outer, 'apps/web');
+    fs.mkdirSync(web, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: outer, env: { ...process.env, ...GIT_ENV } });
+    const frags = ['.gitlab/ci/yad-checks.yml', '.gitlab/ci/yad-update-guard.yml'];
+    const full = frags.map((f) => `apps/web/${f}`);
+    // Every fragment included by its path from the outer repo's top folder: no gap.
+    put(path.join(outer, '.gitlab-ci.yml'), `include:\n${full.map((f) => `  - local: '${f}'\n`).join('')}`);
+    assert.equal(includeFinding(web, frags, ''), null);
+    // The same folder reached through a link: the same answer.
+    fs.symlinkSync(outer, path.join(T, 'via'));
+    assert.equal(includeFinding(path.join(T, 'via/apps/web'), frags, ''), null);
+    // One left out: the line to add carries the full path, and the message names the outer repo's CI file.
+    put(path.join(outer, '.gitlab-ci.yml'), `include:\n  - local: '${full[1]}'\n`);
+    const gap = includeFinding(web, frags, '');
+    assert.equal(gap.status, 'gap');
+    assert.deepEqual(gap.lines, ["- local: 'apps/web/.gitlab/ci/yad-checks.yml'"]);
+    assert.match(gap.message, /^\.gitlab-ci\.yml at the top of the repo that holds apps\/web does not include apps\/web\/\.gitlab\/ci\/yad-checks\.yml/);
+    assert.match(gap.steps[0], /^In \.gitlab-ci\.yml at the top of the repo that holds apps\/web, through a pull request:/);
+    // The include as the folder alone would name it is not the one GitLab reads: still a gap.
+    put(path.join(outer, '.gitlab-ci.yml'), `include:\n${frags.map((f) => `  - local: '${f}'\n`).join('')}`);
+    assert.deepEqual(includeFinding(web, frags, '').lines, full.map((f) => `- local: '${f}'`));
+    // A repo at the top of its own checkout: today's words.
+    const top = path.join(T, 'app');
+    fs.mkdirSync(top);
+    execFileSync('git', ['init', '-q'], { cwd: top, env: { ...process.env, ...GIT_ENV } });
+    put(path.join(top, '.gitlab-ci.yml'), `include:\n  - local: '${frags[1]}'\n`);
+    const plain = includeFinding(top, frags, '');
+    assert.deepEqual(plain.lines, ["- local: '.gitlab/ci/yad-checks.yml'"]);
+    assert.match(plain.message, /^\.gitlab-ci\.yml does not include \.gitlab\/ci\/yad-checks\.yml, so GitLab does not run those jobs \(as \.gitlab-ci\.yml is on disk here\)$/);
+    assert.match(plain.steps[0], /^In \.gitlab-ci\.yml, through a pull request:/);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
