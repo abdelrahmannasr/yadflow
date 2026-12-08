@@ -117,18 +117,22 @@ function missingIncludes(dir, fragments, ciPath) {
   // resolved through links: git answers with the real path (on macOS /var is /private/var).
   const where = top.ok ? fromTop(top.stdout.trim(), dir) : '';
   const named = where ? fragments.map((f) => `${where}/${f}`) : fragments;
+  // How the file is said: with where it is when that is not the folder itself.
+  const label = !where ? file : file.includes('/') ? `${file} in the repo that holds ${where}` : `${file} at the top of the repo that holds ${where}`;
   let text;
-  try { text = fs.readFileSync(path.join(top.ok ? top.stdout.trim() : dir, file), 'utf8'); } catch { return { noRoot: true, file, where, missing: named, gated: [] }; }
+  try { text = fs.readFileSync(path.join(top.ok ? top.stdout.trim() : dir, file), 'utf8'); } catch { return { noRoot: true, file, label, missing: named, gated: [] }; }
   const { included, gated, twice, flow } = topIncludes(text);
-  if (twice) return { unreadable: `${file} has two top-level \`include:\` keys (GitLab reads only the last), which yad does not untangle`, missing: fragments };
-  if (flow) return { unreadable: `${file} writes its top-level \`include:\` (or an item of it) in [ ] or { } — YAML's flow style, which yad does not read`, missing: fragments };
-  return { noRoot: false, file, where, missing: named.filter((f) => !included.has(f) && !gated.has(f)), gated: named.filter((f) => !included.has(f) && gated.has(f)) };
+  if (twice) return { unreadable: `${label} has two top-level \`include:\` keys (GitLab reads only the last), which yad does not untangle`, missing: fragments };
+  if (flow) return { unreadable: `${label} writes its top-level \`include:\` (or an item of it) in [ ] or { } — YAML's flow style, which yad does not read`, missing: fragments };
+  return { noRoot: false, file, label, missing: named.filter((f) => !included.has(f) && !gated.has(f)), gated: named.filter((f) => !included.has(f) && gated.has(f)) };
 }
 // The folder's path from the checkout's top folder, `/`-separated; '' at the top (or when it cannot be said).
 function fromTop(top, dir) {
-  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  // The native call: it also turns a Windows short name (RUNNER~1) into the full one git prints.
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
   const rel = path.relative(real(top), real(dir));
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return '';
+  // `..` itself or `../…` is outside; a child named `..web` is inside.
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return '';
   return rel.split(path.sep).join('/');
 }
 
@@ -149,7 +153,7 @@ export function includeFinding(dir, fragments, ciPath) {
     };
   }
   // Said with where it is when the folder is inside another repo, whose top holds the file (#746).
-  const file = inc.where ? `${forTerminal(inc.file)} at the top of the repo that holds ${forTerminal(inc.where)}` : forTerminal(inc.file);
+  const file = forTerminal(inc.label);
   if (inc.gated.length && !inc.missing.length) {
     return {
       status: 'unknown', file: inc.file, lines: [],

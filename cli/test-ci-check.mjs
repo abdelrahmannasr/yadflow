@@ -1382,5 +1382,16 @@ test('#746: the include check reads a folder inside another repo with the paths 
     assert.deepEqual(plain.lines, ["- local: '.gitlab/ci/yad-checks.yml'"]);
     assert.match(plain.message, /^\.gitlab-ci\.yml does not include \.gitlab\/ci\/yad-checks\.yml, so GitLab does not run those jobs \(as \.gitlab-ci\.yml is on disk here\)$/);
     assert.match(plain.steps[0], /^In \.gitlab-ci\.yml, through a pull request:/);
+    // A custom CI file in a subfolder of the outer repo: said as in that repo, not at its top.
+    const custom = includeFinding(web, frags, 'ci/main.yml');
+    assert.match(custom.message, /^there is no ci\/main\.yml in the repo that holds apps\/web, so GitLab runs none of yad's jobs/);
+    // A file yad cannot untangle names the outer repo's file too.
+    put(path.join(outer, '.gitlab-ci.yml'), 'include:\n  - local: a.yml\ninclude:\n  - local: b.yml\n');
+    assert.match(includeFinding(web, frags, '').message, /^\.gitlab-ci\.yml at the top of the repo that holds apps\/web has two top-level/);
+    // A child folder whose name starts with two dots is inside the repo.
+    const dots = path.join(outer, '..web');
+    fs.mkdirSync(dots);
+    put(path.join(outer, '.gitlab-ci.yml'), `include:\n${frags.map((f) => `  - local: '..web/${f}'\n`).join('')}`);
+    assert.equal(includeFinding(dots, frags, ''), null);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
