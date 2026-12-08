@@ -330,12 +330,14 @@ of two parents that adds no content of its own. So:
 | Merge method | What lands | Passes `verified-commits` when |
 |---|---|---|
 | Merge commit | The branch's own commits, plus a merge commit | The branch's commits are signed. The merge commit may be unsigned if it adds nothing of its own |
-| Squash | One new commit, made by the platform | The platform signs it |
+| Squash | One new commit, made by the platform. On GitLab with "Merge commit" and squashing on, a squash commit plus a merge commit | The platform signs the squash commit (the merge commit is waived) |
 | Rebase | New copies of the branch's commits, made by the platform | The platform signs them |
 
-GitHub signs the squash commits it makes; whether a platform signs the commits a rebase merge makes
-depends on the platform and its version, so check one before you rely on it. A self-hosted GitLab
-signs the commits it makes only when its admin has set up commit signing for the server. On a platform that does not sign them, use merge
+GitHub signs the squash and merge commits it makes, but not the commits a rebase merge makes: on
+GitHub, use squash or merge commits. GitLab signs the commits it makes only when commit signing is set
+up for it (on a self-managed server, the admin sets up a signing key; check your GitLab's docs on signed
+commits for what your version needs). Until it does, merge without squashing on GitLab: a plain merge
+commit. On a platform that does not sign them, use merge
 commits: a squash merge would fail the check on the default branch after every merge. When it does
 fail, the message says so.
 
