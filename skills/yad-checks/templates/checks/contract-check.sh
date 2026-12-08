@@ -215,6 +215,9 @@ fi
 # `_cu_not` is the `^<tip>` that leaves the covered commits out of each `git log` over the range.
 _cu_not=''
 _cu_from=''
+_cu_old=''
+# The slice paths in a list, once each.
+on_surface() { grep -E '^specs/[^/]+/contracts(/|$)' | sort -u || true; }
 if [ -n "$catch_up_tip" ] && is_catch_up_sha "$catch_up_tip" && git merge-base --is-ancestor "$catch_up_tip" HEAD 2>/dev/null; then
   if [ "$_mt" = 129 ]; then
     echo "FAIL [contract-check]: the catch-up record (${CATCH_UP_FILE} on ${BASE}) names ${catch_up_tip:0:12}, and this git (older than 2.38) cannot build the merge of ${BASE} and that tip, so what this PR changes beyond it cannot be read. Run this step with git 2.38 or newer."
@@ -233,8 +236,27 @@ if [ -n "$catch_up_tip" ] && is_catch_up_sha "$catch_up_tip" && git merge-base -
     echo "FAIL [contract-check]: git could not build the merge of ${BASE} and the catch-up record's tip ${catch_up_tip:0:12} (git merge-tree exit ${_cu_rc}) — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
     exit 1
   fi
-  _cu_not="^${catch_up_tip}"
-  DIFF_FROM="$_cu_from"
+  # A slice the base ALSO changed since the old branch split off is never the record's to accept: the merge
+  # of the base and the tip reads both sides from that split, so a change the base made and then undid
+  # (a squash landing of the old branch, then a reviewed revert) or a commit that mirrors the base's slice
+  # and one that undoes it (which a "Rebase and merge" replays) would land unseen. Then the record is not
+  # applied here, and the gate reads the change as it always has. A git error reading either side fails closed.
+  _cu_mb="$(git merge-base --all "$BASE" "$catch_up_tip" 2>/dev/null)" || _cu_mb=''
+  _cu_old="$(git log --full-history --no-merges --no-renames --format= --name-only -z "${BASE}..${catch_up_tip}" -- specs | tr '\n\0' '?\n' | on_surface)" || _cu_old='-'
+  _cu_new="$(git log --full-history --no-merges --no-renames --format= --name-only -z "$BASE" --not $_cu_mb -- specs | tr '\n\0' '?\n' | on_surface)" || _cu_new='-'
+  if [ -z "$_cu_mb" ] || [ "$_cu_old" = '-' ] || [ "$_cu_new" = '-' ]; then
+    echo "FAIL [contract-check]: git could not list what ${BASE} and the catch-up record's tip ${catch_up_tip:0:12} each changed since they split — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
+    exit 1
+  fi
+  _cu_both=''
+  [ -z "$_cu_old" ] || [ -z "$_cu_new" ] || _cu_both="$(grep -xF -f <(printf '%s\n' "$_cu_new") <<<"$_cu_old" || true)"
+  if [ -n "$_cu_both" ]; then
+    echo "note [contract-check]: the catch-up record (${CATCH_UP_FILE} on ${BASE}) is not applied here: ${BASE} and the old branch both changed these contract slices since they split, so the old branch's side of them needs 'Contract-Change: yes' as always:"
+    printf '%s\n' "$_cu_both" | sed 's/^/  /'
+  else
+    _cu_not="^${catch_up_tip}"
+    DIFF_FROM="$_cu_from"
+  fi
 fi
 
 # No symlink and no submodule anywhere under specs/ (E115). The gate reads PATHS: a link lets the
@@ -328,16 +350,11 @@ changed="$(git diff --no-renames --name-only -z "$DIFF_FROM" "$DIFF_TO" | tr '\n
 # `--full-history` (review 6): `git log -- <path>` otherwise simplifies history and drops a merged side's
 # commits whose result matches the other parent — a slice edit there would replay in a rebase unseen.
 own="$(git log --full-history --no-merges --no-renames --format= --name-only -z "$RANGE" ${_cu_not:+"$_cu_not"} -- specs | tr '\n\0' '?\n')"
-# The slice paths in a list, once each.
-on_surface() { grep -E '^specs/[^/]+/contracts(/|$)' | sort -u || true; }
 surface="$(printf '%s\n%s\n' "$changed" "$own" | on_surface)"
 # The slices the catch-up record takes off the surface: those the covered commits touch, less those still
 # on it. Said, never decided on.
 cu_surface=''
-if [ -n "$_cu_not" ]; then
-  _cu_own="$(git log --full-history --no-merges --no-renames --format= --name-only -z "${BASE}..${catch_up_tip}" -- specs | tr '\n\0' '?\n')" || _cu_own=""
-  cu_surface="$(printf '%s\n' "$_cu_own" | on_surface | grep -vxF -f <(printf '%s\n' "$surface") || true)"
-fi
+[ -z "$_cu_not" ] || cu_surface="$(printf '%s\n' "$_cu_old" | grep -vxF -f <(printf '%s\n' "$surface") || true)"
 
 # A story that only REMOVES its slice is told apart below by what LANDS (review 6): every touched slice
 # path is gone from the merge. A short-lane epic has no lock and never will (E40); once a
@@ -347,7 +364,7 @@ fi
 # still a real surface change, and every rule below applies to it unchanged.
 
 if [ -z "$surface" ] && [ -n "$cu_surface" ]; then
-  echo "PASS [contract-check]: the contract slices this merge changes are the old branch's, covered by the catch-up record (${CATCH_UP_FILE} on ${BASE}); nothing beyond ${catch_up_tip:0:12} touches the contract surface:"
+  echo "PASS [contract-check]: nothing beyond ${catch_up_tip:0:12} touches the contract surface; the old branch's changes to these slices are covered by the catch-up record (${CATCH_UP_FILE} on ${BASE}):"
   printf '%s\n' "$cu_surface" | sed 's/^/  /'
   exit 0
 fi

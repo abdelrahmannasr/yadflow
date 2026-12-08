@@ -9348,7 +9348,7 @@ test('contract-check gate: a slice only the old branch changed passes with the r
     landWithRecord(T);
     const r = runContract(T);
     assert.equal(r.code, 0, r.out);
-    assert.ok(r.out.includes(`PASS [contract-check]: the contract slices this merge changes are the old branch's, ${COVERED}`), r.out);
+    assert.ok(r.out.includes(`the old branch's changes to these slices are ${COVERED}`), r.out);
     assert.ok(r.out.includes('  specs/EP-demo-S01/contracts/orders.md'), r.out);
     fs.rmSync(T, { recursive: true, force: true });
   }
@@ -9468,5 +9468,40 @@ test('contract-check gate: a slice the landing merge edits is still proven a quo
   assert.equal(r.code, 0, r.out);
   assert.ok(r.out.includes('PASS [contract-check]: every changed slice is an exact quote of its locked contract'), r.out);
   assert.ok(r.out.includes("note [contract-check]: the catch-up record (.sdlc/catch-up on main) covers the old branch's changes to:\n  specs/EP-demo-S01/contracts/tmp.md"), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('contract-check gate: a squash landing, then a reviewed revert of its slice, cannot be undone by merging the old branch again (#737 S04 review)', () => {
+  const T = catchUpRepo(NOT_A_QUOTE);
+  const tip = git(T, 'rev-parse', 'develop').toString().trim();
+  git(T, 'checkout', '-q', 'main');
+  commit(T, 'chore: accept the develop history once', { '.sdlc/catch-up': `${tip}\n` });
+  git(T, 'merge', '-q', '--squash', 'develop');
+  git(T, 'commit', '-q', '-m', 'chore: land develop\n\nContract-Change: yes');
+  git(T, 'rm', '-q', 'specs/EP-demo-S01/contracts/orders.md');
+  git(T, 'commit', '-q', '-m', 'fix: roll the slice back\n\nContract-Change: yes');
+  git(T, 'checkout', '-q', '-b', 'again', 'main');
+  git(T, 'merge', '-q', '--no-ff', '-m', 'Merge branch develop', 'develop');
+  const r = runContract(T);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes(NO_TRAILER), r.out);
+  assert.ok(r.out.includes("is not applied here: main and the old branch both changed these contract slices since they split, so the old branch's side of them needs 'Contract-Change: yes' as always:\n  specs/EP-demo-S01/contracts/orders.md"), r.out);
+  assert.ok(!r.out.includes('PASS [contract-check]'), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('contract-check gate: old commits that mirror a base slice and then undo it are not covered (#737 S04 review)', () => {
+  const T = catchUpRepo();
+  git(T, 'checkout', '-q', 'main');
+  commit(T, 'feat: a slice on main\n\nTask: EP-demo-S01-T02\nContract-Change: yes', { 'specs/EP-demo-S01/contracts/items.md': NOT_A_QUOTE });
+  git(T, 'checkout', '-q', 'develop');
+  commit(T, 'old: mirror', { 'specs/EP-demo-S01/contracts/items.md': NOT_A_QUOTE });
+  git(T, 'rm', '-q', 'specs/EP-demo-S01/contracts/items.md');
+  git(T, 'commit', '-q', '-m', 'old: undo');
+  landWithRecord(T);
+  const r = runContract(T);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes('is not applied here'), r.out);
+  assert.ok(r.out.includes('  specs/EP-demo-S01/contracts/items.md'), r.out);
   fs.rmSync(T, { recursive: true, force: true });
 });
