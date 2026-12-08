@@ -340,6 +340,11 @@ while IFS= read -r sha; do
         echo "FAIL [verified-commits]: ${short} — the job could not ask GitHub for the commit's signature (gh api failed). The job needs GH_TOKEN set to the workflow's github.token, as the yad workflows set it; then run it again. On your own machine: install gh and run gh auth login."
       else
         resign="sign commits with a GPG or SSH key added to your ${platform} account (git config commit.gpgsign true; for an SSH key also gpg.format ssh and user.signingkey). On a pull request branch, re-sign the commits already made: git rebase --exec 'git commit --amend --no-edit -S' ${BASE}, and force-push. On the default branch, do not force-push: revert the commit, then land the change again through a pull request of signed commits."
+        # A run on pushed commits (the post-merge guard on the default branch), and a commit that is not a merge:
+        # it may be the squash or rebase commit the platform made, which it signs only when set up to (#753).
+        if [ "$is_merge" = 0 ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${CI_PIPELINE_SOURCE:-}" = push ]; }; then
+          resign="${resign} If this is the squash or rebase commit ${platform} made when it merged a pull request, ${platform} did not sign it: merge with a merge commit instead (yad waives the signature of a merge commit that adds no content of its own), or set up ${platform}'s own commit signing (docs/branch-protection.md, \"Which merges the code-repo gates model\")."
+        fi
         if [ "$platform" = gitlab ]; then
           echo "FAIL [verified-commits]: ${short} signature missing/unverified — ${resign} If the commits are signed, the job could not read GitLab's signature API: set a GITLAB_TOKEN (or SDLC_API_TOKEN) CI/CD variable with the read_api scope."
         else
