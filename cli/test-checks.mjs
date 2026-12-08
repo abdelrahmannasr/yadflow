@@ -9520,12 +9520,20 @@ test('verified-commits gate: in a run on pushed commits, an unsigned commit that
     fs.writeFileSync(path.join(T, 'a.txt'), 'b\n');
     git(T, 'commit', '-q', '-am', 'feat: two (#1)');
     const short = git(T, 'rev-parse', '--short', 'HEAD').toString().trim();
-    const squash = /If this is the squash or rebase commit github made when it merged a pull request, github did not sign it: merge with a merge commit instead/;
+    const squash = /If this is a commit GitHub made by rebase-merging a pull request, GitHub does not sign those: merge with squash or a merge commit instead/;
     for (const env of [{ GITHUB_EVENT_NAME: 'push' }, { CI_PIPELINE_SOURCE: 'push' }]) {
       const r = runSigned('verified-commits', T, { args: ['HEAD~1'], env: { ...none, ...env } });
       assert.equal(r.code, 1, r.out);
       assert.match(r.out, squash, JSON.stringify(env));
     }
+    // On GitLab: the squash cause, before the token sentence. A stand-in curl answers 'unverified'.
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-fakecurl-'));
+    try {
+      fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\nfor a; do case "$a" in -o) o=1 ;; *) [ "$o" = 1 ] && { out="$a"; o=; } ;; esac; done\n[ -n "$out" ] && printf \'{"verification_status":"unverified"}\' > "$out"\nprintf 200\n', { mode: 0o755 });
+      const gl = runGate(path.join(CHECKS, 'verified-commits.sh'), T, ['HEAD~1'], { ...none, CI_PIPELINE_SOURCE: 'push', SDLC_PLATFORM: 'gitlab', GITLAB_TOKEN: 'x', CI_API_V4_URL: 'https://gitlab.example/api/v4', CI_PROJECT_ID: '1', PATH: `${bin}:${process.env.PATH}` });
+      assert.equal(gl.code, 1, gl.out);
+      assert.match(gl.out, /If this is the squash commit GitLab made when it merged a merge request, GitLab may not have signed it: [^\n]*merge without squashing[^\n]* If the commits are signed, the job could not read GitLab's signature API/, gl.out);
+    } finally { fs.rmSync(bin, { recursive: true, force: true }); }
     // A pull request run, or a run with no CI at all: today's message, word for word.
     for (const env of [{}, { GITHUB_EVENT_NAME: 'pull_request' }, { CI_PIPELINE_SOURCE: 'merge_request_event' }]) {
       const r = runSigned('verified-commits', T, { args: ['HEAD~1'], env: { ...none, ...env } });

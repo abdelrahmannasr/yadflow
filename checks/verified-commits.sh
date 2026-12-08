@@ -341,9 +341,14 @@ while IFS= read -r sha; do
       else
         resign="sign commits with a GPG or SSH key added to your ${platform} account (git config commit.gpgsign true; for an SSH key also gpg.format ssh and user.signingkey). On a pull request branch, re-sign the commits already made: git rebase --exec 'git commit --amend --no-edit -S' ${BASE}, and force-push. On the default branch, do not force-push: revert the commit, then land the change again through a pull request of signed commits."
         # A run on pushed commits (the post-merge guard on the default branch), and a commit that is not a merge:
-        # it may be the squash or rebase commit the platform made, which it signs only when set up to (#753).
+        # it may be a commit the platform made on merge, unsigned: GitHub's rebase merge, or GitLab's squash when
+        # GitLab's commit signing is not set up (#753).
         if [ "$is_merge" = 0 ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${CI_PIPELINE_SOURCE:-}" = push ]; }; then
-          resign="${resign} If this is the squash or rebase commit ${platform} made when it merged a pull request, ${platform} did not sign it: merge with a merge commit instead (yad waives the signature of a merge commit that adds no content of its own), or set up ${platform}'s own commit signing (docs/branch-protection.md, \"Which merges the code-repo gates model\")."
+          if [ "$platform" = gitlab ]; then
+            resign="${resign} If this is the squash commit GitLab made when it merged a merge request, GitLab may not have signed it: it signs the commits it makes only when commit signing is set up for it. Set that up, or merge without squashing (a plain merge commit, which yad waives while it adds no content of its own). See https://github.com/abdelrahmannasr/yadflow/blob/main/docs/branch-protection.md#which-merges-the-code-repo-gates-model."
+          else
+            resign="${resign} If this is a commit GitHub made by rebase-merging a pull request, GitHub does not sign those: merge with squash or a merge commit instead, or sign the commits and push them yourself. See https://github.com/abdelrahmannasr/yadflow/blob/main/docs/branch-protection.md#which-merges-the-code-repo-gates-model."
+          fi
         fi
         if [ "$platform" = gitlab ]; then
           echo "FAIL [verified-commits]: ${short} signature missing/unverified — ${resign} If the commits are signed, the job could not read GitLab's signature API: set a GITLAB_TOKEN (or SDLC_API_TOKEN) CI/CD variable with the read_api scope."
