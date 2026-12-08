@@ -851,8 +851,8 @@ author commits is decided by write access to the repo, not by a list.
 
 **Squash and rebase merges:** a squash or rebase commit is not a merge commit, so it gets no exemption.
 It needs a signature too, and the platform makes it, so only the platform can sign it. GitHub signs
-the squash and rebase commits it makes. A self-hosted GitLab signs them only when its admin has set up
-commit signing. Without that, a squash merge fails this check on the default branch after the merge:
+the squash commits it makes; for a rebase merge, check your platform. A self-hosted GitLab signs the
+commits it makes only when its admin has set up commit signing. Without that, a squash merge fails this check on the default branch after the merge:
 use merge commits instead. See [Which merges the code-repo gates model](branch-protection.md#which-merges-the-code-repo-gates-model).
 
 **Reads:** each commit's verification status, from the platform's API. On GitHub it uses `gh` with

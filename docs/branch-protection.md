@@ -333,8 +333,9 @@ of two parents that adds no content of its own. So:
 | Squash | One new commit, made by the platform | The platform signs it |
 | Rebase | New copies of the branch's commits, made by the platform | The platform signs them |
 
-GitHub signs the squash and rebase commits it makes. A self-hosted GitLab signs them only when its
-admin has set up commit signing for the server. On a platform that does not sign them, use merge
+GitHub signs the squash commits it makes; whether a platform signs the commits a rebase merge makes
+depends on the platform and its version, so check one before you rely on it. A self-hosted GitLab
+signs the commits it makes only when its admin has set up commit signing for the server. On a platform that does not sign them, use merge
 commits: a squash merge would fail the check on the default branch after every merge. When it does
 fail, the message says so.
 
