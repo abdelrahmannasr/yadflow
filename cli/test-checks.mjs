@@ -4088,13 +4088,12 @@ test('catch-up record: SDLC_CATCH_UP names another file in the repo', () => {
   fs.rmSync(T, { recursive: true, force: true });
 });
 
-test('catch-up record: spec-link reads it and prints its notes, and still decides as before (#737 S01)', () => {
+test('catch-up record: spec-link reads it and prints its notes; a bad record covers nothing (#737 S01, S03)', () => {
   const { T, sha } = badTrailerRepo();
-  const before = runGate(SPEC_LINK, T);
+  assert.equal(runGate(SPEC_LINK, T).code, 1);
   exemptOnBase(T, `${sha}\n`, '.sdlc/catch-up');
   let r = runGate(SPEC_LINK, T);
-  assert.equal(r.code, before.code, r.out);
-  assert.equal(r.code, 1, r.out);
+  assert.equal(r.code, 0, 'a valid record covers it (S03)');
   exemptOnBase(T, 'feature\n', '.sdlc/catch-up');
   r = runGate(SPEC_LINK, T);
   assert.equal(r.code, 1, r.out);
@@ -4155,7 +4154,7 @@ test('catch-up record: a record the base changed after the PR branched is not th
 });
 
 // The gates that pass covered commits have tests of their own (#737 S02 onwards); the rest decide as before.
-const HONOURS_RECORD = new Set(['verified-commits', 'commit-message']);
+const HONOURS_RECORD = new Set(['verified-commits', 'commit-message', 'spec-link', 'lineage-check', 'epic-open', 'reconcile-debt']);
 for (const [name, script] of RECORD_GATES.filter(([n]) => !HONOURS_RECORD.has(n))) {
   test(`${name} gate: a valid catch-up record changes nothing it decides yet (#737 S01, R7)`, () => {
     const { T, sha } = badTrailerRepo();
@@ -9271,5 +9270,79 @@ test('commit-message gate: the record applies the same with --profile product, a
   assert.equal(product.code, 0, product.out);
   assert.equal(plain.code, 0, plain.out);
   assert.ok(product.out.includes('covered by the catch-up record (.sdlc/catch-up on main)'), product.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+// ---------- #737 S03: spec-link, lineage-check, epic-open and reconcile-debt pass what the record covers ----------
+const recordPass = (tag, T, sha, subject) => `PASS [${tag}]: ${git(T, 'rev-parse', '--short', sha).toString().trim()} '${subject}' — covered by the catch-up record (.sdlc/catch-up on main)`;
+const BAD_SUBJECT = 'fix: stop leftovers blocking the next arm';
+for (const [name, script, tag] of EXEMPT_GATES) {
+  test(`${name} gate: a commit behind the catch-up record's tip passes; a commit added after it fails as before (#737 S03)`, () => {
+    const { T, sha } = badTrailerRepo();
+    commit(T, 'fix: added after the record\n\nTask: EP-demo-S07-parity-T09', { 'src/late.js': 'late' });
+    const late = git(T, 'rev-parse', '--short', 'HEAD').toString().trim();
+    const before = runGate(script, T);
+    assert.equal(before.code, 1, before.out);
+    exemptOnBase(T, `${sha}  # the old branch, landed once\n`, '.sdlc/catch-up');
+    const r = runGate(script, T);
+    assert.equal(r.code, 1, r.out);
+    assert.ok(r.out.includes(recordPass(tag, T, sha, BAD_SUBJECT)), r.out);
+    // The later commit is judged line for line as before.
+    const about = (o) => o.split('\n').filter((l) => l.includes(late));
+    assert.ok(about(before.out).some((l) => l.startsWith(`FAIL [${tag}]`)), before.out);
+    assert.deepEqual(about(r.out), about(before.out));
+    // Without the later commit, the gate passes.
+    git(T, 'reset', '-q', '--hard', sha);
+    const ok = runGate(script, T);
+    assert.equal(ok.code, 0, ok.out);
+    assert.ok(ok.out.includes(recordPass(tag, T, sha, BAD_SUBJECT)), ok.out);
+    fs.rmSync(T, { recursive: true, force: true });
+  });
+
+  test(`${name} gate: .sdlc/gate-exempt works beside a record; a commit both name is a SHA exemption (#737 S03)`, () => {
+    const { T, sha } = badTrailerRepo();
+    exemptOnBase(T, `${sha}\n`);
+    exemptOnBase(T, `${sha}\n`, '.sdlc/catch-up');
+    let r = runGate(script, T);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.out.includes('— SHA exemption (.sdlc/gate-exempt on main)'), r.out);
+    assert.ok(!r.out.includes('covered by the catch-up record'), r.out);
+    // A second bad commit: the exempt list names the first, the record covers both.
+    commit(T, 'fix: a second old commit\n\nTask: EP-demo-S07-parity-T09', { 'src/two.js': '2' });
+    const two = headSha(T);
+    exemptOnBase(T, `${two}\n`, '.sdlc/catch-up');
+    r = runGate(script, T);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.out.includes('— SHA exemption (.sdlc/gate-exempt on main)'), r.out);
+    assert.ok(r.out.includes(recordPass(tag, T, two, 'fix: a second old commit')), r.out);
+    fs.rmSync(T, { recursive: true, force: true });
+  });
+
+  test(`${name} gate: a promotion passes as before with a record on the base, and the record still applies when it is not one (#737 S03)`, () => {
+    const { T, sha } = badTrailerRepo();
+    exemptOnBase(T, `${sha}\n`, '.sdlc/catch-up');
+    let r = runGate(script, T, ['main'], { YAD_PROMOTE_FROM: 'feature', YAD_SOURCE_BRANCH: 'feature', YAD_PR_FORK: 'false' });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.out.includes(`PASS [${tag}]: promotion from feature (YAD_PROMOTE_FROM)`), r.out);
+    assert.ok(!r.out.includes('covered by the catch-up record'), r.out);
+    r = runGate(script, T, ['main'], { YAD_PROMOTE_FROM: 'feature', YAD_SOURCE_BRANCH: 'feature', YAD_PR_FORK: 'true' });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(!r.out.includes('promotion from'), r.out);
+    assert.ok(r.out.includes(recordPass(tag, T, sha, BAD_SUBJECT)), r.out);
+    fs.rmSync(T, { recursive: true, force: true });
+  });
+}
+
+test('catch-up merge: with the record on main, only contract-check still fails the real merge (#737 S03)', () => {
+  const T = catchUpRepo();
+  git(T, 'checkout', '-q', '-b', 'land0', 'main');
+  git(T, 'merge', '-q', '--no-ff', '-m', 'Merge branch develop', 'develop');
+  assert.ok(failingGates(T).includes('spec-link'), 'without a record spec-link fails');
+  landWithRecord(T);
+  const outs = {};
+  assert.deepEqual(failingGates(T, { outs }), ['contract-check'], JSON.stringify(outs, null, 1));
+  for (const s of git(T, 'rev-list', '--no-merges', 'main..develop').toString().trim().split('\n')) {
+    assert.ok(outs['spec-link'].includes(`${git(T, 'rev-parse', '--short', s).toString().trim()} '${git(T, 'log', '-1', '--format=%s', s).toString().trim()}' — covered by the catch-up record`), outs['spec-link']);
+  }
   fs.rmSync(T, { recursive: true, force: true });
 });

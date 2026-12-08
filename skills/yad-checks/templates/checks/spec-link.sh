@@ -252,6 +252,12 @@ while IFS= read -r sha; do
     echo "PASS [spec-link]: ${short} '${subject}' — SHA exemption (${GATE_EXEMPT_FILE} on ${BASE})"
     continue
   fi
+  # A commit the catch-up record covers skips every check below too, as a SHA exemption does: the record names
+  # history a person accepted once, in a reviewed change on the base (#737). An exempt commit is said as one.
+  if is_catch_up_sha "$sha"; then
+    echo "PASS [spec-link]: ${short} '${subject}' — covered by the catch-up record (${CATCH_UP_FILE} on ${BASE})"
+    continue
+  fi
   exempt=0
   note=''
   if printf '%s' "$subject" | grep -qE "^(${EXEMPT})(\([a-z0-9._-]+\))?!?: "; then

@@ -727,6 +727,12 @@ TASKS
     echo "PASS [reconcile-debt]: ${short} '${subject}' — SHA exemption (${GATE_EXEMPT_FILE} on ${BASE})"
     continue
   fi
+  # A commit the catch-up record covers skips every check below too, as a SHA exemption does: the record names
+  # history a person accepted once, in a reviewed change on the base (#737). An exempt commit is said as one.
+  if is_catch_up_sha "$sha"; then
+    echo "PASS [reconcile-debt]: ${short} '${subject}' — covered by the catch-up record (${CATCH_UP_FILE} on ${BASE})"
+    continue
+  fi
   # The type exemption waives the REQUIREMENT for an owning epic, not the VALIDITY of one that is
   # claimed — same rule spec-link applies. Exempting on the subject alone would let `chore(x): …` plus
   # a Task trailer ship a change onto a thread that is frozen for open hotfix debt.
