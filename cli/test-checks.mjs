@@ -4153,21 +4153,7 @@ test('catch-up record: a record the base changed after the PR branched is not th
   fs.rmSync(T, { recursive: true, force: true });
 });
 
-// The gates that pass covered commits have tests of their own (#737 S02 onwards); the rest decide as before.
-const HONOURS_RECORD = new Set(['verified-commits', 'commit-message', 'spec-link', 'lineage-check', 'epic-open', 'reconcile-debt']);
-for (const [name, script] of RECORD_GATES.filter(([n]) => !HONOURS_RECORD.has(n))) {
-  test(`${name} gate: a valid catch-up record changes nothing it decides yet (#737 S01, R7)`, () => {
-    const { T, sha } = badTrailerRepo();
-    const before = runGate(script, T, ['main'], { SDLC_PLATFORM: 'none' });
-    exemptOnBase(T, `${sha}\n`, '.sdlc/catch-up');
-    const after = runGate(script, T, ['main'], { SDLC_PLATFORM: 'none' });
-    assert.equal(after.code, before.code, after.out);
-    // The base moved by one commit (the record), so compare the lines that do not name it.
-    const keep = (o) => o.split('\n').filter((l) => !l.includes('.sdlc/catch-up') && !l.includes('chore: list a waived commit')).join('\n');
-    assert.equal(keep(after.out).replace(/[0-9a-f]{7,64}/g, '<sha>'), keep(before.out).replace(/[0-9a-f]{7,64}/g, '<sha>'), name);
-    fs.rmSync(T, { recursive: true, force: true });
-  });
-}
+// Every per-commit gate now passes what the record covers (#737 S02–S04); each has tests of its own below.
 
 test('every per-commit gate carries the SAME catch-up block, byte for byte, followed by its call', () => {
   const [[, first], ...rest] = RECORD_GATES;
@@ -9333,16 +9319,154 @@ for (const [name, script, tag] of EXEMPT_GATES) {
   });
 }
 
-test('catch-up merge: with the record on main, only contract-check still fails the real merge (#737 S03)', () => {
+test('catch-up merge: with the record on main, every gate passes the real merge (#737 S03, S04)', () => {
   const T = catchUpRepo();
   git(T, 'checkout', '-q', '-b', 'land0', 'main');
   git(T, 'merge', '-q', '--no-ff', '-m', 'Merge branch develop', 'develop');
   assert.ok(failingGates(T).includes('spec-link'), 'without a record spec-link fails');
   landWithRecord(T);
   const outs = {};
-  assert.deepEqual(failingGates(T, { outs }), ['contract-check'], JSON.stringify(outs, null, 1));
+  assert.deepEqual(failingGates(T, { outs }), [], JSON.stringify(outs, null, 1));
   for (const s of git(T, 'rev-list', '--no-merges', 'main..develop').toString().trim().split('\n')) {
     assert.ok(outs['spec-link'].includes(`${git(T, 'rev-parse', '--short', s).toString().trim()} '${git(T, 'log', '-1', '--format=%s', s).toString().trim()}' — covered by the catch-up record`), outs['spec-link']);
   }
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+// ---------- #737 S04: contract-check reads only what the catch-up PR changes beyond the record's tip ----------
+const NOT_A_QUOTE = '# Orders\n\nPOST /orders — the old branch wrote its own surface here.\n';
+const COVERED = 'covered by the catch-up record (.sdlc/catch-up on main)';
+const NO_TRAILER = "FAIL [contract-check]: contract surface changed without a 'Contract-Change: yes' trailer.";
+const runContract = (T, env = {}) => runGate(CONTRACT, T, ['main'], { SDLC_PLATFORM: 'none', ...env });
+
+test('contract-check gate: a slice only the old branch changed passes with the record, and names it (#737 S04)', () => {
+  for (const slice of [undefined, NOT_A_QUOTE]) {
+    const T = catchUpRepo(slice);
+    git(T, 'checkout', '-q', '-b', 'land0', 'main');
+    git(T, 'merge', '-q', '--no-ff', '-m', 'Merge branch develop', 'develop');
+    assert.equal(runContract(T).code, 1, 'without a record the old slice fails');
+    landWithRecord(T);
+    const r = runContract(T);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.out.includes(`PASS [contract-check]: the contract slices this merge changes are the old branch's, ${COVERED}`), r.out);
+    assert.ok(r.out.includes('  specs/EP-demo-S01/contracts/orders.md'), r.out);
+    fs.rmSync(T, { recursive: true, force: true });
+  }
+});
+
+test('contract-check gate: a slice changed beyond the tip is checked as before — a later commit or a hand edit in the merge (#737 S04)', () => {
+  // A later commit on the landing branch.
+  let T = catchUpRepo(NOT_A_QUOTE);
+  landWithRecord(T);
+  commit(T, 'feat: more surface\n\nTask: EP-demo-S01-T02', { 'specs/EP-demo-S01/contracts/items.md': NOT_A_QUOTE });
+  let r = runContract(T);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes(NO_TRAILER), r.out);
+  assert.match(r.out, /diff touches the contract surface:\n {2}specs\/EP-demo-S01\/contracts\/items\.md\n/, r.out);
+  assert.ok(r.out.includes(`note [contract-check]: the catch-up record (.sdlc/catch-up on main) covers the old branch's changes to:\n  specs/EP-demo-S01/contracts/orders.md`), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+  // A hand edit inside the landing merge: no commit of its own names the file, only the diff does.
+  T = catchUpRepo(NOT_A_QUOTE);
+  landWithRecord(T);
+  git(T, 'reset', '-q', '--hard', 'HEAD^');
+  git(T, 'merge', '-q', '--no-ff', '--no-commit', 'develop');
+  fs.writeFileSync(path.join(T, 'specs/EP-demo-S01/contracts/orders.md'), `${NOT_A_QUOTE}edited in the merge\n`);
+  git(T, 'commit', '-q', '-am', 'Merge branch develop');
+  r = runContract(T);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes(NO_TRAILER), r.out);
+  assert.match(r.out, /diff touches the contract surface:\n {2}specs\/EP-demo-S01\/contracts\/orders\.md\n/, r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test("contract-check gate: an old commit's Contract-Change: yes is no claim for the new change (#737 S04)", () => {
+  const T = catchUpRepo(NOT_A_QUOTE);
+  git(T, 'checkout', '-q', 'develop');
+  commit(T, 'old: declare it\n\nContract-Change: yes', { 'src/old.js': 'old' });
+  landWithRecord(T);
+  assert.equal(runContract(T).code, 0, 'the old branch alone passes');
+  commit(T, 'feat: more surface\n\nTask: EP-demo-S01-T02', { 'specs/EP-demo-S01/contracts/items.md': NOT_A_QUOTE });
+  const r = runContract(T);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes(NO_TRAILER), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('contract-check gate: a slice the old branch added and removed again passes with the record (#737 S04)', () => {
+  const T = catchUpRepo();
+  git(T, 'checkout', '-q', 'develop');
+  commit(T, 'old: try a slice', { 'specs/EP-demo-S01/contracts/tmp.md': NOT_A_QUOTE });
+  git(T, 'rm', '-q', 'specs/EP-demo-S01/contracts/tmp.md');
+  git(T, 'commit', '-q', '-m', 'old: drop it');
+  landWithRecord(T);
+  const r = runContract(T);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.includes(COVERED), r.out);
+  assert.ok(r.out.includes('  specs/EP-demo-S01/contracts/tmp.md'), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('contract-check gate: a record whose tip this PR does not carry changes nothing (#737 S04)', () => {
+  const T = catchUpRepo(NOT_A_QUOTE);
+  const tip = git(T, 'rev-parse', 'develop').toString().trim();
+  git(T, 'checkout', '-q', 'main');
+  commit(T, 'chore: accept the develop history once', { '.sdlc/catch-up': `${tip}\n` });
+  git(T, 'checkout', '-q', '-b', 'other', 'main');
+  commit(T, 'feat: a surface of its own\n\nTask: EP-demo-S01-T02', { 'specs/EP-demo-S01/contracts/items.md': NOT_A_QUOTE });
+  const none = runContract(T, { SDLC_CATCH_UP: '.sdlc/no-record-here' });
+  const r = runContract(T);
+  assert.equal(none.code, 1, none.out);
+  assert.deepEqual({ code: r.code, out: r.out }, { code: none.code, out: none.out });
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('contract-check gate: with a record, a base and tip that conflict, or a git older than 2.38, fail closed (#737 S04)', { skip: !MERGE_TREE && 'git older than 2.38' }, () => {
+  // main and develop change the same line; the landing merge resolves it by hand.
+  let T = catchUpRepo(NOT_A_QUOTE);
+  let tip = git(T, 'rev-parse', 'develop').toString().trim();
+  git(T, 'checkout', '-q', 'main');
+  commit(T, 'feat: main side\n\nTask: EP-demo-S01-T02', { 'src/a.js': 'main' });
+  commit(T, 'chore: accept the develop history once', { '.sdlc/catch-up': `${tip}\n` });
+  git(T, 'checkout', '-q', '-b', 'land', 'main');
+  try { git(T, 'merge', '-q', '--no-ff', '-m', 'Merge branch develop', 'develop'); } catch { /* the conflict */ }
+  fs.writeFileSync(path.join(T, 'src/a.js'), 'both');
+  git(T, 'add', 'src/a.js');
+  git(T, 'commit', '-q', '--no-edit');
+  let r = runContract(T);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes(`FAIL [contract-check]: the catch-up record (.sdlc/catch-up on main) names ${tip.slice(0, 12)}, which does not merge cleanly into main`), r.out);
+  assert.ok(r.out.includes('#landing-an-old-long-lived-branch-once'), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+  // An older git: every merge-tree, or only the merge of the base and the tip, does not know --write-tree.
+  T = catchUpRepo(NOT_A_QUOTE);
+  tip = landWithRecord(T);
+  const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
+  for (const fake of ['merge-tree*) exit 129 ;;', `*"merge-tree --write-tree --no-messages main ${tip}") exit 129 ;;`]) {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-fakegit-'));
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in\n${fake}\nesac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    r = runContract(T, { PATH: `${bin}:${process.env.PATH}` });
+    fs.rmSync(bin, { recursive: true, force: true });
+    assert.equal(r.code, 1, `${fake}\n${r.out}`);
+    assert.ok(r.out.includes(`FAIL [contract-check]: the catch-up record (.sdlc/catch-up on main) names ${tip.slice(0, 12)}, and this git (older than 2.38) cannot build the merge of main and that tip`), `${fake}\n${r.out}`);
+  }
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
+test('contract-check gate: a slice the landing merge edits is still proven a quote, without the covered commits that touched it (#737 S04)', () => {
+  const T = catchUpRepo();
+  git(T, 'checkout', '-q', 'develop');
+  commit(T, 'old: try a slice', { 'specs/EP-demo-S01/contracts/tmp.md': NOT_A_QUOTE });
+  git(T, 'rm', '-q', 'specs/EP-demo-S01/contracts/tmp.md');
+  git(T, 'commit', '-q', '-m', 'old: drop it');
+  landWithRecord(T);
+  // The merge quotes more of the lock, by hand: no commit of the branch's own changes the slice.
+  git(T, 'reset', '-q', '--hard', 'HEAD^');
+  git(T, 'merge', '-q', '--no-ff', '--no-commit', 'develop');
+  fs.writeFileSync(path.join(T, 'specs/EP-demo-S01/contracts/orders.md'), quoteSlice(SURFACE_LINES.slice(2, 6)));
+  git(T, 'commit', '-q', '-am', 'Merge branch develop');
+  const r = runContract(T);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.includes('PASS [contract-check]: every changed slice is an exact quote of its locked contract'), r.out);
+  assert.ok(r.out.includes("note [contract-check]: the catch-up record (.sdlc/catch-up on main) covers the old branch's changes to:\n  specs/EP-demo-S01/contracts/tmp.md"), r.out);
   fs.rmSync(T, { recursive: true, force: true });
 });
