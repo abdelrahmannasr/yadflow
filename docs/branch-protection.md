@@ -57,7 +57,9 @@ whose branch is not the platform's default. It cannot read the variable's value,
 "if it is not set already".
 
 **Moving to one main branch?** An old long-lived branch often fails the gates when it is merged one last time.
-[Landing an old long-lived branch once](GATES.md#landing-an-old-long-lived-branch-once) says what works today.
+[Landing an old long-lived branch once](GATES.md#landing-an-old-long-lived-branch-once) says what works: first,
+the catch-up record, a reviewed file that names the old branch's tip. The platform's own signature rule
+still applies to that merge: [Signed commits and the platform](#signed-commits-and-the-platform).
 
 On the Product, the same variable also moves `yad-gate-sync` (the CI job that moves a gate on after its
 review merges) to the trunk (#232):
@@ -69,6 +71,28 @@ review merges) to the trunk (#232):
   "Protect variable": a protected variable is invisible to the pipelines of an unprotected branch.
 
 Unset or empty, the gate sync follows the default branch only, as before.
+
+## Signed commits and the platform
+
+GitHub's "Require signed commits" rule and GitLab's "Reject unsigned commits" push rule are the platform's,
+not yad's. yad's `verified-commits` gate passes the old commits a catch-up record covers, but the platform
+rule is checked apart from yad:
+
+- **GitHub** refuses to merge a pull request that holds unsigned commits into a branch with "Require signed
+  commits" on, whatever the gates say.
+- **GitLab** checks its push rule on the commits a push brings to the server. The old branch's commits are
+  usually there already, so a merge request may land them; a new unsigned commit is still refused. Try it
+  on a test branch before you rely on it.
+
+To land an old branch with unsigned commits as a real merge, either:
+
+- **turn the rule off for that one merge, then on again.** This is a person's act: changing a repository's
+  rules is never yad's or an agent's to do. Turn it back on as soon as the merge lands. On GitHub, a
+  ruleset's bypass list (a role, a team or an app) can instead let that merge through; or
+- **land it as one new signed commit** instead, which needs no change to the rule:
+  [One new signed commit](GATES.md#one-new-signed-commit).
+
+On the Product, keep the rule off, as the table below says: yad's CI writes the ledger in unsigned commits.
 
 ## GitHub
 
@@ -250,6 +274,11 @@ for `@<owner>`:
 On GitLab the root `.gitlab-ci.yml` decides whether the yad fragments are included at all, which is why
 it is on the list. A CI file kept outside `.gitlab/ci/` (for example `ci/*.yml`) needs its own line; yad
 reads only these paths.
+
+Two files on the default branch waive gates for the commits they name: `.sdlc/gate-exempt` (single commits)
+and `.sdlc/catch-up` (an old branch's whole history, [the catch-up record](GATES.md#the-catch-up-record)).
+Give them a code owner too, with `/.sdlc/gate-exempt @<owner>` and `/.sdlc/catch-up @<owner>`. yad does not
+check for these two lines yet, so add them yourself.
 
 yad never writes `CODEOWNERS` (E69): a name it wrote would become an owner the
 platform enforces. In a repo where yad's gates are installed, `yad codeowners check` and `yad doctor` warn
