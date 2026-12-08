@@ -202,6 +202,63 @@ else
   fi
 fi
 
+# The catch-up record (#737 S04). A team that lands its old long-lived branch once, as a real merge, names
+# that branch's tip in the base's record: a person accepted that history, contract slices included. So the
+# change is read from the merge of the base and that tip — as if the base had merged it already — to the
+# merge read above, and the branch's own commits are read without the covered ones (their trailers too:
+# an old `Contract-Change: yes` claims nothing for this change). The links rule below still reads every
+# commit: the record accepts history, never a link under specs/. A slice only the old branch changed then
+# needs no trailer; one this PR changes beyond the tip, in a later commit or by hand inside the landing
+# merge, is checked as always. The record applies only when the base does not hold the tip yet and this
+# branch does: a PR that does not carry the old branch reads as if there were no record. Both merges have
+# to be built for real, so an older git, or a base and tip that do not merge cleanly, fail closed here.
+# `_cu_not` is the `^<tip>` that leaves the covered commits out of each `git log` over the range.
+_cu_not=''
+_cu_from=''
+_cu_old=''
+# The slice paths in a list, once each.
+on_surface() { grep -E '^specs/[^/]+/contracts(/|$)' | sort -u || true; }
+if [ -n "$catch_up_tip" ] && is_catch_up_sha "$catch_up_tip" && git merge-base --is-ancestor "$catch_up_tip" HEAD 2>/dev/null; then
+  if [ "$_mt" = 129 ]; then
+    echo "FAIL [contract-check]: the catch-up record (${CATCH_UP_FILE} on ${BASE}) names ${catch_up_tip:0:12}, and this git (older than 2.38) cannot build the merge of ${BASE} and that tip, so what this PR changes beyond it cannot be read. Run this step with git 2.38 or newer."
+    exit 1
+  fi
+  _cu_rc=0
+  _cu_out="$(git merge-tree --write-tree --no-messages "$BASE" "$catch_up_tip" 2>/dev/null)" || _cu_rc=$?
+  _cu_from="${_cu_out%%$'\n'*}"
+  if [ "$_cu_rc" = 1 ]; then
+    echo "FAIL [contract-check]: the catch-up record (${CATCH_UP_FILE} on ${BASE}) names ${catch_up_tip:0:12}, which does not merge cleanly into ${BASE}, so the old branch's own changes cannot be told apart from this PR's. Merge ${BASE} into the old branch, resolve the conflicts there, and name its new tip in the record (a reviewed change on ${BASE}); or land it as one new signed commit: https://github.com/abdelrahmannasr/yadflow/blob/main/docs/GATES.md#landing-an-old-long-lived-branch-once"
+    exit 1
+  elif [ "$_cu_rc" = 129 ]; then
+    echo "FAIL [contract-check]: the catch-up record (${CATCH_UP_FILE} on ${BASE}) names ${catch_up_tip:0:12}, and this git (older than 2.38) cannot build the merge of ${BASE} and that tip, so what this PR changes beyond it cannot be read. Run this step with git 2.38 or newer."
+    exit 1
+  elif [ "$_cu_rc" != 0 ] || [ -z "$_cu_from" ] || ! git rev-parse --verify --quiet "${_cu_from}^{tree}" >/dev/null 2>&1; then
+    echo "FAIL [contract-check]: git could not build the merge of ${BASE} and the catch-up record's tip ${catch_up_tip:0:12} (git merge-tree exit ${_cu_rc}) — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
+    exit 1
+  fi
+  # A slice the base ALSO changed since the old branch split off is never the record's to accept: the merge
+  # of the base and the tip reads both sides from that split, so a change the base made and then undid
+  # (a squash landing of the old branch, then a reviewed revert) or a commit that mirrors the base's slice
+  # and one that undoes it (which a "Rebase and merge" replays) would land unseen. Then the record is not
+  # applied here, and the gate reads the change as it always has. A git error reading either side fails closed.
+  _cu_mb="$(git merge-base --all "$BASE" "$catch_up_tip" 2>/dev/null)" || _cu_mb=''
+  _cu_old="$(git log --full-history --no-merges --no-renames --format= --name-only -z "${BASE}..${catch_up_tip}" -- specs | tr '\n\0' '?\n' | on_surface)" || _cu_old='-'
+  _cu_new="$(git log --full-history --no-merges --no-renames --format= --name-only -z "$BASE" --not $_cu_mb -- specs | tr '\n\0' '?\n' | on_surface)" || _cu_new='-'
+  if [ -z "$_cu_mb" ] || [ "$_cu_old" = '-' ] || [ "$_cu_new" = '-' ]; then
+    echo "FAIL [contract-check]: git could not list what ${BASE} and the catch-up record's tip ${catch_up_tip:0:12} each changed since they split — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
+    exit 1
+  fi
+  _cu_both=''
+  [ -z "$_cu_old" ] || [ -z "$_cu_new" ] || _cu_both="$(grep -xF -f <(printf '%s\n' "$_cu_new") <<<"$_cu_old" || true)"
+  if [ -n "$_cu_both" ]; then
+    echo "note [contract-check]: the catch-up record (${CATCH_UP_FILE} on ${BASE}) is not applied here: ${BASE} and the old branch both changed these contract slices since they split, so the old branch's side of them needs 'Contract-Change: yes' as always:"
+    printf '%s\n' "$_cu_both" | sed 's/^/  /'
+  else
+    _cu_not="^${catch_up_tip}"
+    DIFF_FROM="$_cu_from"
+  fi
+fi
+
 # No symlink and no submodule anywhere under specs/ (E115). The gate reads PATHS: a link lets the
 # content live somewhere the paths below never name. A symlink at `specs`, `specs/<story>` or
 # `specs/<story>/contracts` hid the slice from every rule here, and so did every later edit to the
@@ -292,8 +349,12 @@ changed="$(git diff --no-renames --name-only -z "$DIFF_FROM" "$DIFF_TO" | tr '\n
 # base's commits are not in this range, so a slice that changed only there is still not this branch's.
 # `--full-history` (review 6): `git log -- <path>` otherwise simplifies history and drops a merged side's
 # commits whose result matches the other parent — a slice edit there would replay in a rebase unseen.
-own="$(git log --full-history --no-merges --no-renames --format= --name-only -z "$RANGE" -- specs | tr '\n\0' '?\n')"
-surface="$(printf '%s\n%s\n' "$changed" "$own" | grep -E '^specs/[^/]+/contracts(/|$)' | sort -u || true)"
+own="$(git log --full-history --no-merges --no-renames --format= --name-only -z "$RANGE" ${_cu_not:+"$_cu_not"} -- specs | tr '\n\0' '?\n')"
+surface="$(printf '%s\n%s\n' "$changed" "$own" | on_surface)"
+# The slices the catch-up record takes off the surface: those the covered commits touch, less those still
+# on it. Said, never decided on.
+cu_surface=''
+[ -z "$_cu_not" ] || cu_surface="$(printf '%s\n' "$_cu_old" | grep -vxF -f <(printf '%s\n' "$surface") || true)"
 
 # A story that only REMOVES its slice is told apart below by what LANDS (review 6): every touched slice
 # path is gone from the merge. A short-lane epic has no lock and never will (E40); once a
@@ -302,6 +363,11 @@ surface="$(printf '%s\n%s\n' "$changed" "$own" | grep -E '^specs/[^/]+/contracts
 # own copy of a surface nothing upstream has locked cannot widen it. Where a lock EXISTS, a deletion is
 # still a real surface change, and every rule below applies to it unchanged.
 
+if [ -z "$surface" ] && [ -n "$cu_surface" ]; then
+  echo "PASS [contract-check]: nothing beyond ${catch_up_tip:0:12} touches the contract surface; the old branch's changes to these slices are covered by the catch-up record (${CATCH_UP_FILE} on ${BASE}):"
+  printf '%s\n' "$cu_surface" | sed 's/^/  /'
+  exit 0
+fi
 if [ -z "$surface" ]; then
   echo "PASS [contract-check]: diff does not touch the contract surface (specs/*/contracts and everything under it)."
   exit 0
@@ -309,8 +375,12 @@ fi
 
 echo "note [contract-check]: diff touches the contract surface:"
 printf '%s\n' "$surface" | sed 's/^/  /'
+if [ -n "$cu_surface" ]; then
+  echo "note [contract-check]: the catch-up record (${CATCH_UP_FILE} on ${BASE}) covers the old branch's changes to:"
+  printf '%s\n' "$cu_surface" | sed 's/^/  /'
+fi
 
-cc="$(git log "$RANGE" --format='%(trailers:key=Contract-Change,valueonly)' | sed '/^$/d' | tr 'A-Z' 'a-z')"
+cc="$(git log "$RANGE" ${_cu_not:+"$_cu_not"} --format='%(trailers:key=Contract-Change,valueonly)' | sed '/^$/d' | tr 'A-Z' 'a-z')"
 # No trailer is not yet a FAIL (issue #344): a slice that only QUOTES the locked contract word for word
 # changes nothing, and demanding `Contract-Change: yes` for it made the trailer mean nothing. The quote
 # pass below (after the helpers it needs) decides; anything it cannot prove is the FAIL it always was.
@@ -988,7 +1058,7 @@ quote_story() {
   _qp="specs/${_qs}/contracts"   # a story ID holds no pattern character, so this pathspec is exact
   yad_tmp
   git diff --no-renames --diff-filter=D --name-only -z "$DIFF_FROM" "$DIFF_TO" -- "$_qp" > "$_yad_tmp/q-gone" || { echo "  ${_qs}: git could not list the slice's deletions — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again; or, if the surface really changes, declare it (see below)."; return 1; }
-  { git diff --no-renames --diff-filter=d --name-only -z "$DIFF_FROM" "$DIFF_TO" -- "$_qp" && git log --full-history --no-merges --no-renames --format= --name-only -z "$RANGE" -- "$_qp"; } | sort -z -u > "$_yad_tmp/q-files" || { echo "  ${_qs}: git could not list the slice's changes — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again; or, if the surface really changes, declare it (see below)."; return 1; }
+  { git diff --no-renames --diff-filter=d --name-only -z "$DIFF_FROM" "$DIFF_TO" -- "$_qp" && git log --full-history --no-merges --no-renames --format= --name-only -z "$RANGE" ${_cu_not:+"$_cu_not"} -- "$_qp"; } | sort -z -u > "$_yad_tmp/q-files" || { echo "  ${_qs}: git could not list the slice's changes — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again; or, if the surface really changes, declare it (see below)."; return 1; }
   # Never a PASS by an empty list: the surface named this story, so its slice has changed files.
   if [ ! -s "$_yad_tmp/q-files" ] && [ ! -s "$_yad_tmp/q-gone" ]; then
     echo "  ${_qs}: git listed no changed slice file for this story, so the quote cannot be checked — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again; or, if the surface really changes, declare it (see below)."; return 1
@@ -1002,7 +1072,7 @@ quote_story() {
   # hidden behind a merge). The quote proof is exact only when the branch already holds the base and has
   # no merge commits: then every merge method lands the branch tip, which IS the merge read below.
   # Otherwise the trailer is needed — or a rebase onto the base.
-  if [ -n "$(git log --full-history --no-merges --format=%H "$RANGE" -- "$_qp")" ]; then
+  if [ -n "$(git log --full-history --no-merges --format=%H "$RANGE" ${_cu_not:+"$_cu_not"} -- "$_qp")" ]; then
     if ! git merge-base --is-ancestor "$BASE" HEAD 2>/dev/null || [ -n "$(git rev-list --merges "$RANGE")" ]; then
       echo "  ${_qs}: this branch's own commits change the slice, and it is not rebased onto ${BASE} (or holds merge commits) — a quote can be proven only on a branch rebased onto ${BASE}. Rebase it, then push again."
       return 1
