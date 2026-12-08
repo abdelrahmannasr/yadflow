@@ -6,6 +6,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { c, log, ok, info, warn, fail, hand, run, has, exists, isPlainObject, readJSON, readJSONStrict, readPlainJSON, readPlainFile, readPlainText, NOT_PLAIN_FILE, FILE_TOO_BIG, TOO_BIG_SAID, notPlainSaid, emitJSON, asArg, nodeSupport, nodeEndOfLife, NODE_FLOOR, NODE_SUPPORTED } from './lib.mjs';
 import { VERSION, BACKUP_SUFFIX, MIRRORED_FILES, mirrorDrift, PROJECT_FILES, MODULE_CONFIG, epicFiles, DESIGN_TOOLS, TESTING_TOOLS, LEARNING_TOOLS, HOOK_ADAPTERS, CAPTURE_ADAPTERS, HOOK_WIRING, CAPTURE_WIRING, ACTIVITY_WIRING, ACTIVITY_ADAPTERS, PROTECTION_GUIDE_URL, isVerifiedLedger , productConfigPath, settingsEditHint, PRODUCT_LINK, ADVANCE_FROM_AUTOMATION, DRIVER_FROM_ASSISTANCE } from './manifest.mjs';
 import { mergeHookSettings, hookMatcherFires, ideTargetsFor, agentFilesState, safeIdeTargetStateFor, hookScriptReady, miswiredGuardCommand, gitHookState, localSetupNoticeStates, localSetupNoticeAdvice, noticeCopyState, legacyModuleActions, legacyProductActions, renamedNameHits, PRODUCT_CHECK_WORKFLOWS, productProfileEffect, workflowsPassingProduct, productGateBlockers, oldProfileAdvice, gateProfileFix, linkedHookSaid } from './plan.mjs';
@@ -2863,9 +2864,19 @@ export const CATCH_UP_FILE = '.sdlc/catch-up';
 export function catchUpState(repoRoot, ref) {
   const git = (...args) => run('git', args, { cwd: repoRoot });
   if (!git('cat-file', '-e', `${ref}:${CATCH_UP_FILE}`).ok) return { state: 'none' };
-  const shownRaw = git('show', `${ref}:${CATCH_UP_FILE}`);
-  if (!shownRaw.ok) return { state: 'unreadable' };
-  const entries = shownRaw.stdout.split('\n').map((l) => l.replace(/\r$/, '').replace(/#.*/, '').trim()).filter(Boolean);
+  // A record is one line; a big file is no record (and would not fit what run() reads).
+  const size = git('cat-file', '-s', `${ref}:${CATCH_UP_FILE}`);
+  if (!size.ok) return { state: 'unreadable' };
+  if (Number(size.stdout) > 64 * 1024) return { state: 'too-big' };
+  // The raw bytes, one character each (latin1): run() trims its output, which would drop a leading
+  // byte-order mark the gates keep.
+  const raw = spawnSync('git', ['cat-file', 'blob', `${ref}:${CATCH_UP_FILE}`], { cwd: repoRoot });
+  if (raw.status !== 0 || !raw.stdout) return { state: 'unreadable' };
+  const shownRaw = { stdout: raw.stdout.toString('latin1') };
+  // ASCII whitespace only, as the gates' `sed [[:space:]]` in the C locale: a byte-order mark or a no-break
+  // space is part of the entry there, so it is here too (JS trim() would drop them, and call valid a record
+  // every gate ignores).
+  const entries = shownRaw.stdout.split('\n').map((l) => l.replace(/#.*/, '').replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, '')).filter(Boolean);
   if (!entries.length) return { state: 'empty' };
   if (entries.length > 1) return { state: 'several', count: entries.length };
   const [e] = entries;
@@ -2910,12 +2921,13 @@ export function catchUpChecks(checks, root) {
       pending: () => ['ok', `${nm}: ${rec} names ${s.tip.slice(0, 12)}${s.count == null ? '' : ` — ${s.count} commit${s.count === 1 ? '' : 's'} behind it that ${at.shown} does not hold yet`}; the gates pass them until the merge lands`, `once the old branch has landed, ${remove}`],
       empty: () => ['warn', `${nm}: ${rec} names no commit — it covers nothing`, `${remove}, or name the old branch's tip in it`],
       several: () => ['warn', `${nm}: ${rec} names ${s.count} commits — it covers nothing (a record names one branch tip)`, 'keep one full SHA: the tip of the one branch you land now; land another branch with a new record afterwards'],
-      'not-hex': () => ['warn', `${nm}: ${rec} entry '${forTerminal(s.entry)}' is not a lowercase hex SHA — it covers nothing`, 'write the commit\'s full SHA, not a branch, tag or HEAD: `git rev-parse origin/<old-branch>`'],
+      'not-hex': () => ['warn', `${nm}: ${rec} entry '${forTerminal(s.entry.slice(0, 40))}${s.entry.length > 40 ? '…' : ''}' is not a lowercase hex SHA — it covers nothing`, 'write the commit\'s full SHA, not a branch, tag or HEAD: `git rev-parse origin/<old-branch>`'],
       short: () => ['warn', `${nm}: ${rec} entry '${s.entry}' is not a full SHA (40 characters, or 64 in a SHA-256 repo) — it covers nothing`, `write the whole SHA: \`git rev-parse ${s.entry}\``],
       tag: () => ['warn', `${nm}: ${rec} entry '${s.entry.slice(0, 12)}…' is an annotated tag's SHA, not a commit's — it covers nothing`, `write the commit the tag points at${s.commit ? ` (${s.commit})` : ''}: \`git rev-parse ${s.entry}^{commit}\``],
       'not-commit': () => ['warn', `${nm}: ${rec} entry '${s.entry.slice(0, 12)}…' is not a commit — it covers nothing`, 'write the old branch tip\'s full commit SHA: `git rev-parse origin/<old-branch>`'],
       missing: () => ['warn', `${nm}: ${rec} entry '${s.entry.slice(0, 12)}…' is not a commit in this clone — the gates cover nothing with it unless CI fetches it`, 'fetch the old branch (`git fetch origin <old-branch>`) and check the SHA; CI must check the code out with full history'],
-      unreadable: () => ['warn', `${nm}: ${rec} could not be read`, 'run `git fsck` in that repo, then `yad doctor` again'],
+      'too-big': () => ['warn', `${nm}: ${rec} is over 64 KB — it is not a record of one SHA, and the gates cover nothing with it`, `${remove}, or put the one SHA back in it`],
+      unreadable: () => ['warn', `${nm}: git could not read ${rec}`, 'run `git status` in that repo, then `yad doctor` again'],
     }[s.state];
     if (!said) return;
     const [status, message, hint] = said();

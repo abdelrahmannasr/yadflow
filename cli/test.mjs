@@ -24588,7 +24588,7 @@ test('yad doctor: the catch-up record — spent and invalid records warn, a pend
       g(repo, 'add', '.sdlc/catch-up'); g(repo, 'commit', '-q', '-m', 'chore: the record');
     };
     const tipOf = (repo) => g(repo, 'rev-parse', 'develop');
-    const names = ['none', 'pending', 'spent', 'empty', 'several', 'nothex', 'short', 'tag', 'missing', 'remote'];
+    const names = ['none', 'pending', 'spent', 'empty', 'several', 'nothex', 'short', 'tag', 'missing', 'remote', 'bom', 'tree', 'big'];
     const R = Object.fromEntries(names.map((n) => [n, mk(n)]));
     record(R.pending, `# land develop once\r\n${tipOf(R.pending)}  # develop\r\n`);
     record(R.spent, `${tipOf(R.spent)}\n`);
@@ -24601,6 +24601,10 @@ test('yad doctor: the catch-up record — spent and invalid records warn, a pend
     const tagSha = g(R.tag, 'rev-parse', 'v-old');
     record(R.tag, `${tagSha}\n`);
     record(R.missing, `${'d'.repeat(40)}\n`);
+    // A byte-order mark is part of the entry to the gates' sed, so it is to doctor: not valid.
+    record(R.bom, `\ufeff${tipOf(R.bom)}\n`);
+    record(R.tree, `${g(R.tree, 'rev-parse', 'main^{tree}')}\n`);
+    record(R.big, `${tipOf(R.big)}\n#${'x'.repeat(70 * 1024)}\n`);
     // origin/main holds a record the local main does not: the remote-tracking branch is read first.
     const local = g(R.remote, 'rev-parse', 'main');
     record(R.remote, `${tipOf(R.remote)}\n`);
@@ -24631,6 +24635,9 @@ test('yad doctor: the catch-up record — spent and invalid records warn, a pend
     assert.match(by.missing.hint, /git fetch origin <old-branch>/);
     assert.equal(by.remote.status, 'ok');
     assert.match(by.remote.message, /^remote: \.sdlc\/catch-up on origin\/main names /);
+    assert.match(by.bom.message, /is not a lowercase hex SHA — it covers nothing$/);
+    assert.match(by.tree.message, /is not a commit — it covers nothing$/);
+    assert.match(by.big.message, /is over 64 KB — it is not a record of one SHA/);
     for (const n of names.filter((x) => !['none', 'pending', 'remote'].includes(x))) assert.equal(by[n].status, 'warn', n);
     assert.ok(!checks.some((x) => x.status === 'fail'));
     // The Product's own record, read once; a SHA-256 repo reads a 64-character tip.
@@ -24642,6 +24649,11 @@ test('yad doctor: the catch-up record — spent and invalid records warn, a pend
     assert.equal(product.status, 'ok');
     assert.match(product.message, /^the Product: \.sdlc\/catch-up on main names [0-9a-f]{12} — 2 commits behind it/);
     assert.equal(tipOf(P).length, 64);
+    // A Product the registry also lists as a repo is said once, under the repo's name.
+    fs.writeFileSync(path.join(T, '.sdlc/repos.json'), JSON.stringify({ repos: [{ name: 'self', path: '.', default_branch: 'main' }] }));
+    const once = [];
+    catchUpChecks(once, T);
+    assert.deepEqual(once.map((x) => x.id), ['catch-up:self']);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
