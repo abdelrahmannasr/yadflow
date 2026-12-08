@@ -321,7 +321,22 @@ surface: a slice file any of the branch's own commits touches needs `Contract-Ch
 merge nets it to nothing — or the exact-quote proof, which then also needs the branch rebased onto the
 target with no merge commits (so that every merge method lands the branch tip the gate read).
 `backfill-check` does not model a replay. If you want every check to see exactly what lands, prefer
-squash or merge-commit merges in code repos.
+merge-commit merges in code repos, or squash merges on a platform that signs its squash commits (below).
+
+**The merge method and `verified-commits` (#753).** After a merge, `verified-commits` checks every new
+commit on the default branch for a verified signature. It waives the signature only for a merge commit
+of two parents that adds no content of its own. So:
+
+| Merge method | What lands | Passes `verified-commits` when |
+|---|---|---|
+| Merge commit | The branch's own commits, plus a merge commit | The branch's commits are signed. The merge commit may be unsigned if it adds nothing of its own |
+| Squash | One new commit, made by the platform | The platform signs it |
+| Rebase | New copies of the branch's commits, made by the platform | The platform signs them |
+
+GitHub signs the squash and rebase commits it makes. A self-hosted GitLab signs them only when its
+admin has set up commit signing for the server. On a platform that does not sign them, use merge
+commits: a squash merge would fail the check on the default branch after every merge. When it does
+fail, the message says so.
 
 Not modelled: a platform set to follow **directory** renames on its own (`merge.directoryRenames=true`).
 git's default stops such a merge with a conflict, and the gates fail closed on a conflict.

@@ -849,12 +849,18 @@ author commits is decided by write access to the repo, not by a list.
   check instead: the combined diff (`git diff-tree --cc`) must be empty.
 - A commit the catch-up record on the base covers. See [The catch-up record](#the-catch-up-record).
 
+**Squash and rebase merges:** a squash or rebase commit is not a merge commit, so it gets no exemption.
+It needs a signature too, and the platform makes it, so only the platform can sign it. GitHub signs
+the squash and rebase commits it makes. A self-hosted GitLab signs them only when its admin has set up
+commit signing. Without that, a squash merge fails this check on the default branch after the merge:
+use merge commits instead. See [Which merges the code-repo gates model](branch-protection.md#which-merges-the-code-repo-gates-model).
+
 **Reads:** each commit's verification status, from the platform's API. On GitHub it uses `gh` with
 `GH_TOKEN`; on GitLab, the `GITLAB_TOKEN` (or `SDLC_API_TOKEN`) CI/CD variable with the `read_api` scope.
 
 | Message (after `FAIL [verified-commits]: <sha> …`) | What to change |
 |---|---|
-| `signature missing/unverified — sign commits with a GPG or SSH key added to your <platform> account (…). On a pull request branch, re-sign the commits already made: git rebase --exec 'git commit --amend --no-edit -S' <base>, and force-push. On the default branch, do not force-push: revert the commit, then land the change again through a pull request of signed commits.` | As it says; `yad signing check` names what is missing on your machine and your account. On GitLab the message adds: if the commits are signed, set the `GITLAB_TOKEN` variable, because GitLab answers "no signature" and "no access" the same way. |
+| `signature missing/unverified — sign commits with a GPG or SSH key added to your <platform> account (…). On a pull request branch, re-sign the commits already made: git rebase --exec 'git commit --amend --no-edit -S' <base>, and force-push. On the default branch, do not force-push: revert the commit, then land the change again through a pull request of signed commits.` | As it says; `yad signing check` names what is missing on your machine and your account. On GitLab the message adds: if the commits are signed, set the `GITLAB_TOKEN` variable, because GitLab answers "no signature" and "no access" the same way. In a run on pushed commits (`GITHUB_EVENT_NAME` or `CI_PIPELINE_SOURCE` is `push`, as in the post-merge check on the default branch), a commit that is not a merge also gets: `If this is the squash or rebase commit <platform> made when it merged a pull request, <platform> did not sign it: merge with a merge commit instead …`. Switch the repo to merge commits, or have the platform's admin set up commit signing (see "Squash and rebase merges" above). |
 | `— the job could not ask GitHub for the commit's signature (gh api failed). The job needs GH_TOKEN …` | Set `GH_TOKEN: ${{ github.token }}` on the job, as the `yad` workflows do, then run it again. On your own machine, install `gh` and run `gh auth login`. |
 | `unknown platform '<x>' (SDLC_PLATFORM must be github\|gitlab\|none).` | Fix `SDLC_PLATFORM`. |
 
