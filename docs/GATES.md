@@ -341,7 +341,7 @@ the options:
 | spec-link, lineage-check, epic-open, reconcile-debt | passes the old commits | passes | passes the listed commits | passes |
 | commit-message | passes the old commits | passes | no | passes |
 | verified-commits | passes the old commits | no | no | passes |
-| contract-check | passes the old branch's slices (see below) | no | no | passes once each changed slice is settled (step 2) |
+| contract-check | passes the old branch's slices (see below) | no | no | passes once each changed slice is settled (its step 2) |
 
 - **The catch-up record** keeps the old branch's history, as a real merge. Use it first:
   [The catch-up record](#the-catch-up-record).
@@ -361,10 +361,11 @@ full SHA. Merging that file is a person accepting the history behind it. Every p
 the commits behind that tip that the default branch does not hold yet. The merge commit itself, and any
 commit added to the old branch after the record, are checked as always.
 
-1. **Freeze the old branch.** Protect it from pushes, so its tip stays the one you name.
-2. **Make the old branch merge cleanly.** Merge the default branch into it and resolve any conflicts there,
+1. **Make the old branch merge cleanly.** Merge the default branch into it and resolve any conflicts there,
    so its tip holds every conflict resolution. contract-check needs the default branch and the tip to
-   merge cleanly.
+   merge cleanly. If the default branch later conflicts with the tip, contract-check fails again ("does not
+   merge cleanly"): merge it into the old branch again, and name the new tip in a new record.
+2. **Freeze the old branch.** Protect it from pushes, so its tip stays the one you name.
 3. **Write the record** on a branch from the default branch, and merge it through its own pull request:
 
    ```
@@ -376,23 +377,25 @@ commit added to the old branch after the record, are checked as always.
    git commit -S -m "chore: accept the develop history once"
    ```
 
-   A code owner reviews it (`.sdlc/` is a gate file: [CODEOWNERS](branch-protection.md)). **Before
-   approving, read what it accepts:**
+   Give `.sdlc/catch-up` a code owner, so a person who may change the gates approves it:
+   [Who may change the gates](branch-protection.md#who-may-change-the-gates-426). **Before approving, read
+   what it accepts:**
    - `git log --oneline origin/main..<tip>`: the commits it passes.
-   - `git log --merges origin/main..<tip>`: its merge commits. A hand edit inside an old merge is accepted
-     too.
+   - `git log --merges --remerge-diff origin/main..<tip>` (git 2.36 or newer): its merge commits, and any
+     hand edit made inside them, which is accepted too.
    - `git log --stat origin/main..<tip> -- specs`: the contract slices it accepts.
 4. **Open the pull request that merges the old branch**, from a branch off the default branch:
    `git switch --no-track -c chore/land-develop origin/main`, then
-   `git merge --no-ff origin/develop`. Sign that merge commit (`git commit -S`), or keep it free of changes
-   of its own: an unsigned merge passes verified-commits only when it adds nothing.
+   `git merge -S --no-ff origin/develop` (`-S` signs the merge commit). An unsigned merge passes
+   verified-commits only when it adds nothing of its own.
 5. **Merge it with a merge commit** (or a fast-forward). **Never squash or rebase it:** both make new
    commits, which the record does not name, so every gate checks them in full again.
 6. **Clean up.** Once the default branch holds the tip, the record covers nothing. `yad doctor` says it is
    spent: remove `.sdlc/catch-up` through a reviewed pull request, and retire the old branch.
 
 The record is read from the base of each pull request, never from the pull request itself, so a pull
-request cannot cover its own commits. `SDLC_CATCH_UP` names another path in the repo. CI must check the code
+request cannot cover its own commits. `SDLC_CATCH_UP` names another path in the repo (`yad doctor` reads
+only `.sdlc/catch-up`). CI must check the code
 out with full history, so the old branch's commits are there to read.
 
 **contract-check** reads only what the pull request changes beyond the tip: it diffs from the merge of the
@@ -415,9 +418,11 @@ A symlink or submodule under `specs/` fails as always: the record accepts histor
 | `note [<gate>]: .sdlc/catch-up entry '<entry>' is not a lowercase hex SHA — it covers nothing.` | Write the commit's SHA, not a branch, tag or `HEAD`: `git rev-parse origin/<old-branch>`. |
 | `note [<gate>]: .sdlc/catch-up entry '<entry>' is not a full SHA (40 characters, or 64 in a SHA-256 repo) — it covers nothing …` | Write the whole SHA: `git rev-parse <short>`. |
 | `note [<gate>]: .sdlc/catch-up entry '<entry>' is not the full SHA of a commit here — it covers nothing (CI must fetch the old branch's history).` | Check the SHA. An annotated tag's SHA is not its commit's: `git rev-parse <tag>^{commit}` prints the commit's (`yad doctor` names this case). Check that CI fetches full history. |
+| `note [<gate>]: git could not list the commits behind .sdlc/catch-up entry '<entry>' — it covers nothing.` | Check the code out again with full history, then run again. |
 | `note [contract-check]: the catch-up record (…) is not applied here: <base> and the old branch both changed these contract slices since they split …` | The old branch's side of those slices needs `Contract-Change: yes`, as without a record. |
 | `FAIL [contract-check]: the catch-up record (…) names <tip>, which does not merge cleanly into <base> …` | Step 2: merge the default branch into the old branch, resolve the conflicts there, and name its new tip in the record. |
 | `FAIL [contract-check]: the catch-up record (…) names <tip>, and this git (older than 2.38) cannot build the merge …` | Run the job with git 2.38 or newer. |
+| `FAIL [contract-check]: git could not build the merge of <base> and the catch-up record's tip <tip> …` / `git could not list what <base> and the catch-up record's tip <tip> each changed since they split …` | Check the code out again, fresh and with full history, then run again. |
 
 `yad doctor` reads the record on each connected repo's default branch and the Product's: a record waiting for
 its merge is an `ok` line, a spent record or one the gates would ignore is a warning, with the fix.
