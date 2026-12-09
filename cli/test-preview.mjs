@@ -656,3 +656,24 @@ test('skills: the review skills use review context\'s preview and say when the c
   assert.match(connect, /preview_url/);
   assert.match(connect, /yad repo preview/);
 });
+
+test('yad repo: with no repos registered, a write fails as for an unknown repo and a read stays a warning (#749)', () => {
+  const P = tmp();
+  try {
+    put(path.join(P, '.sdlc/product.json'), { name: 'p' });
+    put(path.join(P, '.sdlc/repos.json'), { repos: [] });
+    const before = fs.readFileSync(path.join(P, '.sdlc/repos.json'), 'utf8');
+    for (const args of [['branch', 'web', 'main'], ['preview', 'web', 'https://pr-{pr}.x.dev'], ['preview', 'web', '--clear']]) {
+      const r = yad(P, 'repo', ...args, '--json');
+      assert.equal(r.status, 1, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /unknown repo: web/);
+      assert.notEqual(JSON.parse(r.stdout).ok, true);
+    }
+    assert.equal(fs.readFileSync(path.join(P, '.sdlc/repos.json'), 'utf8'), before, 'nothing written');
+    for (const args of [['list'], ['branch', 'web'], ['preview', 'web']]) {
+      const r = yad(P, 'repo', ...args, '--json');
+      assert.equal(r.status, 0, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /no repos registered/);
+    }
+  } finally { done(P); }
+});
