@@ -112,12 +112,28 @@ function missingIncludes(dir, fragments, ciPath) {
   if (custom && (/@|:\/\//.test(custom) || path.isAbsolute(custom) || custom.split(/[\\/]/).includes('..'))) return { unreadable: `GitLab reads the CI file ${custom}, which yad cannot read here`, missing: fragments };
   const top = run('git', ['rev-parse', '--show-toplevel'], { cwd: dir });
   const file = custom || '.gitlab-ci.yml';
+  // A folder inside another repo (a monorepo's apps/web): the CI file is the one at that repo's top, and its
+  // `local:` includes are paths from there, so each fragment is named from there too (#746). Both sides are
+  // resolved through links: git answers with the real path (on macOS /var is /private/var).
+  const where = top.ok ? fromTop(top.stdout.trim(), dir) : '';
+  const named = where ? fragments.map((f) => `${where}/${f}`) : fragments;
+  // How the file is said: with where it is when that is not the folder itself.
+  const label = !where ? file : file.includes('/') ? `${file} in the repo that holds ${where}` : `${file} at the top of the repo that holds ${where}`;
   let text;
-  try { text = fs.readFileSync(path.join(top.ok ? top.stdout.trim() : dir, file), 'utf8'); } catch { return { noRoot: true, file, missing: fragments, gated: [] }; }
+  try { text = fs.readFileSync(path.join(top.ok ? top.stdout.trim() : dir, file), 'utf8'); } catch { return { noRoot: true, file, label, missing: named, gated: [] }; }
   const { included, gated, twice, flow } = topIncludes(text);
-  if (twice) return { unreadable: `${file} has two top-level \`include:\` keys (GitLab reads only the last), which yad does not untangle`, missing: fragments };
-  if (flow) return { unreadable: `${file} writes its top-level \`include:\` (or an item of it) in [ ] or { } — YAML's flow style, which yad does not read`, missing: fragments };
-  return { noRoot: false, file, missing: fragments.filter((f) => !included.has(f) && !gated.has(f)), gated: fragments.filter((f) => !included.has(f) && gated.has(f)) };
+  if (twice) return { unreadable: `${label} has two top-level \`include:\` keys (GitLab reads only the last), which yad does not untangle`, missing: fragments };
+  if (flow) return { unreadable: `${label} writes its top-level \`include:\` (or an item of it) in [ ] or { } — YAML's flow style, which yad does not read`, missing: fragments };
+  return { noRoot: false, file, label, missing: named.filter((f) => !included.has(f) && !gated.has(f)), gated: named.filter((f) => !included.has(f) && gated.has(f)) };
+}
+// The folder's path from the checkout's top folder, `/`-separated; '' at the top (or when it cannot be said).
+function fromTop(top, dir) {
+  // The native call: it also turns a Windows short name (RUNNER~1) into the full one git prints.
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+  const rel = path.relative(real(top), real(dir));
+  // `..` itself or `../…` is outside; a child named `..web` is inside.
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return '';
+  return rel.split(path.sep).join('/');
 }
 
 // The fragments yad wired that are on disk here (a missing one is the "files missing" finding instead).
@@ -126,7 +142,7 @@ const gitlabFragments = (ci) => ci.filter((a) => a.item.startsWith('.gitlab/ci/'
 // Whether the root pipeline includes yad's fragments: null when it does (or there are none), else a finding —
 // `gap` (with the lines to add) or `unknown` (with why). `ciPath` is the CI file setting as for
 // `missingIncludes`. One test for `yad ci check`, `yad doctor` and `yad check` (#731).
-function includeFinding(dir, fragments, ciPath) {
+export function includeFinding(dir, fragments, ciPath) {
   if (!fragments.length) return null;
   const inc = missingIncludes(dir, fragments, ciPath);
   if (inc.unreadable) {
@@ -136,21 +152,22 @@ function includeFinding(dir, fragments, ciPath) {
       steps: ['Check that the pipeline of a merge request runs yad\'s jobs (their names start with yad-).'],
     };
   }
+  // Said with where it is when the folder is inside another repo, whose top holds the file (#746).
+  const file = forTerminal(inc.label);
   if (inc.gated.length && !inc.missing.length) {
     return {
       status: 'unknown', file: inc.file, lines: [],
-      message: `${forTerminal(inc.file)} includes ${few(inc.gated.map(forTerminal))} only under its own \`rules:\`, so whether GitLab runs those jobs depends on a condition yad does not read`,
+      message: `${file} includes ${few(inc.gated.map(forTerminal))} only under its own \`rules:\`, so whether GitLab runs those jobs depends on a condition yad does not read`,
       steps: ['Include yad\'s files with no `rules:` of their own, or check that the pipeline of every merge request runs yad\'s jobs.'],
     };
   }
   if (!inc.missing.length) return null;
-  const file = forTerminal(inc.file);
   const lines = inc.missing.map((f) => `- local: '${forTerminal(f)}'`);
   return {
     status: 'gap', file: inc.file, lines, noRoot: !!inc.noRoot,
     message: inc.noRoot
       ? `there is no ${file}, so GitLab runs none of yad's jobs`
-      : `${file} does not include ${few(inc.missing.map(forTerminal))}, so GitLab does not run those jobs (as ${file} is on disk here)`,
+      : `${file} does not include ${few(inc.missing.map(forTerminal))}, so GitLab does not run those jobs (as ${forTerminal(inc.file)} is on disk here)`,
     steps: [inc.noRoot
       ? `Create ${file}, through a pull request, with a top-level \`include:\` key and these lines under it, each indented two spaces:`
       : `In ${file}, through a pull request: under its top-level \`include:\` (add the key if there is none), add these lines as list items, at the same indent as any items already there. If \`include:\` is not a list yet, first make it one without changing what it includes: move its value, exactly as written (quotes and braces too), to the first list item — a value on the key's own line goes on the next line after \`- \` (\`include: 'a.yml'\` becomes \`include:\` then \`  - 'a.yml'\`); a map spread over several lines gets \`- \` before its first line, and every other line of it moves two more spaces in.`,
