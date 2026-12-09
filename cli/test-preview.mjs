@@ -667,13 +667,27 @@ test('yad repo: with no repos registered, a write fails as for an unknown repo a
       const r = yad(P, 'repo', ...args, '--json');
       assert.equal(r.status, 1, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
       assert.match(r.stderr, /unknown repo: web/);
-      assert.notEqual(JSON.parse(r.stdout).ok, true);
+      const j = JSON.parse(r.stdout);
+      assert.equal(j.ok, false);
+      if (args[0] === 'branch') assert.deepEqual([j.previous, j.default_branch, j.changed], [null, null, false]);
+      else assert.equal(j.preview_url, null);
+    }
+    // Every other call that fails with repos registered fails here too: a flag the action refuses, an empty
+    // name, a named write, an unknown action.
+    for (const [args, why] of [[['branch', 'web', '--push'], /--push does not apply/], [['branch', 'web', '--clear'], /--clear does not apply/],
+      [['preview', 'web', '--push'], /--push does not apply/], [['branch', '', 'main'], /usage/], [['pack', 'web'], /unknown repo: web/],
+      [['pack'], /usage/], [['refresh', 'web'], /unknown repo: web/], [['sync', 'web'], /unknown repo: web/], [['clone', 'web'], /unknown repo: web/],
+      [['features', 'web'], /no connected repo named web/], [['bogus'], /unknown repo action/]]) {
+      const r = yad(P, 'repo', ...args, '--json');
+      assert.equal(r.status, 1, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, why, args.join(' '));
     }
     assert.equal(fs.readFileSync(path.join(P, '.sdlc/repos.json'), 'utf8'), before, 'nothing written');
-    for (const args of [['list'], ['branch', 'web'], ['preview', 'web']]) {
+    for (const args of [['list'], ['branch', 'web'], ['preview', 'web'], ['refresh'], ['sync'], ['clone'], ['features']]) {
       const r = yad(P, 'repo', ...args, '--json');
       assert.equal(r.status, 0, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
       assert.match(r.stderr, /no repos registered/);
     }
+    assert.equal(fs.readFileSync(path.join(P, '.sdlc/repos.json'), 'utf8'), before, 'nothing written by any of them');
   } finally { done(P); }
 });

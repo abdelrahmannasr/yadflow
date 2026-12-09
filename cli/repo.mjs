@@ -72,13 +72,14 @@ export async function runRepo(root, { action = 'list', name, pattern, branch, cl
   const { regPath, registry, problem } = load(root);
   // A refresh that stops here published nothing, and says so as every refused refresh does (`published: null`).
   if (problem) { fail(`${problem} — fix it in the Product and re-run`); process.exitCode = 1; return { action, repos: [], ...(action === 'refresh' ? { refreshed: 0, published: null, next: [] } : {}) }; }
-  // A write to a named repo (#749) fails as for any name not registered, so a script never reads it as done.
-  // The reads keep the warning and exit 0.
-  if (!registry.repos.length && name) {
-    if (action === 'preview' && (pattern !== undefined || clear)) return previewAction(root, [], regPath, registry, { name, pattern, clear, push });
-    if (action === 'branch' && branch !== undefined) return branchAction(root, [], regPath, registry, { name, branch, push, clear });
-  }
-  if (!registry.repos.length) { warn('no repos registered (.sdlc/repos.json) — run `yad setup`'); return { action, repos: [], ...(action === 'refresh' ? { next: [] } : {}) }; }
+  // With no repos registered (#749), only a plain read warns and exits 0: `list`, a nameless
+  // refresh/sync/clone/features, and a show (`preview <name>`, `branch <name>`). Anything else (a write, a
+  // flag the action refuses, a name it cannot find, an unknown action) goes on with no entries, so it fails
+  // exactly as it does with repos registered, and a script never reads it as done.
+  const plainRead = action === 'list'
+    || (['refresh', 'sync', 'clone', 'features'].includes(action) && name === undefined)
+    || (['preview', 'branch'].includes(action) && typeof name === 'string' && name !== '' && pattern === undefined && branch === undefined && !clear && !push);
+  if (!registry.repos.length && plainRead) { warn('no repos registered (.sdlc/repos.json) — run `yad setup`'); return { action, repos: [], ...(action === 'refresh' ? { next: [] } : {}) }; }
   // An entry that is not an object (`null`, `5`) is named where it would be acted on, never dereferenced.
   const isEntry = (r) => !!r && typeof r === 'object' && !Array.isArray(r);
   const odd = registry.repos.filter((r) => !isEntry(r)).length;
