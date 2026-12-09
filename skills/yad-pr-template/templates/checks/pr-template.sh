@@ -67,7 +67,93 @@ case "$PROFILE" in code|hub|product) ;; *) echo "FAIL [pr-template]: unknown --p
 # line counts as an artifact, and neither exemption matches it — so it fails closed.
 # `LC_ALL=C grep -a` on both: with quotePath off a path's high bytes arrive raw, and GNU grep under a UTF-8
 # locale drops a line that is not valid UTF-8 from its output — the pipe would then read as "no artifact".
-artifact_changed() { [ -n "$CHANGED" ] && [ -f "$CHANGED" ] && LC_ALL=C grep -aE '^"?(epics|foundation)/' "$CHANGED" | LC_ALL=C grep -avE '^(epics/EP-[^/]+|foundation)/\.sdlc/owners/[^/]+\.json$|^epics/EP-[^/]+/\.sdlc/issue-links\.json$|^foundation/\.sdlc/roadmap-items\.json$' >/dev/null; }
+# `artifact_paths` prints those paths, one per line (the debt-payment rule below reads them too, #758): the same
+# two greps, written once.
+artifact_paths() { if [ -n "$CHANGED" ] && [ -f "$CHANGED" ]; then LC_ALL=C grep -aE '^"?(epics|foundation)/' "$CHANGED" | LC_ALL=C grep -avE '^(epics/EP-[^/]+|foundation)/\.sdlc/owners/[^/]+\.json$|^epics/EP-[^/]+/\.sdlc/issue-links\.json$|^foundation/\.sdlc/roadmap-items\.json$'; fi; }
+artifact_changed() { local a; a="$(artifact_paths)" || true; [ -n "$a" ]; }
+
+# A plain PR may pay hotfix reconcile debt (#758): an epic's reconcile-debt.json, alone among the artifact
+# paths, changed only to mark open entries paid. A review/EP-* PR would advance a Shape step on merge, and an
+# epic in Build has none left, so without this the debt could be paid only by a push to the default branch.
+# Each such file is compared with its copy on origin/<base>, where <base> is what CI sets (BASE_REF on GitHub,
+# CI_MERGE_REQUEST_TARGET_BRANCH_NAME on GitLab): an environment variable, not a flag, as the base branch's copy
+# of this script runs with the PR's call (#426). The same entries in the same order; a changed entry goes from
+# open to paid with paidDate, paidBy, at least one evidence.artifacts path and an evidence.regressionTest; no
+# other field changes. Both copies must be plain files (a link's blob is its target's name, and the checkout would
+# hold a link the debt gate skips), the new copy must be written as yad writes it (two-space JSON and a newline:
+# reconcile-debt-check reads the text, so an escaped or split `"status": "open"` would hide open debt from it),
+# and each evidence.artifacts path must be a file under epics/ or foundation/ in this PR's tree. Anything that
+# cannot be read (no base name, no base copy, no node, not JSON) is not a payment, so the PR is refused as before. DEBT_WHY holds the reason, for the refusal; empty when the PR
+# changes an artifact other than a debt file, which keeps the old refusal word for word.
+DEBT_WHY=""
+debt_payment_only() {
+  local arts f base dir b h e why mode p side
+  arts="$(artifact_paths)" || true
+  [ -n "$arts" ] || return 1
+  # A here-string, not a pipe: under pipefail an early `grep -q` exit could fail the writer and read as no match.
+  if LC_ALL=C grep -avqE '^epics/EP-[a-z0-9-]+/\.sdlc/reconcile-debt\.json$' <<< "$arts"; then return 1; fi
+  base="${BASE_REF:-${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}}"
+  if [ -z "$base" ]; then DEBT_WHY="no base branch is named (BASE_REF or CI_MERGE_REQUEST_TARGET_BRANCH_NAME), so the base copy cannot be read"; return 1; fi
+  if ! command -v node >/dev/null 2>&1; then DEBT_WHY="node is not on this runner, so the change cannot be compared with the base copy"; return 1; fi
+  dir="$(mktemp -d)"
+  while IFS= read -r f; do
+    b="$dir/base.json"; h="$dir/head.json"; e="$dir/evidence"; rm -f "$e"
+    for side in "origin/${base}" HEAD; do
+      mode="$(git ls-tree "$side" -- "$f" 2>/dev/null | cut -c1-6)"
+      case "$mode" in 100644|100755|"") ;; *) DEBT_WHY="${f} is not a plain file on ${side} (git mode ${mode})"; break 2 ;; esac
+    done
+    if ! git show "origin/${base}:${f}" > "$b" 2>/dev/null; then DEBT_WHY="there is no copy of ${f} on origin/${base} to compare with"; break; fi
+    if ! git show "HEAD:${f}" > "$h" 2>/dev/null; then DEBT_WHY="there is no copy of ${f} in this PR (it was removed)"; break; fi
+    why="$(node -e '
+      const fs = require("fs");
+      const say = (s) => { process.stdout.write(s); process.exit(0); };
+      let b, h;
+      const headBytes = fs.readFileSync(process.argv[2]);
+      const headText = headBytes.toString("utf8");
+      try { b = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); h = JSON.parse(headText); } catch { say("it cannot be read as a list of debt entries"); }
+      const obj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+      if (!Array.isArray(b) || !Array.isArray(h)) say("it cannot be read as a list of debt entries");
+      if (b.length !== h.length) say("an entry was added or removed");
+      if (!headBytes.equals(Buffer.from(JSON.stringify(h, null, 2) + "\n", "utf8"))) say("it is not written as yad writes it (JSON with a two-space indent and a final newline), which the debt gate needs to read it");
+      const shown = (k) => JSON.stringify(String(k)).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
+      const evidence = [];
+      const PAY = new Set(["status", "paidDate", "paidBy", "evidence"]);
+      const text = (v) => typeof v === "string" && v.trim() !== "";
+      let paid = 0;
+      for (let i = 0; i < b.length; i++) {
+        const x = b[i], y = h[i], n = `entry ${i + 1}`;
+        if (!obj(x) || !obj(y)) say(`${n} is not an object`);
+        for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
+          const own = (o) => Object.prototype.hasOwnProperty.call(o, k);
+          if (!PAY.has(k) && (own(x) !== own(y) || JSON.stringify(x[k]) !== JSON.stringify(y[k]))) say(`${n}: ${shown(k)} changed`);
+        }
+        if (JSON.stringify(x) === JSON.stringify(y)) continue;
+        if (x.status !== "open" || y.status !== "paid") say(`${n}: only an open entry can change, and only to paid`);
+        if (!text(y.paidDate)) say(`${n}: a paid entry needs paidDate`);
+        if (!text(y.paidBy)) say(`${n}: a paid entry needs paidBy`);
+        if (!obj(y.evidence) || !Array.isArray(y.evidence.artifacts) || !y.evidence.artifacts.some(text)) say(`${n}: a paid entry needs at least one path in evidence.artifacts`);
+        if (!text(y.evidence.regressionTest)) say(`${n}: a paid entry needs evidence.regressionTest`);
+        for (const a of y.evidence.artifacts) {
+          if (typeof a !== "string" || !/^(epics|foundation)\/[^\u0000-\u001f\u007f]+$/.test(a) || a.split("/").includes("..")) say(`${n}: evidence.artifacts holds ${shown(a)}, which is not a path under epics/ or foundation/`);
+          evidence.push(a);
+        }
+        paid++;
+      }
+      if (!paid) say("it pays no debt");
+      fs.writeFileSync(process.argv[3], evidence.map((a) => a + "\n").join(""));
+    ' "$b" "$h" "$e" 2>/dev/null)" || why="it could not be compared with the base copy"
+    if [ -z "$why" ] && [ ! -f "$e" ]; then why="it could not be compared with the base copy"; fi
+    if [ -z "$why" ]; then
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        if [ "$(git cat-file -t "HEAD:${p}" 2>/dev/null)" != blob ]; then why="evidence.artifacts names ${p}, which is not a file in this PR's tree"; break; fi
+      done < "$e"
+    fi
+    if [ -n "$why" ]; then DEBT_WHY="${f}: ${why}"; break; fi
+  done <<< "$arts"
+  rm -rf "$dir"
+  [ -z "$DEBT_WHY" ]
+}
 
 # A Dependabot PR carries Dependabot's own description, which it writes and rewrites on every rebase, so it can
 # never hold the template. Its author is read from the PR event GitHub Actions hands every job
@@ -247,9 +333,12 @@ if [ "$PROFILE" = product ]; then
       # tooling/code change to the Product itself — UNLESS it changes Shape artifacts (epics/**),
       # which must go through a review/EP-* PR. Without this guard a non-review head could carry an
       # artifact change past the Shape review with only the code template.
-      if artifact_changed; then
+      if artifact_changed && ! debt_payment_only; then
+        if [ -n "$DEBT_WHY" ]; then echo "FAIL [pr-template]: head '${HEADREF}': reconcile-debt.json may change on a plain PR only to pay debt (open entries marked paid, with their evidence), and ${DEBT_WHY} — fix the file, or move the change to a review/<epic>/<artifact> branch."; rc=1
+        else
         echo "FAIL [pr-template]: head '${HEADREF}' changes Shape artifacts (epics/** or foundation/**) but is not a review/EP-* branch — move those changes to a review/<epic>/<artifact> branch, like review/EP-<slug>/architecture (review/EP-foundation/foundation for foundation/), and run yad open-pr from it, which pushes the branch and opens the review PR; or drop them from this PR."
         rc=1
+        fi
       else
         check_code_body; KIND="product-tooling"
       fi

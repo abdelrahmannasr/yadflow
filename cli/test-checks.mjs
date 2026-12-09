@@ -5859,6 +5859,119 @@ const PR_TEMPLATE = path.join(ROOT, 'skills/yad-pr-template/templates/checks/pr-
 const CODE_TPL = path.join(ROOT, 'skills/yad-pr-template/templates/github/pull_request_template.md');
 const PRODUCT_TPL = path.join(ROOT, 'skills/yad-pr-template/templates/product/github/pull_request_template.md');
 
+// #758: paying hotfix reconcile debt needs no review branch. A plain PR may change an epic's
+// reconcile-debt.json only to mark open entries paid, with their evidence, and nothing else under epics/.
+test('pr-title and pr-template gates: a plain Product PR may pay reconcile debt, and only pay it (#758)', () => {
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-debt-'));
+  try {
+    const g = (...a) => execFileSync('git', a, { cwd: T, env: { ...process.env, ...GIT_ENV }, stdio: 'pipe' }).toString();
+    g('init', '-q', '-b', 'main');
+    g('config', 'user.name', 't'); g('config', 'user.email', 't@example.com'); g('config', 'commit.gpgsign', 'false');
+    const F = 'epics/EP-fix/.sdlc/reconcile-debt.json';
+    const open = { thread: 'EP-shop', epicId: 'EP-fix', openedDate: '2026-12-01', reason: 'outage', requires: ['artifacts-updated', 'regression-test'], status: 'open', paidDate: null, paidBy: null, evidence: { artifacts: [], regressionTest: '' } };
+    const done = { ...open, thread: 'EP-old', status: 'paid', paidDate: '2026-11-01', paidBy: 'bob', evidence: { artifacts: ['epics/EP-old/stories/EP-old-S01.md'], regressionTest: 'test/a.test.js' } };
+    const paid = { ...open, status: 'paid', paidDate: '2026-12-09', paidBy: 'alice', evidence: { artifacts: ['epics/EP-fix/stories/EP-fix-S01.md'], regressionTest: 'test/checkout.test.js' } };
+    const write = (rel, v) => { fs.mkdirSync(path.dirname(path.join(T, rel)), { recursive: true }); fs.writeFileSync(path.join(T, rel), typeof v === 'string' ? v : `${JSON.stringify(v, null, 2)}\n`); };
+    write(F, [done, open]);
+    write('epics/EP-fix/epic.md', '# EP-fix\n');
+    write('epics/EP-fix/stories/EP-fix-S01.md', '# S01\n');
+    write('epics/EP-old/stories/EP-old-S01.md', '# S01\n');
+    g('add', '-A'); g('commit', '-q', '-m', 'base');
+    g('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const base = g('rev-parse', 'HEAD').trim();
+    const list = path.join(T, '..', `${path.basename(T)}-changed.txt`);
+    // One PR: reset to the base, apply the change, commit, and run both gates with the changed list.
+    const pr = (change, env = { BASE_REF: 'main' }) => {
+      g('reset', '-q', '--hard', base);
+      change();
+      g('add', '-A'); g('commit', '-q', '--allow-empty', '-m', 'pr');
+      fs.writeFileSync(list, g('-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', 'origin/main...HEAD'));
+      const t = runGate(PR_TITLE, T, ['--profile', 'product', '--head', 'chore/pay-debt', '--changed', list, 'chore(ep-fix): pay the reconcile debt'], env);
+      const b = runGate(PR_TEMPLATE, T, ['--profile', 'product', '--head', 'chore/pay-debt', '--changed', list, CODE_TPL], env);
+      return { t, b };
+    };
+    const passes = (r, why) => { assert.equal(r.t.code, 0, `${why}: ${r.t.out}`); assert.equal(r.b.code, 0, `${why}: ${r.b.out}`); };
+    const refused = (r, re, why) => {
+      for (const x of [r.t, r.b]) { assert.equal(x.code, 1, `${why}: ${x.out}`); assert.match(x.out, re, why); }
+    };
+
+    passes(pr(() => write(F, [done, paid])), 'an open entry paid with its evidence');
+    passes(pr(() => write(F, [done, paid]), { CI_MERGE_REQUEST_TARGET_BRANCH_NAME: 'main' }), 'GitLab names the base');
+    passes(pr(() => { write(F, [done, paid]); write('epics/EP-fix/.sdlc/issue-links.json', '{}\n'); }), 'beside an exempt record');
+
+    const debtRule = /reconcile-debt\.json may change on a plain PR only to pay debt/;
+    refused(pr(() => write(F, [done, paid, open])), debtRule, 'an entry added');
+    refused(pr(() => write(F, [done, paid, open])), /added or removed/, 'an entry added: named');
+    refused(pr(() => write(F, [paid])), /added or removed/, 'an entry removed');
+    refused(pr(() => write(F, [{ ...done, status: 'open', paidDate: null, paidBy: null }, open])), /only an open entry can change, and only to paid/, 'a paid entry reopened');
+    refused(pr(() => write(F, [done, { ...paid, evidence: { artifacts: [], regressionTest: 'test/x.js' } }])), /evidence\.artifacts/, 'no artifact named');
+    refused(pr(() => write(F, [done, { ...paid, evidence: { artifacts: ['a.md'], regressionTest: ' ' } }])), /evidence\.regressionTest/, 'no regression test named');
+    refused(pr(() => write(F, [done, { ...paid, paidBy: '' }])), /paidBy/, 'no payer');
+    refused(pr(() => write(F, [done, { ...paid, reason: 'something else' }])), /"reason" changed/, 'another field changed');
+    refused(pr(() => write(F, `${JSON.stringify([done, open])}\n`)), /not written as yad writes it/, 'a reformat only');
+    const { status, ...rest } = open;
+    refused(pr(() => write(F, [done, { status, ...rest }])), /entry 2: only an open entry can change, and only to paid/, 'keys moved only, nothing paid');
+    refused(pr(() => write(F, 'not json')), /cannot be read as a list/, 'a copy that does not parse');
+    refused(pr(() => fs.rmSync(path.join(T, F))), /no copy of .* in this PR/, 'the file removed');
+    refused(pr(() => write('epics/EP-new/.sdlc/reconcile-debt.json', [paid])), /no copy of .* on origin\/main/, 'a new file has no base copy');
+    refused(pr(() => write(F, [done, paid]), {}), /no base branch/, 'no base branch name');
+    // Review of #758: text the debt gate reads (it greps `"status": "open"`) must not hide an open entry.
+    const second = { ...open, thread: 'EP-two' };
+    write(F, [done, open, second]); g('add', '-A'); g('commit', '-q', '-m', 'two open'); g('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const base2 = g('rev-parse', 'HEAD').trim();
+    const pr2 = (change) => { g('reset', '-q', '--hard', base2); change(); g('add', '-A'); g('commit', '-q', '--allow-empty', '-m', 'pr'); fs.writeFileSync(list, g('-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', 'origin/main...HEAD')); return { t: runGate(PR_TITLE, T, ['--profile', 'product', '--head', 'chore/pay-debt', '--changed', list, 'chore: pay'], { BASE_REF: 'main' }), b: runGate(PR_TEMPLATE, T, ['--profile', 'product', '--head', 'chore/pay-debt', '--changed', list, CODE_TPL], { BASE_REF: 'main' }) }; };
+    const canonical = `${JSON.stringify([done, paid, second], null, 2)}\n`;
+    passes(pr2(() => write(F, canonical)), 'one of two paid, written as yad writes it');
+    refused(pr2(() => write(F, canonical.replace(/("thread": "EP-two"[\s\S]*?"status": )"open"/, '$1"\\u006fpen"'))), /not written as yad writes it/, 'an escaped "open" on the unpaid entry');
+    refused(pr2(() => write(F, canonical.replace(/("thread": "EP-two"[\s\S]*?"status":) "open"/, '$1\n"open"'))), /not written as yad writes it/, 'a split "status" line');
+    refused(pr2(() => write(F, JSON.stringify([done, paid, second]))), /not written as yad writes it/, 'compact JSON');
+    // Byte for byte as yad writes it: a byte that is not UTF-8 reads back as U+FFFD, which is not the same bytes.
+    refused(pr2(() => { const [a, b] = canonical.split('"alice"'); fs.writeFileSync(path.join(T, F), Buffer.concat([Buffer.from(`${a}"al`), Buffer.from([0xff]), Buffer.from(`ice"${b}`)])); }), /not written as yad writes it/, 'a byte that is not UTF-8');
+    // A key the base entry does not own: `__proto__` reads as {} on any object, so ownership is compared too.
+    refused(pr2(() => write(F, canonical.replace('"thread": "EP-shop"', '"__proto__": {},\n    "thread": "EP-shop"'))), /"__proto__" changed/, 'a __proto__ key added to the paid entry');
+    // A link's blob is its target's name: never a payment.
+    refused(pr2(() => { fs.rmSync(path.join(T, F)); fs.symlinkSync(JSON.stringify([done, paid, second]), path.join(T, F)); }), /is not a plain file on HEAD \(git mode 120000\)/, 'a link in place of the file');
+    // Evidence must name a file under epics/ or foundation/ that is in the tree.
+    const withArt = (a) => `${JSON.stringify([done, { ...paid, evidence: { artifacts: [a], regressionTest: 't.js' } }, second], null, 2)}\n`;
+    refused(pr2(() => write(F, withArt('epics/EP-fix/stories/nope.md'))), /names epics\/EP-fix\/stories\/nope\.md, which is not a file in this PR's tree/, 'evidence not in the tree');
+    refused(pr2(() => write(F, withArt('README.md'))), /not a path under epics\/ or foundation\//, 'evidence outside epics/');
+    refused(pr2(() => write(F, withArt('epics/../README.md'))), /not a path under epics\/ or foundation\//, 'evidence with ..');
+    refused(pr2(() => write(F, withArt('epics/EP-fix'))), /which is not a file in this PR's tree/, 'evidence is a folder');
+    // A key from the file is printed quoted, with control characters replaced: no workflow command in the log.
+    const sneaky = { ...second, 'x\n::error::boom': 1 };
+    write(F, `${JSON.stringify([done, open, sneaky], null, 2)}\n`); g('add', '-A'); g('commit', '-q', '-m', 'odd key'); g('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    g('reset', '-q', '--hard', 'HEAD');
+    write(F, `${JSON.stringify([done, paid, { ...sneaky, 'x\n::error::boom': 2 }], null, 2)}\n`); g('add', '-A'); g('commit', '-q', '-m', 'pr');
+    fs.writeFileSync(list, g('-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', 'origin/main...HEAD'));
+    const odd = runGate(PR_TITLE, T, ['--profile', 'product', '--head', 'chore/pay-debt', '--changed', list, 'chore: pay'], { BASE_REF: 'main' });
+    assert.equal(odd.code, 1, odd.out);
+    assert.match(odd.out, /entry 3: "x\\n::error::boom" changed/, 'the key is quoted: its line break stays the two characters \\n');
+    assert.doesNotMatch(odd.out, /^::error::/m);
+    // Paths the rule never matches keep the old refusal: another case, or a quoted path.
+    for (const other of ['epics/EP-Fix/.sdlc/reconcile-debt.json', '"epics/EP-fix/.sdlc/reconcile-debt.json"']) {
+      fs.writeFileSync(list, `${other}\n`);
+      const r = runGate(PR_TITLE, T, ['--profile', 'product', '--head', 'chore/pay-debt', '--changed', list, 'chore: pay'], { BASE_REF: 'main' });
+      assert.equal(r.code, 1, other);
+      assert.match(r.out, /changes Shape artifacts/, other);
+    }
+    g('reset', '-q', '--hard', base);
+    // Beside a real artifact, the old refusal stands, word for word.
+    refused(pr(() => { write(F, [done, paid]); write('epics/EP-fix/epic.md', '# changed\n'); }), /changes Shape artifacts \(epics\/\*\* or foundation\/\*\*\) but is not a review\/EP-\* branch/, 'with an artifact');
+    // No node on the PATH: refused as today. A PATH with git and bash only.
+    const bin = path.join(T, '..', `${path.basename(T)}-bin`);
+    fs.mkdirSync(bin, { recursive: true });
+    for (const tool of ['git', 'bash', 'grep', 'cat', 'mktemp', 'rm', 'sed', 'tr', 'head', 'wc', 'printf']) {
+      const at = execFileSync('bash', ['-c', `command -v ${tool} || true`]).toString().trim();
+      if (at.startsWith('/') && !fs.existsSync(path.join(bin, tool))) fs.symlinkSync(at, path.join(bin, tool));
+    }
+    refused(pr(() => write(F, [done, paid]), { BASE_REF: 'main', PATH: bin }), /node is not on this runner/, 'no node');
+    // A review/EP-* PR is judged as before.
+    fs.writeFileSync(list, `${F}\n`);
+    assert.equal(runGate(PR_TITLE, T, ['--profile', 'product', '--head', 'review/EP-fix/stories', '--changed', list, 'review: stories/ (EP-fix)'], { BASE_REF: 'main' }).code, 0);
+    fs.rmSync(list, { force: true }); fs.rmSync(bin, { recursive: true, force: true });
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
 test('pr-template gate: the real code template passes; a stripped body fails', () => {
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-prtpl-'));
   assert.equal(runGate(PR_TEMPLATE, T, ['--profile', 'code', CODE_TPL]).code, 0);
