@@ -13,7 +13,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { VERSION, PKG_NAME, UPSTREAM_REPO } from './manifest.mjs';
-import { c, exists, readJSON, writeJSON, PKG_ROOT } from './lib.mjs';
+import { c, exists, readPlainFile, writeJSON, PKG_ROOT } from './lib.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 1500;
@@ -97,7 +97,17 @@ export function cacheFile({ env = process.env, platform = process.platform, home
   return path.join(home, '.cache', 'yadflow', 'update-check.json');
 }
 
-export const readCache = (file) => readJSON(file, null);
+// Read quietly (#751): a cache path that is a link, a folder or a device, too big, or not JSON is just no cache.
+// The shared `readJSON` would say "replace it with the real file (from git)", which cannot be done for a
+// per-user file outside any repo; losing the cache only costs one registry round-trip.
+export function readCache(file) {
+  try {
+    const text = readPlainFile(file);
+    return text === null ? null : JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
 
 // A read-only home (CI images, locked-down laptops, a root-owned ~/.cache) must not break `yad`.
 // Losing the cache only costs one registry round-trip per command.

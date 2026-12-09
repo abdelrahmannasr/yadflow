@@ -19183,6 +19183,34 @@ test('cacheFile honors YAD_CACHE_DIR, then XDG, then LOCALAPPDATA on win32, else
   assert.equal(notice.cacheFile({ env: {}, platform: 'linux', home }), path.join(home, '.cache', 'yadflow', 'update-check.json'));
 });
 
+test('readCache: a cache path that is not a plain file is no cache, and says nothing (#751)', () => {
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-cache-'));
+  const said = [];
+  const orig = { err: process.stderr.write, cerr: console.error, warn: console.warn, log: console.log };
+  try {
+    process.stderr.write = (s) => { said.push(String(s)); return true; };
+    console.error = console.warn = console.log = (...a) => { said.push(a.join(' ')); };
+    const folder = path.join(T, 'folder', 'update-check.json');
+    fs.mkdirSync(folder, { recursive: true });
+    assert.equal(notice.readCache(folder), null);
+    const real = path.join(T, 'real.json');
+    fs.writeFileSync(real, JSON.stringify({ latest: '9.9.9', checkedAt: 1 }));
+    const link = path.join(T, 'link', 'update-check.json');
+    fs.mkdirSync(path.dirname(link));
+    fs.symlinkSync(real, link);
+    assert.equal(notice.readCache(link), null);
+    const bad = path.join(T, 'bad.json');
+    fs.writeFileSync(bad, '{ not json');
+    assert.equal(notice.readCache(bad), null);
+    assert.equal(notice.readCache(path.join(T, 'missing.json')), null);
+    assert.deepEqual(said, [], 'nothing is printed for a cache');
+    assert.deepEqual(notice.readCache(real), { latest: '9.9.9', checkedAt: 1 }, 'a plain file is read as today');
+  } finally {
+    process.stderr.write = orig.err; console.error = orig.cerr; console.warn = orig.warn; console.log = orig.log;
+    fs.rmSync(T, { recursive: true, force: true });
+  }
+});
+
 test('shouldSuppress fires on the opt-out, CI, non-interactive, and a dev checkout — but never on a pipe', () => {
   const root = installedRoot();
   try {
