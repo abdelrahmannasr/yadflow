@@ -1395,3 +1395,42 @@ test('#746: the include check reads a folder inside another repo with the paths 
     assert.equal(includeFinding(dots, frags, ''), null);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
+
+test('#755: yad doctor and yad check warn about two registry entries that lead to one clone', async () => {
+  const { duplicateRepoEntries } = await import('./workspace.mjs');
+  const yadRun = (root, ...a) => spawnSync(process.execPath, [path.join(ROOT, 'bin/yad.mjs'), ...a], { cwd: root, env: { ...process.env, NO_COLOR: '1', YAD_PLATFORM_READ: '0' }, encoding: 'utf8' });
+  const w = workspace({ wire: false });
+  try {
+    const reg = path.join(w.root, '.sdlc/repos.json');
+    const app = JSON.parse(fs.readFileSync(reg, 'utf8')).repos[0];
+    // `via` is a link beside the Product to the same clone; `web` is a clone of its own.
+    fs.symlinkSync(path.join(w.T, 'app'), path.join(w.T, 'via'));
+    fs.mkdirSync(path.join(w.T, 'web'));
+    execFileSync('git', ['init', '-q'], { cwd: path.join(w.T, 'web'), env: { ...process.env, ...GIT_ENV } });
+    const repos = [app, { ...app, name: 'web', path: '../web' }, { ...app, name: 'via', path: '../via' }, { ...app, name: 'twice', path: '../app/' }, { ...app, name: 'gone', path: '../gone' }];
+    put(reg, { repos });
+    assert.deepEqual(duplicateRepoEntries(w.root, repos).map((d) => [d.name, d.sameAs]), [['via', 'app'], ['twice', 'app']]);
+    assert.deepEqual(duplicateRepoEntries(w.root, [app, null, 5, { name: 'x' }, { ...app, name: 'web', path: '../web' }]), [], 'odd and distinct entries are not compared');
+    // A file system that ignores case (macOS, Windows): two spellings of one folder are one clone.
+    if (fs.existsSync(path.join(w.T, 'APP'))) {
+      assert.deepEqual(duplicateRepoEntries(w.root, [app, { ...app, name: 'upper', path: '../APP' }]).map((d) => [d.name, d.sameAs]), [['upper', 'app']]);
+    }
+
+    const doctor = yadRun(w.root, 'doctor');
+    const said = `${doctor.stdout}${doctor.stderr}`;
+    assert.match(said, /via \(\.\.\/via\) leads to the same clone as app \(\.\.\/app\)/);
+    assert.match(said, /twice \(\.\.\/app\/\) leads to the same clone as app \(\.\.\/app\)/);
+    assert.match(said, /keep one entry/);
+    assert.doesNotMatch(said, /web \(\.\.\/web\) leads to/);
+
+    const before = process.exitCode;
+    const check = yadRun(w.root, 'check');
+    assert.match(`${check.stdout}${check.stderr}`, /via \(\.\.\/via\) leads to the same clone as app \(\.\.\/app\)/);
+    process.exitCode = before;
+
+    // A warning only: the exit codes are the ones the same registry gives without the second entry.
+    put(reg, { repos: repos.filter((r) => r.name !== 'via' && r.name !== 'twice') });
+    assert.equal(yadRun(w.root, 'doctor').status, doctor.status, 'doctor exits as without the duplicates');
+    assert.equal(yadRun(w.root, 'check').status, check.status, 'check exits as without the duplicates');
+  } finally { done(w); }
+});

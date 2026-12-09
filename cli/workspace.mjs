@@ -245,6 +245,28 @@ export const notRunnableWhy = (j) => (j.state === 'missing' ? 'not cloned on thi
 // folder there can carry a config git would read, so `yad check --fix` may still make it and write its CI
 // files. Except when a folder on its way holds an entry named HEAD: git run in the new folder would walk
 // up into that one and read its config, and the write would land inside it. A checkout is `present: true`.
+// Two registry entries whose folders are one clone (#755): a link beside the Product to another entry's
+// checkout, or two spellings of one folder. Each would be planned on its own, so `yad check --fix` writes the
+// same files twice and each keeps its own managed record. Only checkouts yad runs git in are compared, by real
+// path (`samePath`: links followed, case ignored on Windows). → [{ name, path, sameAs, sameAsPath }], one per
+// later entry, naming the first entry it repeats. A warning's input, never a refusal: such setups work today.
+export function duplicateRepoEntries(productRoot, repos) {
+  const seen = [];
+  const out = [];
+  for (const r of Array.isArray(repos) ? repos : []) {
+    if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.path !== 'string' || !r.path) continue;
+    if (!runnable(judgeRepo(productRoot, r))) continue;
+    const dir = path.resolve(productRoot, r.path);
+    const first = seen.find((x) => samePath(x.dir, dir));
+    if (first) out.push({ name: r.name ?? null, path: r.path, sameAs: first.name, sameAsPath: first.path });
+    else seen.push({ name: r.name ?? null, path: r.path, dir });
+  }
+  return out;
+}
+// The sentence both `yad doctor` and `yad check` say for one.
+export const duplicateLine = (d) => `${shown(String(d.name))} (${shown(d.path)}) leads to the same clone as ${shown(String(d.sameAs))} (${shown(d.sameAsPath)}) — yad plans its files once for each entry, so the two managed records can disagree`;
+export const DUPLICATE_HINT = `keep one entry for the clone in ${PROJECT_FILES.reposRegistry}, and remove the other`;
+
 export function judgedRepos(productRoot, registry) {
   const out = { ok: [], skipped: [] };
   for (const repo of Array.isArray(registry?.repos) ? registry.repos : []) {

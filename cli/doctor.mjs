@@ -16,7 +16,7 @@ import { ACTION_DIALS, ADVANCE_VALUES, isGateStep, killSwitchOn, loadAutomation,
 import { loadDebt } from './thread.mjs';
 import { readShips } from './ledger.mjs';
 import { gitHead, insideWorkspace } from './setup.mjs';
-import { judgeRepo, runnable, shown as forTerminal } from './workspace.mjs';
+import { judgeRepo, runnable, shown as forTerminal, duplicateRepoEntries, duplicateLine, DUPLICATE_HINT } from './workspace.mjs';
 import { cliFor, hostFromGitUrl, ambiguousLegacyNames, plainHost, detectPlatform } from './platform.mjs';
 import { legacyLogins, stampLegacyLogins, ciPin, olderThan } from './gate.mjs';
 import { checkRepo } from './riskmap-command.mjs';
@@ -637,6 +637,7 @@ export function projectChecks(checks, root, { headCount = null } = {}) {
       else check(checks, `repo:${repo.name}`, 'project', 'ok', `${nm}: git repo, context fresh`);
     }
     if (!registry.repos.length) check(checks, 'repos', 'project', 'warn', 'no code repos registered', 'run `yad setup` to connect one');
+    for (const d of duplicateRepoEntries(root, repoEntries)) check(checks, 'repos:duplicate', 'project', 'warn', duplicateLine(d), DUPLICATE_HINT);
     previewChecks(checks, repoEntries);
     // The checks below read files in each repo and run git there: only in a checkout the judgement accepts
     // (E125). Each other entry is already named, with its reason, by its `repo:<name>` check above.
