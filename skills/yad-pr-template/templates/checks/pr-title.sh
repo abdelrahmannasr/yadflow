@@ -74,12 +74,15 @@ artifact_changed() { [ -n "$CHANGED" ] && [ -f "$CHANGED" ] && LC_ALL=C grep -aE
 # CI_MERGE_REQUEST_TARGET_BRANCH_NAME on GitLab): an environment variable, not a flag, as the base branch's copy
 # of this script runs with the PR's call (#426). The same entries in the same order; a changed entry goes from
 # open to paid with paidDate, paidBy, at least one evidence.artifacts path and an evidence.regressionTest; no
-# other field changes. Anything that cannot be read (no base name, no base copy, no node, not JSON) is not a
-# payment, so the PR is refused as before. DEBT_WHY holds the reason, for the refusal; empty when the PR
+# other field changes. Both copies must be plain files (a link's blob is its target's name, and the checkout would
+# hold a link the debt gate skips), the new copy must be written as yad writes it (two-space JSON and a newline:
+# reconcile-debt-check reads the text, so an escaped or split `"status": "open"` would hide open debt from it),
+# and each evidence.artifacts path must be a file under epics/ or foundation/ in this PR's tree. Anything that
+# cannot be read (no base name, no base copy, no node, not JSON) is not a payment, so the PR is refused as before. DEBT_WHY holds the reason, for the refusal; empty when the PR
 # changes an artifact other than a debt file, which keeps the old refusal word for word.
 DEBT_WHY=""
 debt_payment_only() {
-  local arts f base dir b h why
+  local arts f base dir b h e why mode p
   arts="$(LC_ALL=C grep -aE '^"?(epics|foundation)/' "$CHANGED" | LC_ALL=C grep -avE '^(epics/EP-[^/]+|foundation)/\.sdlc/owners/[^/]+\.json$|^epics/EP-[^/]+/\.sdlc/issue-links\.json$|^foundation/\.sdlc/roadmap-items\.json$' || true)"
   [ -n "$arts" ] || return 1
   # A here-string, not a pipe: under pipefail an early `grep -q` exit could fail the writer and read as no match.
@@ -89,17 +92,25 @@ debt_payment_only() {
   if ! command -v node >/dev/null 2>&1; then DEBT_WHY="node is not on this runner, so the change cannot be compared with the base copy"; return 1; fi
   dir="$(mktemp -d)"
   while IFS= read -r f; do
-    b="$dir/base.json"; h="$dir/head.json"
+    b="$dir/base.json"; h="$dir/head.json"; e="$dir/evidence"
+    for side in "origin/${base}" HEAD; do
+      mode="$(git ls-tree "$side" -- "$f" 2>/dev/null | cut -c1-6)"
+      case "$mode" in 100644|100755|"") ;; *) DEBT_WHY="${f} is not a plain file on ${side} (git mode ${mode})"; break 2 ;; esac
+    done
     if ! git show "origin/${base}:${f}" > "$b" 2>/dev/null; then DEBT_WHY="there is no copy of ${f} on origin/${base} to compare with"; break; fi
     if ! git show "HEAD:${f}" > "$h" 2>/dev/null; then DEBT_WHY="there is no copy of ${f} in this PR (it was removed)"; break; fi
     why="$(node -e '
       const fs = require("fs");
       const say = (s) => { process.stdout.write(s); process.exit(0); };
       let b, h;
-      try { b = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); h = JSON.parse(fs.readFileSync(process.argv[2], "utf8")); } catch { say("it cannot be read as a list of debt entries"); }
+      const headText = fs.readFileSync(process.argv[2], "utf8");
+      try { b = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); h = JSON.parse(headText); } catch { say("it cannot be read as a list of debt entries"); }
       const obj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
       if (!Array.isArray(b) || !Array.isArray(h)) say("it cannot be read as a list of debt entries");
       if (b.length !== h.length) say("an entry was added or removed");
+      if (headText !== JSON.stringify(h, null, 2) + "\n") say("it is not written as yad writes it (JSON with a two-space indent and a final newline), which the debt gate needs to read it");
+      const shown = (k) => JSON.stringify(String(k)).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
+      const evidence = [];
       const PAY = new Set(["status", "paidDate", "paidBy", "evidence"]);
       const text = (v) => typeof v === "string" && v.trim() !== "";
       let paid = 0;
@@ -107,7 +118,7 @@ debt_payment_only() {
         const x = b[i], y = h[i], n = `entry ${i + 1}`;
         if (!obj(x) || !obj(y)) say(`${n} is not an object`);
         for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
-          if (!PAY.has(k) && JSON.stringify(x[k]) !== JSON.stringify(y[k])) say(`${n}: ${k} changed`);
+          if (!PAY.has(k) && JSON.stringify(x[k]) !== JSON.stringify(y[k])) say(`${n}: ${shown(k)} changed`);
         }
         if (JSON.stringify(x) === JSON.stringify(y)) continue;
         if (x.status !== "open" || y.status !== "paid") say(`${n}: only an open entry can change, and only to paid`);
@@ -115,10 +126,22 @@ debt_payment_only() {
         if (!text(y.paidBy)) say(`${n}: a paid entry needs paidBy`);
         if (!obj(y.evidence) || !Array.isArray(y.evidence.artifacts) || !y.evidence.artifacts.some(text)) say(`${n}: a paid entry needs at least one path in evidence.artifacts`);
         if (!text(y.evidence.regressionTest)) say(`${n}: a paid entry needs evidence.regressionTest`);
+        for (const a of y.evidence.artifacts) {
+          if (typeof a !== "string" || !/^(epics|foundation)\/[^\u0000-\u001f\u007f]+$/.test(a) || a.split("/").includes("..")) say(`${n}: evidence.artifacts holds ${shown(a)}, which is not a path under epics/ or foundation/`);
+          evidence.push(a);
+        }
         paid++;
       }
       if (!paid) say("it pays no debt");
-    ' "$b" "$h" 2>/dev/null)" || why="it could not be compared with the base copy"
+      fs.writeFileSync(process.argv[3], evidence.map((a) => a + "\n").join(""));
+    ' "$b" "$h" "$e" 2>/dev/null)" || why="it could not be compared with the base copy"
+    if [ -z "$why" ] && [ ! -f "$e" ]; then why="it could not be compared with the base copy"; fi
+    if [ -z "$why" ]; then
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        if [ "$(git cat-file -t "HEAD:${p}" 2>/dev/null)" != blob ]; then why="evidence.artifacts names ${p}, which is not a file in this PR's tree"; break; fi
+      done < "$e"
+    fi
     if [ -n "$why" ]; then DEBT_WHY="${f}: ${why}"; break; fi
   done <<< "$arts"
   rm -rf "$dir"
