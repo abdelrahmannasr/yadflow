@@ -3009,6 +3009,8 @@ checkout. If the registry is unreachable the check fails silently — it can nev
 The last result is cached in `update-check.json`, resolved in this order: `$YAD_CACHE_DIR/` (the
 override), else `$XDG_CACHE_HOME/yadflow/`, else `%LOCALAPPDATA%\yadflow\` on Windows, else
 `~/.cache/yadflow/`. On macOS `XDG_CACHE_HOME` is normally unset, so the file lands in `~/.cache/yadflow/`.
+A cache that is not a plain file (a link, a folder), or that does not parse, is read as no cache, with no
+message (#751): delete it, and yad writes it again.
 
 On a **major** upgrade the notice says one extra thing: preview the migration first, with
 `npx yadflow@<new version> migrate`. A major is the only release allowed to change the shape of your
