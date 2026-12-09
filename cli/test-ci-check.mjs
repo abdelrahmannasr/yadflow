@@ -1423,10 +1423,8 @@ test('#755: yad doctor and yad check warn about two registry entries that lead t
     assert.match(said, /keep one entry/);
     assert.doesNotMatch(said, /web \(\.\.\/web\) leads to/);
 
-    const before = process.exitCode;
     const check = yadRun(w.root, 'check');
     assert.match(`${check.stdout}${check.stderr}`, /via \(\.\.\/via\) leads to the same clone as app \(\.\.\/app\)/);
-    process.exitCode = before;
 
     // A warning only: the exit codes are the ones the same registry gives without the second entry.
     put(reg, { repos: repos.filter((r) => r.name !== 'via' && r.name !== 'twice') });
