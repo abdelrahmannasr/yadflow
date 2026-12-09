@@ -18,7 +18,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ok, info, warn, hand, run, readJSON, writeJSON, isPlainObject, forTerminal, shQuote } from './lib.mjs';
 import { err } from './errors.mjs';
-import { epicRoot, readFrontmatter, isValidEpicId } from './epic-state.mjs';
+import { epicRoot, readFrontmatter, isValidEpicId, FOUNDATION_EPIC } from './epic-state.mjs';
 import { PROJECT_FILES, productConfigPath } from './manifest.mjs';
 import { resolveDefaultBranch } from './productcommit.mjs';
 import { WORKTREE_RECORD, worktreeAt, sameDir, linkedGitDir, commonDirOf, recordStoryFits, STORY_ID_RE } from './worktree-record.mjs';
@@ -268,7 +268,10 @@ function pickTargets(productRoot, epic, { repo = null, all = false, story = null
   // Product's worktree for it (the array says `unseeded`). A story or a code repo needs the epic's files, which
   // are not there yet. `remove` finds worktrees by their records, so it takes back such a worktree too.
   if (!fs.existsSync(path.join(epicRoot(product.main, epic), '.sdlc', 'state.json')) && !forRemove) {
-    const first = `seed it first (\`yad epic new\`, or the analysis step), in the Product's worktree for it: \`yad worktree add ${epic}\``;
+    // The Foundation is seeded by discovery, never by `yad epic new`: it is not an epic to start here.
+    if (epic === FOUNDATION_EPIC) throw err(CODE, `${epic} is not seeded on the Product yet`, 'the Foundation is started by the discovery step (the yad-discovery skill), not in a worktree');
+    // Read from the main checkout's files, which can be behind origin: a merged seed is not seen until a pull.
+    const first = `seed it first (\`yad epic new\`, or the analysis step), in the Product's worktree for it (\`yad worktree add ${epic}\`); if it is already seeded and merged, pull the main checkout (${forTerminal(product.main)}) first`;
     if (!noStory(story)) throw err(CODE, `${epic} is not seeded on the Product yet, so it has no stories`, first);
     if (repo && repo !== true) {
       if (!targets.some((x) => x.repo === repo)) throw err(CODE, `${forTerminal(repo)} is not a registered repo`, '`yad repo list` shows them');
@@ -311,7 +314,7 @@ export async function runWorktreeAdd(productRoot, { epic, story = null, repo = n
   const targets = pickTargets(productRoot, epic, { repo, all, story });
   const unseeded = targets.unseeded === true;
   // Said before anything is made, so a mistyped epic id is plain to see (the refusal used to be its only guard).
-  if (unseeded) info(`${epic} is not seeded on the Product yet: only the Product's worktree is made — seed it in that worktree (\`yad epic new\`, or the analysis step); its code repos' worktrees come once the epic names them (\`yad worktree add ${epic} --all\` then)`);
+  if (unseeded) info(`${epic} is not seeded on the Product yet (read in ${forTerminal(targets[0].main)}): only the Product's worktree is made — seed it in that worktree (\`yad epic new\`, or the analysis step); its code repos' worktrees come once the epic names them (\`yad worktree add ${epic} --all\` then). If it is already seeded and merged, pull that checkout and run this again`);
   story = noStory(story) ? null : story;
   const plans = [];
   // Every target is checked — and fetched — before any worktree is made, so a refusal makes nothing.

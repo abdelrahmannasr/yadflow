@@ -1661,6 +1661,7 @@ test('yad worktree: an epic not seeded yet gets the Product\'s worktree only, an
     assert.deepEqual(j.worktrees.map((w) => w.repo), [null]);
     assert.match(r.stderr, /EP-new is not seeded on the Product yet/);
     assert.match(r.stderr, /seed it in that worktree/);
+    assert.match(r.stderr, /If it is already seeded and merged, pull that checkout/);
     assert.equal(fs.existsSync(path.join(pnew, '.sdlc', 'product.json')), true, 'the Product\'s worktree, at origin/main');
 
     r = yad(P, 'worktree', 'list', 'EP-new', '--json');
@@ -1680,6 +1681,12 @@ test('yad worktree: an epic not seeded yet gets the Product\'s worktree only, an
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /no yad worktree for EP-new/);
     assert.equal(yad(P, 'worktree', 'remove', 'EP-other', '--all').code, 0);
+
+    // The Foundation is seeded by discovery, never here.
+    r = yad(P, 'worktree', 'add', 'EP-foundation');
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /the Foundation is started by the discovery step/);
+    assert.equal(fs.existsSync(path.join(W, 'product--EP-foundation')), false);
 
     // A seeded epic is answered as before: no `seeded` key.
     r = yad(P, 'worktree', 'add', 'EP-x', '--json');
