@@ -65,7 +65,10 @@ case "$PROFILE" in code|hub|product) ;; *) echo "FAIL [pr-title]: unknown --prof
 # line counts as an artifact, and neither exemption matches it — so it fails closed.
 # `LC_ALL=C grep -a` on both: with quotePath off a path's high bytes arrive raw, and GNU grep under a UTF-8
 # locale drops a line that is not valid UTF-8 from its output — the pipe would then read as "no artifact".
-artifact_changed() { [ -n "$CHANGED" ] && [ -f "$CHANGED" ] && LC_ALL=C grep -aE '^"?(epics|foundation)/' "$CHANGED" | LC_ALL=C grep -avE '^(epics/EP-[^/]+|foundation)/\.sdlc/owners/[^/]+\.json$|^epics/EP-[^/]+/\.sdlc/issue-links\.json$|^foundation/\.sdlc/roadmap-items\.json$' >/dev/null; }
+# `artifact_paths` prints those paths, one per line (the debt-payment rule below reads them too, #758): the same
+# two greps, written once.
+artifact_paths() { if [ -n "$CHANGED" ] && [ -f "$CHANGED" ]; then LC_ALL=C grep -aE '^"?(epics|foundation)/' "$CHANGED" | LC_ALL=C grep -avE '^(epics/EP-[^/]+|foundation)/\.sdlc/owners/[^/]+\.json$|^epics/EP-[^/]+/\.sdlc/issue-links\.json$|^foundation/\.sdlc/roadmap-items\.json$'; fi; }
+artifact_changed() { local a; a="$(artifact_paths)" || true; [ -n "$a" ]; }
 
 # A plain PR may pay hotfix reconcile debt (#758): an epic's reconcile-debt.json, alone among the artifact
 # paths, changed only to mark open entries paid. A review/EP-* PR would advance a Shape step on merge, and an
@@ -83,7 +86,7 @@ artifact_changed() { [ -n "$CHANGED" ] && [ -f "$CHANGED" ] && LC_ALL=C grep -aE
 DEBT_WHY=""
 debt_payment_only() {
   local arts f base dir b h e why mode p side
-  arts="$(LC_ALL=C grep -aE '^"?(epics|foundation)/' "$CHANGED" | LC_ALL=C grep -avE '^(epics/EP-[^/]+|foundation)/\.sdlc/owners/[^/]+\.json$|^epics/EP-[^/]+/\.sdlc/issue-links\.json$|^foundation/\.sdlc/roadmap-items\.json$' || true)"
+  arts="$(artifact_paths)" || true
   [ -n "$arts" ] || return 1
   # A here-string, not a pipe: under pipefail an early `grep -q` exit could fail the writer and read as no match.
   if LC_ALL=C grep -avqE '^epics/EP-[a-z0-9-]+/\.sdlc/reconcile-debt\.json$' <<< "$arts"; then return 1; fi
