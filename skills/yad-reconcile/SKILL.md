@@ -95,7 +95,8 @@ Writes nothing. This is the read-only sweep a human (or CI) runs to see the pict
 For each flagged thread, **point the human at the fix** — open a reconcile change-epic with `yad-change`
 (type `change`, threaded to the affected feature) to bring the Shape artifacts back in step with what
 shipped, and pay any open debt (update the artifacts + add a regression test, then set the
-`reconcile-debt.json` entry `status: paid`). It never seeds the epic itself — opening a change-epic is a
+`reconcile-debt.json` entry `status: paid`, with `paidDate`, `paidBy` and the `evidence`, on a plain PR from any
+branch: the Product's PR gates accept a change to that file that only pays debt, #758). It never seeds the epic itself — opening a change-epic is a
 human, triaged act (`yad-change` Step 2).
 
 **Orphan code with no epic at all (brownfield):** when the drift is shipped code that belongs to a

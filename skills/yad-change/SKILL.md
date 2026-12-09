@@ -290,7 +290,10 @@ If the type is `hotfix`, Build MAY run before these Shape gates approve (severit
 `hotfix: { "shipFirst": true }` in `change.json` and **append** to `.sdlc/reconcile-debt.json`:
 `{ "thread": "<…>", "epicId": "<…>", "openedDate": "<today>", "reason": "<why>", "requires": ["artifacts-updated","regression-test"], "status": "open", "paidDate": null, "paidBy": null, "evidence": { "artifacts": [], "regressionTest": "" } }`.
 Tell the user the debt **freezes the next normal change** on this thread (`reconcile-debt` gate) until it
-is paid (Shape artifacts updated **and** a regression test added, then `status: "paid"`).
+is paid (Shape artifacts updated **and** a regression test added, then `status: "paid"` with `paidDate`,
+`paidBy` and the `evidence`). Mark it paid on a plain PR from any branch, with no other `epics/` change in it:
+the Product's PR gates accept a change to `reconcile-debt.json` that only pays debt (#758). A `review/EP-*`
+branch would advance a Shape step, which an epic in Build no longer has.
 
 On the short lane off a stub (Step 5) there is no `test-cases` step, so the debt is paid by what that
 lane has: `artifacts-updated` is this epic's approved stories (`stories-review` done, and its own

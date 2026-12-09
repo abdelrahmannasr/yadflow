@@ -67,6 +67,64 @@ case "$PROFILE" in code|hub|product) ;; *) echo "FAIL [pr-title]: unknown --prof
 # locale drops a line that is not valid UTF-8 from its output — the pipe would then read as "no artifact".
 artifact_changed() { [ -n "$CHANGED" ] && [ -f "$CHANGED" ] && LC_ALL=C grep -aE '^"?(epics|foundation)/' "$CHANGED" | LC_ALL=C grep -avE '^(epics/EP-[^/]+|foundation)/\.sdlc/owners/[^/]+\.json$|^epics/EP-[^/]+/\.sdlc/issue-links\.json$|^foundation/\.sdlc/roadmap-items\.json$' >/dev/null; }
 
+# A plain PR may pay hotfix reconcile debt (#758): an epic's reconcile-debt.json, alone among the artifact
+# paths, changed only to mark open entries paid. A review/EP-* PR would advance a Shape step on merge, and an
+# epic in Build has none left, so without this the debt could be paid only by a push to the default branch.
+# Each such file is compared with its copy on origin/<base>, where <base> is what CI sets (BASE_REF on GitHub,
+# CI_MERGE_REQUEST_TARGET_BRANCH_NAME on GitLab): an environment variable, not a flag, as the base branch's copy
+# of this script runs with the PR's call (#426). The same entries in the same order; a changed entry goes from
+# open to paid with paidDate, paidBy, at least one evidence.artifacts path and an evidence.regressionTest; no
+# other field changes. Anything that cannot be read (no base name, no base copy, no node, not JSON) is not a
+# payment, so the PR is refused as before. DEBT_WHY holds the reason, for the refusal; empty when the PR
+# changes an artifact other than a debt file, which keeps the old refusal word for word.
+DEBT_WHY=""
+debt_payment_only() {
+  local arts f base dir b h why
+  arts="$(LC_ALL=C grep -aE '^"?(epics|foundation)/' "$CHANGED" | LC_ALL=C grep -avE '^(epics/EP-[^/]+|foundation)/\.sdlc/owners/[^/]+\.json$|^epics/EP-[^/]+/\.sdlc/issue-links\.json$|^foundation/\.sdlc/roadmap-items\.json$' || true)"
+  [ -n "$arts" ] || return 1
+  # A here-string, not a pipe: under pipefail an early `grep -q` exit could fail the writer and read as no match.
+  if LC_ALL=C grep -avqE '^epics/EP-[a-z0-9-]+/\.sdlc/reconcile-debt\.json$' <<< "$arts"; then return 1; fi
+  base="${BASE_REF:-${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}}"
+  if [ -z "$base" ]; then DEBT_WHY="no base branch is named (BASE_REF or CI_MERGE_REQUEST_TARGET_BRANCH_NAME), so the base copy cannot be read"; return 1; fi
+  if ! command -v node >/dev/null 2>&1; then DEBT_WHY="node is not on this runner, so the change cannot be compared with the base copy"; return 1; fi
+  dir="$(mktemp -d)"
+  while IFS= read -r f; do
+    b="$dir/base.json"; h="$dir/head.json"
+    if ! git show "origin/${base}:${f}" > "$b" 2>/dev/null; then DEBT_WHY="there is no copy of ${f} on origin/${base} to compare with"; break; fi
+    if ! git show "HEAD:${f}" > "$h" 2>/dev/null; then DEBT_WHY="there is no copy of ${f} in this PR (it was removed)"; break; fi
+    why="$(node -e '
+      const fs = require("fs");
+      const say = (s) => { process.stdout.write(s); process.exit(0); };
+      let b, h;
+      try { b = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); h = JSON.parse(fs.readFileSync(process.argv[2], "utf8")); } catch { say("it cannot be read as a list of debt entries"); }
+      const obj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+      if (!Array.isArray(b) || !Array.isArray(h)) say("it cannot be read as a list of debt entries");
+      if (b.length !== h.length) say("an entry was added or removed");
+      const PAY = new Set(["status", "paidDate", "paidBy", "evidence"]);
+      const text = (v) => typeof v === "string" && v.trim() !== "";
+      let paid = 0;
+      for (let i = 0; i < b.length; i++) {
+        const x = b[i], y = h[i], n = `entry ${i + 1}`;
+        if (!obj(x) || !obj(y)) say(`${n} is not an object`);
+        for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
+          if (!PAY.has(k) && JSON.stringify(x[k]) !== JSON.stringify(y[k])) say(`${n}: ${k} changed`);
+        }
+        if (JSON.stringify(x) === JSON.stringify(y)) continue;
+        if (x.status !== "open" || y.status !== "paid") say(`${n}: only an open entry can change, and only to paid`);
+        if (!text(y.paidDate)) say(`${n}: a paid entry needs paidDate`);
+        if (!text(y.paidBy)) say(`${n}: a paid entry needs paidBy`);
+        if (!obj(y.evidence) || !Array.isArray(y.evidence.artifacts) || !y.evidence.artifacts.some(text)) say(`${n}: a paid entry needs at least one path in evidence.artifacts`);
+        if (!text(y.evidence.regressionTest)) say(`${n}: a paid entry needs evidence.regressionTest`);
+        paid++;
+      }
+      if (!paid) say("it pays no debt");
+    ' "$b" "$h" 2>/dev/null)" || why="it could not be compared with the base copy"
+    if [ -n "$why" ]; then DEBT_WHY="${f}: ${why}"; break; fi
+  done <<< "$arts"
+  rm -rf "$dir"
+  [ -z "$DEBT_WHY" ]
+}
+
 TITLE="${ARGS[0]:-}"
 if [ -z "$TITLE" ]; then
   echo "FAIL [pr-title]: empty title — pass the PR/MR title as the argument."
@@ -137,7 +195,8 @@ if [ "$PROFILE" = product ]; then
       # Any other Product PR is a tooling/code change to the Product itself — UNLESS it changes Shape
       # artifacts (epics/**), which must go through a review/EP-* PR. Without this guard a non-review
       # head could carry an artifact change past the Shape review with only a code title.
-      if artifact_changed; then
+      if artifact_changed && ! debt_payment_only; then
+        if [ -n "$DEBT_WHY" ]; then echo "FAIL [pr-title]: head '${HEADREF}': reconcile-debt.json may change on a plain PR only to pay debt (open entries marked paid, with their evidence), and ${DEBT_WHY} — fix the file, or move the change to a review/<epic>/<artifact> branch."; exit 1; fi
         echo "FAIL [pr-title]: head '${HEADREF}' changes Shape artifacts (epics/** or foundation/**) but is not a review/EP-* branch — move those changes to a review/<epic>/<artifact> branch, like review/EP-<slug>/architecture (review/EP-foundation/foundation for foundation/), and run yad open-pr from it, which pushes the branch and opens the review PR; or drop them from this PR."
         exit 1
       fi
