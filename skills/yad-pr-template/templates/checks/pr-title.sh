@@ -82,7 +82,7 @@ artifact_changed() { [ -n "$CHANGED" ] && [ -f "$CHANGED" ] && LC_ALL=C grep -aE
 # changes an artifact other than a debt file, which keeps the old refusal word for word.
 DEBT_WHY=""
 debt_payment_only() {
-  local arts f base dir b h e why mode p
+  local arts f base dir b h e why mode p side
   arts="$(LC_ALL=C grep -aE '^"?(epics|foundation)/' "$CHANGED" | LC_ALL=C grep -avE '^(epics/EP-[^/]+|foundation)/\.sdlc/owners/[^/]+\.json$|^epics/EP-[^/]+/\.sdlc/issue-links\.json$|^foundation/\.sdlc/roadmap-items\.json$' || true)"
   [ -n "$arts" ] || return 1
   # A here-string, not a pipe: under pipefail an early `grep -q` exit could fail the writer and read as no match.
@@ -92,7 +92,7 @@ debt_payment_only() {
   if ! command -v node >/dev/null 2>&1; then DEBT_WHY="node is not on this runner, so the change cannot be compared with the base copy"; return 1; fi
   dir="$(mktemp -d)"
   while IFS= read -r f; do
-    b="$dir/base.json"; h="$dir/head.json"; e="$dir/evidence"
+    b="$dir/base.json"; h="$dir/head.json"; e="$dir/evidence"; rm -f "$e"
     for side in "origin/${base}" HEAD; do
       mode="$(git ls-tree "$side" -- "$f" 2>/dev/null | cut -c1-6)"
       case "$mode" in 100644|100755|"") ;; *) DEBT_WHY="${f} is not a plain file on ${side} (git mode ${mode})"; break 2 ;; esac
@@ -103,12 +103,13 @@ debt_payment_only() {
       const fs = require("fs");
       const say = (s) => { process.stdout.write(s); process.exit(0); };
       let b, h;
-      const headText = fs.readFileSync(process.argv[2], "utf8");
+      const headBytes = fs.readFileSync(process.argv[2]);
+      const headText = headBytes.toString("utf8");
       try { b = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); h = JSON.parse(headText); } catch { say("it cannot be read as a list of debt entries"); }
       const obj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
       if (!Array.isArray(b) || !Array.isArray(h)) say("it cannot be read as a list of debt entries");
       if (b.length !== h.length) say("an entry was added or removed");
-      if (headText !== JSON.stringify(h, null, 2) + "\n") say("it is not written as yad writes it (JSON with a two-space indent and a final newline), which the debt gate needs to read it");
+      if (!headBytes.equals(Buffer.from(JSON.stringify(h, null, 2) + "\n", "utf8"))) say("it is not written as yad writes it (JSON with a two-space indent and a final newline), which the debt gate needs to read it");
       const shown = (k) => JSON.stringify(String(k)).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
       const evidence = [];
       const PAY = new Set(["status", "paidDate", "paidBy", "evidence"]);
@@ -118,7 +119,8 @@ debt_payment_only() {
         const x = b[i], y = h[i], n = `entry ${i + 1}`;
         if (!obj(x) || !obj(y)) say(`${n} is not an object`);
         for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
-          if (!PAY.has(k) && JSON.stringify(x[k]) !== JSON.stringify(y[k])) say(`${n}: ${shown(k)} changed`);
+          const own = (o) => Object.prototype.hasOwnProperty.call(o, k);
+          if (!PAY.has(k) && (own(x) !== own(y) || JSON.stringify(x[k]) !== JSON.stringify(y[k]))) say(`${n}: ${shown(k)} changed`);
         }
         if (JSON.stringify(x) === JSON.stringify(y)) continue;
         if (x.status !== "open" || y.status !== "paid") say(`${n}: only an open entry can change, and only to paid`);

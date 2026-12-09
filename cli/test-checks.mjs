@@ -5925,6 +5925,10 @@ test('pr-title and pr-template gates: a plain Product PR may pay reconcile debt,
     refused(pr2(() => write(F, canonical.replace(/("thread": "EP-two"[\s\S]*?"status": )"open"/, '$1"\\u006fpen"'))), /not written as yad writes it/, 'an escaped "open" on the unpaid entry');
     refused(pr2(() => write(F, canonical.replace(/("thread": "EP-two"[\s\S]*?"status":) "open"/, '$1\n"open"'))), /not written as yad writes it/, 'a split "status" line');
     refused(pr2(() => write(F, JSON.stringify([done, paid, second]))), /not written as yad writes it/, 'compact JSON');
+    // Byte for byte as yad writes it: a byte that is not UTF-8 reads back as U+FFFD, which is not the same bytes.
+    refused(pr2(() => { const [a, b] = canonical.split('"alice"'); fs.writeFileSync(path.join(T, F), Buffer.concat([Buffer.from(`${a}"al`), Buffer.from([0xff]), Buffer.from(`ice"${b}`)])); }), /not written as yad writes it/, 'a byte that is not UTF-8');
+    // A key the base entry does not own: `__proto__` reads as {} on any object, so ownership is compared too.
+    refused(pr2(() => write(F, canonical.replace('"thread": "EP-shop"', '"__proto__": {},\n    "thread": "EP-shop"'))), /"__proto__" changed/, 'a __proto__ key added to the paid entry');
     // A link's blob is its target's name: never a payment.
     refused(pr2(() => { fs.rmSync(path.join(T, F)); fs.symlinkSync(JSON.stringify([done, paid, second]), path.join(T, F)); }), /is not a plain file on HEAD \(git mode 120000\)/, 'a link in place of the file');
     // Evidence must name a file under epics/ or foundation/ that is in the tree.
