@@ -18,7 +18,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ok, info, warn, hand, run, readJSON, writeJSON, isPlainObject, forTerminal, shQuote } from './lib.mjs';
 import { err } from './errors.mjs';
-import { epicRoot, readFrontmatter, isValidEpicId } from './epic-state.mjs';
+import { epicRoot, readFrontmatter, isValidEpicId, FOUNDATION_EPIC } from './epic-state.mjs';
 import { PROJECT_FILES, productConfigPath } from './manifest.mjs';
 import { resolveDefaultBranch } from './productcommit.mjs';
 import { WORKTREE_RECORD, worktreeAt, sameDir, linkedGitDir, commonDirOf, recordStoryFits, STORY_ID_RE } from './worktree-record.mjs';
@@ -264,7 +264,21 @@ function pickTargets(productRoot, epic, { repo = null, all = false, story = null
   if (!isValidEpicId(epic)) throw err(CODE, `${forTerminal(epic)} is not an epic id`, 'an epic id looks like EP-checkout');
   const targets = targetsOf(productRoot);
   const product = targets[0];
-  if (!fs.existsSync(path.join(epicRoot(product.main, epic), '.sdlc', 'state.json'))) throw err(CODE, `no epic ${epic} on the Product`, '`yad next` lists the epics');
+  // An epic not seeded yet (#748): the analysis-first route seeds it in its own worktree, so `add` makes the
+  // Product's worktree for it (the array says `unseeded`). A story or a code repo needs the epic's files, which
+  // are not there yet. `remove` finds worktrees by their records, so it takes back such a worktree too.
+  if (!fs.existsSync(path.join(epicRoot(product.main, epic), '.sdlc', 'state.json')) && !forRemove) {
+    // The Foundation is seeded by discovery, never by `yad epic new`: it is not an epic to start here.
+    if (epic === FOUNDATION_EPIC) throw err(CODE, `${epic} is not seeded on the Product yet`, 'the Foundation is started by the discovery step (the yad-discovery skill), not in a worktree');
+    // Read from the main checkout's files, which can be behind origin: a merged seed is not seen until a pull.
+    const first = `seed it first (\`yad epic new\`, or the analysis step), in the Product's worktree for it (\`yad worktree add ${epic}\`); if it is already seeded and merged, pull the main checkout (${forTerminal(product.main)}) first`;
+    if (!noStory(story)) throw err(CODE, `${epic} is not seeded on the Product yet, so it has no stories`, first);
+    if (repo && repo !== true) {
+      if (!targets.some((x) => x.repo === repo)) throw err(CODE, `${forTerminal(repo)} is not a registered repo`, '`yad repo list` shows them');
+      throw err(CODE, `${epic} is not seeded on the Product yet, so it names no code repo`, first);
+    }
+    return Object.assign([product], { unseeded: true });
+  }
   if (!noStory(story)) {
     const wanted = storyRepos(product.main, epic, story, all, forRemove);
     const code = targets.filter((t) => t.repo);
@@ -298,6 +312,9 @@ const refusedRow = (t) => ({ repo: t.repo, path: t.shownPath, why: t.refused });
 
 export async function runWorktreeAdd(productRoot, { epic, story = null, repo = null, all = false, dryRun = false, today = null } = {}) {
   const targets = pickTargets(productRoot, epic, { repo, all, story });
+  const unseeded = targets.unseeded === true;
+  // Said before anything is made, so a mistyped epic id is plain to see (the refusal used to be its only guard).
+  if (unseeded) info(`${epic} is not seeded on the Product yet (read in ${forTerminal(targets[0].main)}): only the Product's worktree is made — seed it in that worktree (\`yad epic new\`, or the analysis step); its code repos' worktrees come once the epic names them (\`yad worktree add ${epic} --all\` then). If it is already seeded and merged, pull that checkout and run this again`);
   story = noStory(story) ? null : story;
   const plans = [];
   // Every target is checked — and fetched — before any worktree is made, so a refusal makes nothing.
@@ -320,7 +337,7 @@ export async function runWorktreeAdd(productRoot, { epic, story = null, repo = n
   }
   if (dryRun) {
     for (const p of plans) info(p.skip ? `${p.name}: ${p.path} is already there` : `would add ${p.path} for ${p.name}, detached at origin/${p.branch}${p.links.length ? `, linking ${p.links.join(', ')}` : ''}`);
-    return { epic, story, dryRun: true, worktrees: plans.map((p) => ({ repo: p.repo, path: p.path, base: p.branch, links: p.links, added: false, existing: p.skip })) };
+    return { epic, story, dryRun: true, ...(unseeded ? { seeded: false } : {}), worktrees: plans.map((p) => ({ repo: p.repo, path: p.path, base: p.branch, links: p.links, added: false, existing: p.skip })) };
   }
   for (const p of plans.filter((x) => !x.skip)) {
     if (!git(p.main, 'fetch', '--quiet', 'origin', `+refs/heads/${p.branch}:refs/remotes/origin/${p.branch}`).ok) {
@@ -373,7 +390,7 @@ export async function runWorktreeAdd(productRoot, { epic, story = null, repo = n
     }
   }
   if (made.length) hand(`open each agent's session IN its worktree folder (the capture hook watches the folder the session started in), then make the step's usual branch there`);
-  return { epic, story, dryRun: false, worktrees: done };
+  return { epic, story, dryRun: false, ...(unseeded ? { seeded: false } : {}), worktrees: done };
 }
 
 // Link each planned folder (node_modules, and the hooks folder: `p.hooks`) into the new worktree. A
