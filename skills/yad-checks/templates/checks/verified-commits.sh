@@ -340,6 +340,16 @@ while IFS= read -r sha; do
         echo "FAIL [verified-commits]: ${short} — the job could not ask GitHub for the commit's signature (gh api failed). The job needs GH_TOKEN set to the workflow's github.token, as the yad workflows set it; then run it again. On your own machine: install gh and run gh auth login."
       else
         resign="sign commits with a GPG or SSH key added to your ${platform} account (git config commit.gpgsign true; for an SSH key also gpg.format ssh and user.signingkey). On a pull request branch, re-sign the commits already made: git rebase --exec 'git commit --amend --no-edit -S' ${BASE}, and force-push. On the default branch, do not force-push: revert the commit, then land the change again through a pull request of signed commits."
+        # A run on pushed commits (the post-merge guard on the default branch), and a commit that is not a merge:
+        # it may be a commit the platform made on merge, unsigned: GitHub's rebase merge, or GitLab's squash when
+        # GitLab's commit signing is not set up (#753).
+        if [ "$is_merge" = 0 ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${CI_PIPELINE_SOURCE:-}" = push ]; }; then
+          if [ "$platform" = gitlab ]; then
+            resign="${resign} If this is the squash commit GitLab made when it merged a merge request, GitLab may not have signed it: it signs the commits it makes only when commit signing is set up for it. Set that up, or merge without squashing (a plain merge commit, which yad waives while it adds no content of its own). See https://github.com/abdelrahmannasr/yadflow/blob/main/docs/branch-protection.md#which-merges-the-code-repo-gates-model."
+          else
+            resign="${resign} If this is a commit GitHub made by rebase-merging a pull request, GitHub does not sign those: merge with squash or a merge commit instead, or sign the commits and push them yourself. See https://github.com/abdelrahmannasr/yadflow/blob/main/docs/branch-protection.md#which-merges-the-code-repo-gates-model."
+          fi
+        fi
         if [ "$platform" = gitlab ]; then
           echo "FAIL [verified-commits]: ${short} signature missing/unverified — ${resign} If the commits are signed, the job could not read GitLab's signature API: set a GITLAB_TOKEN (or SDLC_API_TOKEN) CI/CD variable with the read_api scope."
         else

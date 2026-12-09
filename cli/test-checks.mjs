@@ -9505,3 +9505,54 @@ test('contract-check gate: old commits that mirror a base slice and then undo it
   assert.ok(r.out.includes('  specs/EP-demo-S01/contracts/items.md'), r.out);
   fs.rmSync(T, { recursive: true, force: true });
 });
+
+test('verified-commits gate: in a run on pushed commits, an unsigned commit that is not a merge names the squash cause (#753)', () => {
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-753-'));
+  try {
+    git(T, 'init', '-q', '-b', 'main');
+    git(T, 'config', 'user.name', 'alice');
+    git(T, 'config', 'user.email', 'alice@corp.io');
+    git(T, 'config', 'commit.gpgsign', 'false');
+    // The tests' own CI sets these; each run below names what it wants.
+    const none = { GITHUB_EVENT_NAME: '', CI_PIPELINE_SOURCE: '' };
+    fs.writeFileSync(path.join(T, 'a.txt'), 'a\n');
+    git(T, 'add', '.'); git(T, 'commit', '-q', '-m', 'feat: one');
+    fs.writeFileSync(path.join(T, 'a.txt'), 'b\n');
+    git(T, 'commit', '-q', '-am', 'feat: two (#1)');
+    const short = git(T, 'rev-parse', '--short', 'HEAD').toString().trim();
+    const squash = /If this is a commit GitHub made by rebase-merging a pull request, GitHub does not sign those: merge with squash or a merge commit instead/;
+    for (const env of [{ GITHUB_EVENT_NAME: 'push' }, { CI_PIPELINE_SOURCE: 'push' }]) {
+      const r = runSigned('verified-commits', T, { args: ['HEAD~1'], env: { ...none, ...env } });
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, squash, JSON.stringify(env));
+    }
+    // On GitLab: the squash cause, before the token sentence. A stand-in curl answers 'unverified'.
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-fakecurl-'));
+    try {
+      fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\nfor a; do case "$a" in -o) o=1 ;; *) [ "$o" = 1 ] && { out="$a"; o=; } ;; esac; done\n[ -n "$out" ] && printf \'{"verification_status":"unverified"}\' > "$out"\nprintf 200\n', { mode: 0o755 });
+      const gl = runGate(path.join(CHECKS, 'verified-commits.sh'), T, ['HEAD~1'], { ...none, CI_PIPELINE_SOURCE: 'push', SDLC_PLATFORM: 'gitlab', GITLAB_TOKEN: 'x', CI_API_V4_URL: 'https://gitlab.example/api/v4', CI_PROJECT_ID: '1', PATH: `${bin}:${process.env.PATH}` });
+      assert.equal(gl.code, 1, gl.out);
+      assert.match(gl.out, /If this is the squash commit GitLab made when it merged a merge request, GitLab may not have signed it: [^\n]*merge without squashing[^\n]* If the commits are signed, the job could not read GitLab's signature API/, gl.out);
+    } finally { fs.rmSync(bin, { recursive: true, force: true }); }
+    // A pull request run, or a run with no CI at all: today's message, word for word.
+    for (const env of [{}, { GITHUB_EVENT_NAME: 'pull_request' }, { CI_PIPELINE_SOURCE: 'merge_request_event' }]) {
+      const r = runSigned('verified-commits', T, { args: ['HEAD~1'], env: { ...none, ...env } });
+      assert.equal(r.code, 1, r.out);
+      assert.doesNotMatch(r.out, /squash/, JSON.stringify(env));
+      assert.ok(r.out.includes(`FAIL [verified-commits]: ${short} signature missing/unverified — sign commits with a GPG or SSH key added to your github account`), r.out);
+      assert.match(r.out, /then land the change again through a pull request of signed commits\.\n/);
+    }
+    // A merge with content of its own, pushed: it is not a squash, so no such sentence.
+    git(T, 'switch', '-q', '-c', 'side', 'HEAD~1');
+    fs.writeFileSync(path.join(T, 'b.txt'), 'b\n');
+    git(T, 'add', '.'); git(T, 'commit', '-q', '-m', 'feat: side');
+    git(T, 'switch', '-q', 'main');
+    git(T, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+    fs.writeFileSync(path.join(T, 'c.txt'), 'evil\n');
+    git(T, 'add', '.'); git(T, 'commit', '-q', '-m', 'Merge side');
+    const merge = runSigned('verified-commits', T, { args: ['HEAD~1'], signed: [git(T, 'rev-parse', 'side').toString().trim()], env: { ...none, GITHUB_EVENT_NAME: 'push' } });
+    assert.equal(merge.code, 1, merge.out);
+    assert.ok(merge.out.includes(`FAIL [verified-commits]: ${git(T, 'rev-parse', '--short', 'HEAD').toString().trim()} signature missing/unverified`), merge.out);
+    assert.doesNotMatch(merge.out, new RegExp(`${git(T, 'rev-parse', '--short', 'HEAD').toString().trim()} signature missing/unverified[^\\n]*squash`), merge.out);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
