@@ -398,11 +398,12 @@ test('yad worktree remove refuses, removing nothing, while a worktree holds work
   } finally { fs.rmSync(W, { recursive: true, force: true }); }
 });
 
-test('yad worktree: an epic that is not there, a repo not registered, and a repo with no origin are refused (#115)', () => {
+test('yad worktree: an epic id that is not one, a repo not registered, and a repo with no origin are refused (#115)', () => {
   const { W, P, api } = workspace();
   try {
-    let r = yad(P, 'worktree', 'add', 'EP-nope');
-    assert.match(r.out, /no epic EP-nope on the Product/);
+    let r = yad(P, 'worktree', 'add', 'ep nope');
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /is not an epic id/);
     r = yad(P, 'worktree', 'add', 'EP-x', '--repo', 'web');
     assert.match(r.out, /web is not a registered repo/);
     r = yad(P, 'worktree', 'add', 'EP-x', '--repo', 'api', '--all');
@@ -1636,5 +1637,54 @@ test('yad worktree: the Product\'s own entry and a folder inside a checkout are 
     assert.deepEqual(json(r).worktrees, [], 'nothing listed');
     assert.equal('skipped' in json(r), false, 'nothing skipped');
     assert.deepEqual(json(r).warnings, []);
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
+
+test('yad worktree: an epic not seeded yet gets the Product\'s worktree only, and remove takes it back (#748)', () => {
+  const { W, P } = workspace();
+  try {
+    const pnew = path.join(W, 'product--EP-new');
+    // --story and a code repo need the epic's files: refused, making nothing.
+    let r = yad(P, 'worktree', 'add', 'EP-new', '--story', 'EP-new-S01');
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /EP-new is not seeded on the Product yet/);
+    r = yad(P, 'worktree', 'add', 'EP-new', '--repo', 'api');
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /EP-new is not seeded on the Product yet/);
+    assert.equal(fs.existsSync(pnew), false, 'a refusal makes nothing');
+    assert.equal(fs.existsSync(path.join(W, 'api--EP-new')), false);
+
+    r = yad(P, 'worktree', 'add', 'EP-new', '--json');
+    assert.equal(r.code, 0, r.out);
+    const j = json(r);
+    assert.equal(j.seeded, false);
+    assert.deepEqual(j.worktrees.map((w) => w.repo), [null]);
+    assert.match(r.stderr, /EP-new is not seeded on the Product yet/);
+    assert.match(r.stderr, /seed it in that worktree/);
+    assert.equal(fs.existsSync(path.join(pnew, '.sdlc', 'product.json')), true, 'the Product\'s worktree, at origin/main');
+
+    r = yad(P, 'worktree', 'list', 'EP-new', '--json');
+    assert.deepEqual(json(r).worktrees.map((w) => [w.epic, w.repo]), [['EP-new', null]]);
+
+    // --all: the Product's only, since no repos: is known yet.
+    r = yad(P, 'worktree', 'add', 'EP-other', '--all');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /EP-other is not seeded on the Product yet/);
+    assert.equal(fs.existsSync(path.join(W, 'product--EP-other')), true);
+    assert.equal(fs.existsSync(path.join(W, 'api--EP-other')), false);
+
+    r = yad(P, 'worktree', 'remove', 'EP-new');
+    assert.equal(r.code, 0, r.out);
+    assert.equal(fs.existsSync(pnew), false);
+    r = yad(P, 'worktree', 'remove', 'EP-new');
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /no yad worktree for EP-new/);
+    assert.equal(yad(P, 'worktree', 'remove', 'EP-other', '--all').code, 0);
+
+    // A seeded epic is answered as before: no `seeded` key.
+    r = yad(P, 'worktree', 'add', 'EP-x', '--json');
+    assert.equal(r.code, 0, r.out);
+    assert.equal('seeded' in json(r), false);
+    assert.doesNotMatch(r.stderr, /not seeded/);
   } finally { fs.rmSync(W, { recursive: true, force: true }); }
 });
