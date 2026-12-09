@@ -18,7 +18,7 @@ import {
   ideTargetStateFor, recordManagedWrites, gitHookActions, orphanGitHookActions, gitHookState, gitHookAdvice, localSetupNoticeActions, orphanLocalSetupNoticeActions, localSetupNoticeAdvice, renamedNameHits, withoutKeptRenames, PRODUCT_PROFILE_GATES, productProfileGap, productProfileEffect, PRODUCT_PROFILE_FIX, workflowsPassingProduct, productGateBlockers, oldProfileAdvice,
 } from './plan.mjs';
 import { gitHead, packRepo } from './setup.mjs';
-import { judgedRepos, codeContextPathOk } from './workspace.mjs';
+import { judgedRepos, codeContextPathOk, readRegistry, duplicateRepoEntries, duplicateLine, DUPLICATE_HINT } from './workspace.mjs';
 import { groupByRoot, commitUpdates, openUpdatePrs, repoLabel, updatePrBlocker, updateTargets, HELD_KINDS, ignoreFileLines, ignoreRules } from './update-commit.mjs';
 import { createPr } from './platform.mjs';
 import { ciIncludeFindings } from './ci-check.mjs';
@@ -172,6 +172,10 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
   // A hook yad may not write (someone else's, or a hooks folder a tool manages) has no action; say so.
   const gitHookNote = gitHookAdvice(gitHookState(root));
   if (gitHookNote) warn(gitHookNote);
+  // Two entries for one clone (#755): planned and written twice. A warning only.
+  const dups = duplicateRepoEntries(root, readRegistry(root).registry.repos);
+  for (const d of dups) warn(duplicateLine(d));
+  if (dups.length) hand(DUPLICATE_HINT);
   // GitLab runs yad's jobs only when the root CI file includes them (#731): the files above can all be current
   // while no job runs. Offline, as `yad doctor` reads it; `yad ci check` asks GitLab which file it reads.
   for (const f of ciIncludeFindings(root, { planned: fix })) {
