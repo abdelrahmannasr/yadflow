@@ -32346,7 +32346,7 @@ test('E116 doctor: an older backfill-check that reads the approval from the PR i
     // The first E116 copy: its --raw list split into lines with `tr`.
     const rawLine = shipped.split('\n').find((l) => l.includes('--raw -z'));
     const firstCut = `changed="$(git diff --no-renames --raw -z "\${BASE}..HEAD" | tr '\\0' '\\n')"`;
-    for (const [from, to] of [['git ls-tree -r -z --full-tree HEAD', 'true'], ['git cat-file blob', 'cat'], [rawLine, `${firstCut}\n: "$(true`]]) {
+    for (const [from, to] of [['git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}"', 'true'], ['git cat-file blob', 'cat'], [rawLine, `${firstCut}\n: "$(true`]]) {
       const old = shipped.split(from).join(to);
       assert.notEqual(old, shipped);
       put(backend, old);

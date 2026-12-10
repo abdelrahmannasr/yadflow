@@ -160,11 +160,13 @@ bf="$(printf '%s\n' "$specs" | sed -n 's/^[SU] [^ ]* //p' | awk "$FOLD"'{ split(
 # No symlink, no submodule and no second spelling where a feature being backfilled lives (E116). The
 # gate reads PATHS: with a link at `src/<feature>` (or `src`, or inside the feature) the code lives
 # where no path under src/ names it, so every later edit to the link's target passed. Read from the tree
-# at HEAD, on EVERY PR and before the "no src/<feature> changes" PASS — an edit to the target changes no
-# path under src/ at all. Links elsewhere in src/ are not this gate's concern: a code repo may hold real
+# the PR makes, DIFF_TO (#783): the branch tip alone missed a link the base gained after the branch split
+# off. A git older than 2.38 cannot build the merge, so there DIFF_TO is HEAD and that case is still
+# missed. Read on EVERY PR and before the "no src/<feature> changes" PASS — an edit to the target changes
+# no path under src/ at all. Links elsewhere in src/ are not this gate's concern: a code repo may hold real
 # ones. 120000 is a symlink, 160000 a submodule; `-r` lists `src` itself when `src` is the link. When
 # the base hides its specs behind a link (`blind`), every folder under src/ is taken as backfilled here.
-# A second spelling is two spellings of one folder at HEAD at once (`Src/billing/` beside `src/billing/`,
+# A second spelling is two spellings of one folder in that tree at once (`Src/billing/` beside `src/billing/`,
 # or `src/Billing/` beside it): one folder on macOS and Windows, two on Linux CI. A lone `Src/` clashes
 # with nothing, and is read as `src/`.
 # Lists go to awk IN the stream, each line tagged, never through the environment: a list of every
@@ -172,8 +174,8 @@ bf="$(printf '%s\n' "$specs" | sed -n 's/^[SU] [^ ]* //p' | awk "$FOLD"'{ split(
 # failed every PR there (review 2). `tagged T "$list"` prints `T<TAB><line>` for each line that is not
 # empty.
 tagged() { printf '%s\n' "$2" | awk -v t="$1" 'length($0) { print t "\t" $0 }'; }
-head_tree="$(git ls-tree -r -z --full-tree HEAD | tr '\n\0' '?\n')" || {
-  echo "FAIL [backfill]: git could not read the tree at HEAD, so the gate cannot check src/ for links — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
+head_tree="$(git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}" | tr '\n\0' '?\n')" || {
+  echo "FAIL [backfill]: git could not read the tree this PR makes, so the gate cannot check src/ for links — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
   exit 1
 }
 if [ -n "$bf" ] || [ -n "$blind" ]; then
@@ -221,7 +223,7 @@ done)" || {
   echo "FAIL [backfill]: git could not list what this branch changes in '${BASE}' — check the code out again, fresh and with full history (GitHub: actions/checkout with fetch-depth: 0; GitLab: GIT_DEPTH: \"0\"), then run again."
   exit 1
 }
-# The spellings of each src/<feature> folder, on the base and at HEAD: `<top>/<feature>`, once each.
+# The spellings of each src/<feature> folder, on the base and in the merge (head_tree): `<top>/<feature>`, once each.
 spellings() {
   awk "$FOLD"'{ t = index($0, "\t"); if (!t) next; p = substr($0, t + 1); if (fold(p) !~ /^src\/[^\/]+\//) next
     split(p, c, "/"); s = c[1] "/" c[2]; if (!(s in seen)) { seen[s] = 1; print s } }'
@@ -234,9 +236,9 @@ head_sp="$(printf '%s\n' "$head_tree" | spellings)"
 # counts only as a link or a submodule (either side), or when <name> is being backfilled. A deleted
 # symlink or submodule is not a change to the feature: removing the link is how a repo gets out of the
 # refusal above, and the spec's approval may itself be waiting on that PR. For the same reason a file
-# deleted from one spelling of a folder the base held in two, when that spelling is gone at HEAD, is not
+# deleted from one spelling of a folder the base held in two, when that spelling is gone in the merge, is not
 # a change either (review 1): without it, neither removing the twin nor approving the spec could pass.
-# Only while ANOTHER spelling of that folder is still there at HEAD (review 2): deleting both spellings
+# Only while ANOTHER spelling of that folder is still there in the merge (review 2): deleting both spellings
 # deletes the feature, and that is a change to it. (A diff header starts with `:`, so the tags below
 # cannot be mistaken for one.)
 feats="$({ tagged B "$bf"; tagged S "$base_sp"; tagged H "$head_sp"; printf '%s\n' "$changed"; } | awk "$FOLD"'
