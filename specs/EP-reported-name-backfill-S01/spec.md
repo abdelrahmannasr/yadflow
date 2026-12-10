@@ -9,15 +9,18 @@ escape code (for example `ESC ]0;…BEL`, which sets the window title) acts on t
 ## Requirements
 
 - **R1.** Both header lines (the "up to date" line and the bold scope line) print the name through `forTerminal`.
-- **R2.** So do the three other report lines that start with a scope name: `missing → fixed: <scope>/<item>`
-  (printed by `--fix`), the `kept … in <scope>/<item>` note, and the edited-gate warning. The test found the
-  first one; the advisory named only the headers.
+- **R2.** So does every other report line that prints a value from the registry: the lines that start with a
+  scope name (`→ fixed`, `kept … in`, "locally modified" / "not a JSON object", the gate-sync pin warning, the
+  renamed-file warning, the edited-gate warning), the `--open-pr` blocker lines (the repo's path and its
+  `default_branch`), and the three shared-file notes that start with the repo's path. The advisory named only
+  the headers; the test and the code review found the rest.
 - **R3.** Nothing else in the report changes.
 
 ## Tests (`cli/test.mjs`)
 
-A scaffold whose repo name holds `ESC ]0;pwned BEL`: `reconcile` with `fix: false` (the scope has work: the bold
-line) and after `fix: true` (the scope is up to date: the `ok` line). No output holds an ESC or BEL byte, and the cleaned name is shown.
+A scaffold whose repo name holds `ESC ]0;pwned BEL`: `reconcile` with `fix: false` (the bold line), `fix: true`
+(`→ fixed`), `fix: false` again (the `ok` line), and after editing the repo's `checks/spec-link.sh` ("locally
+modified"). No output holds an ESC or BEL byte, and the cleaned name is shown.
 Fails today: both lines print the bytes raw.
 
 <!-- yad:tasks -->

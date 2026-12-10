@@ -145,12 +145,17 @@ test('check: a repo name with an escape code is printed cleaned in the scope hea
   const repos = JSON.parse(fs.readFileSync(reg, 'utf8'));
   repos.repos[0].name = 'back\u001b]0;pwned\u0007end';
   fs.writeFileSync(reg, JSON.stringify(repos));
-  const raw = /[\u001b\u0007]/;
-  // Work to do: the bold scope line. Then up to date: the `ok` line.
-  for (const fix of [false, true, false]) {
+  const raw = (out) => out.includes('\u001b') || out.includes('\u0007');
+  // Work to do: the bold scope line (and `→ fixed` under --fix). Then up to date: the `ok` line. Then a
+  // managed file edited in the repo: the "locally modified" warning, the most common line to name a repo.
+  const edit = () => fs.appendFileSync(path.join(T, 'demo/backend/checks/spec-link.sh'), '# mine\n');
+  for (const [fix, before, says] of [[false, null, null], [true, null, '→ fixed: back ]0;pwned end/'], [false, null, null],
+    [false, edit, 'back ]0;pwned end/checks/spec-link.sh is locally modified']]) {
+    if (before) before();
     const { out } = await captureConsole(() => reconcile(T, { fix }));
     assert.ok(out.includes('back ]0;pwned end'), out);
-    assert.doesNotMatch(out, raw, out);
+    if (says) assert.ok(out.includes(says), out);
+    assert.ok(!raw(out), out);
   }
   fs.rmSync(T, { recursive: true, force: true });
 });
