@@ -137,6 +137,24 @@ test('check --fix installs module + wires repo, then is idempotent', async () =>
   fs.rmSync(T, { recursive: true, force: true });
 });
 
+// GHSA-fwr4-75m3-xgfp: a repo name is read from the committed `.sdlc/repos.json`, so the report's scope
+// header prints it cleaned — an escape code in it would otherwise set the reader's window title.
+test('check: a repo name with an escape code is printed cleaned in the scope header (GHSA-fwr4-75m3-xgfp)', async () => {
+  const { T } = scaffold();
+  const reg = path.join(T, '.sdlc/repos.json');
+  const repos = JSON.parse(fs.readFileSync(reg, 'utf8'));
+  repos.repos[0].name = 'back\u001b]0;pwned\u0007end';
+  fs.writeFileSync(reg, JSON.stringify(repos));
+  const raw = /[\u001b\u0007]/;
+  // Work to do: the bold scope line. Then up to date: the `ok` line.
+  for (const fix of [false, true, false]) {
+    const { out } = await captureConsole(() => reconcile(T, { fix }));
+    assert.ok(out.includes('back ]0;pwned end'), out);
+    assert.doesNotMatch(out, raw, out);
+  }
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
 // E120. `.sdlc/product-link.json` in each connected code repo: where its Product lives. Generated from
 // the Product's own settings (git_url, default_branch); `path` is the team's to change and is kept.
 test('check --fix writes each code repo\'s product-link record, refreshes it, and keeps its path (E120)', async () => {

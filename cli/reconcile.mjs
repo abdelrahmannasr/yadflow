@@ -150,8 +150,8 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
   for (const [scopeName, items] of byScope) {
     const notOk = items.filter((i) => i.status !== 'ok');
     items.forEach((i) => counts[i.status]++);
-    if (notOk.length === 0) { ok(`${scopeName} ${c.dim('— up to date')}`); continue; }
-    log(`  ${c.bold(scopeName)}`);
+    if (notOk.length === 0) { ok(`${forTerminal(scopeName)} ${c.dim('— up to date')}`); continue; }
+    log(`  ${c.bold(forTerminal(scopeName))}`);
     for (const i of notOk) log(`    ${MARK[i.status]}  ${i.item}`);
   }
   for (const g of gaps) warn(g);
@@ -265,7 +265,7 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
     && PRODUCT_PROFILE_GATES.includes(productRel(a.managed.dest)))) {
     const gap = productProfileGap(m.managed.dest);
     if (!gap) continue;
-    warn(`${m.scope}/${productProfileEffect(gap, m.item, `${passing.join(' and ')} ${passing.length > 1 ? 'pass' : 'passes'}`)} — it was edited, so it is kept`);
+    warn(`${forTerminal(m.scope)}/${productProfileEffect(gap, m.item, `${passing.join(' and ')} ${passing.length > 1 ? 'pass' : 'passes'}`)} — it was edited, so it is kept`);
     hand(`${PRODUCT_PROFILE_FIX} (your copy is saved as ${path.basename(m.managed.dest)}${BACKUP_SUFFIX})`);
   }
   for (const m of overwriteLocal ? [] : modified.filter((a) => a.rename)) {
@@ -399,7 +399,7 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
   const keepOwn = (a) => {
     if (!openPr || typeof a.applyKeepingOwn !== 'function') { a.apply(); return a; }
     const kept = a.applyKeepingOwn();
-    if (kept.length) info(`kept ${kept.length} file(s) the template does not have in ${shown(a)}/${a.item} — delete any that an older yadflow shipped`);
+    if (kept.length) info(`kept ${kept.length} file(s) the template does not have in ${forTerminal(shown(a))}/${a.item} — delete any that an older yadflow shipped`);
     return { ...a, paths: a.ownPaths() };
   };
   for (const a of fixable) {
@@ -407,7 +407,7 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
     applied++;
     // A backup means the replaced content was not provably ours (a pre-ledger install, or an edit
     // --overwrite-local was told to discard). Never report that as an ordinary template adoption.
-    info(`${a.status} → fixed: ${shown(a)}/${a.item}${a.replacesLink ? ' (it was a link: yad\'s file replaces it, the link was not followed)' : ''}${a.backup ? ` ${c.yellow(`(previous content saved to ${path.basename(a.backup)})`)}` : ''}`);
+    info(`${a.status} → fixed: ${forTerminal(shown(a))}/${a.item}${a.replacesLink ? ' (it was a link: yad\'s file replaces it, the link was not followed)' : ''}${a.backup ? ` ${c.yellow(`(previous content saved to ${path.basename(a.backup)})`)}` : ''}`);
   }
   if (force) {
     // --force re-copies what is already correct; it deliberately does NOT reach a `modified` file —
