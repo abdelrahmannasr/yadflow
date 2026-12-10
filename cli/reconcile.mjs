@@ -150,8 +150,8 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
   for (const [scopeName, items] of byScope) {
     const notOk = items.filter((i) => i.status !== 'ok');
     items.forEach((i) => counts[i.status]++);
-    if (notOk.length === 0) { ok(`${scopeName} ${c.dim('— up to date')}`); continue; }
-    log(`  ${c.bold(scopeName)}`);
+    if (notOk.length === 0) { ok(`${forTerminal(scopeName)} ${c.dim('— up to date')}`); continue; }
+    log(`  ${c.bold(forTerminal(scopeName))}`);
     for (const i of notOk) log(`    ${MARK[i.status]}  ${i.item}`);
   }
   for (const g of gaps) warn(g);
@@ -227,8 +227,8 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
   for (const m of modified) {
     // The product-link record has no template: it is `modified` only when it is not a JSON object (E120).
     warn(m.item === PRODUCT_LINK
-      ? `${shown(m)}/${m.item} is not a JSON object — left alone (--overwrite-local saves it and writes a new one)`
-      : `${shown(m)}/${m.item} is locally modified — it matches neither the shipped template nor the copy yad wrote`);
+      ? `${forTerminal(shown(m))}/${m.item} is not a JSON object — left alone (--overwrite-local saves it and writes a new one)`
+      : `${forTerminal(shown(m))}/${m.item} is locally modified — it matches neither the shipped template nor the copy yad wrote`);
   }
   // A gate-sync fragment is kept like any other edited file — but it also decides which yadflow CI runs.
   // It trusts a committed version only from its own major (`YAD_MAJOR`), and the version stamp is
@@ -246,7 +246,7 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
     const kept = pinMajorOf(readPlainText(m.managed.dest));
     const ships = pinMajorOf(readPlainText(m.managed.src));
     if (kept === null || ships === null || kept === ships) continue;
-    warn(`${shown(m)}/${m.item} trusts only yadflow ${kept}.x pins, but this release's fragment trusts ${ships}.x — kept as it is, CI will skip the new version stamp and run yadflow@${kept}`);
+    warn(`${forTerminal(shown(m))}/${m.item} trusts only yadflow ${kept}.x pins, but this release's fragment trusts ${ships}.x — kept as it is, CI will skip the new version stamp and run yadflow@${kept}`);
     hand(`re-apply your edit on top of the new fragment, or replace it with \`yad update --overwrite-local\` (your copy is saved beside it as ${path.basename(m.managed.dest)}${BACKUP_SUFFIX})`);
   }
   // A renamed file the team edited (E123): kept under its old name, so say that the rename is half done and
@@ -265,12 +265,12 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
     && PRODUCT_PROFILE_GATES.includes(productRel(a.managed.dest)))) {
     const gap = productProfileGap(m.managed.dest);
     if (!gap) continue;
-    warn(`${m.scope}/${productProfileEffect(gap, m.item, `${passing.join(' and ')} ${passing.length > 1 ? 'pass' : 'passes'}`)} — it was edited, so it is kept`);
+    warn(`${forTerminal(m.scope)}/${productProfileEffect(gap, m.item, `${passing.join(' and ')} ${passing.length > 1 ? 'pass' : 'passes'}`)} — it was edited, so it is kept`);
     hand(`${PRODUCT_PROFILE_FIX} (your copy is saved as ${path.basename(m.managed.dest)}${BACKUP_SUFFIX})`);
   }
   for (const m of overwriteLocal ? [] : modified.filter((a) => a.rename)) {
     const { from, to } = m.rename;
-    warn(`${shown(m)}/${from} was renamed ${to} in this release, but it was edited, so it is kept — ${from.startsWith('.gitlab/') ? 'the root .gitlab-ci.yml goes on including it' : 'it goes on running'} under its old name`);
+    warn(`${forTerminal(shown(m))}/${from} was renamed ${to} in this release, but it was edited, so it is kept — ${from.startsWith('.gitlab/') ? 'the root .gitlab-ci.yml goes on including it' : 'it goes on running'} under its old name`);
     hand(`\`yad update --overwrite-local\` replaces it with ${to} (your copy is saved as ${path.basename(from)}${BACKUP_SUFFIX}); then copy your edits into ${to}`);
   }
   if (modified.length && !overwriteLocal) {
@@ -333,7 +333,7 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
     const row = (r, b) => ({ label: b.label, product: r === root, branch: b.branch ?? null, committed: false, pushed: false, opened: false, pr: null, skipped: true, error: !HELD_KINDS.includes(b.kind), reason: b.kind, hint: b.message });
     if (stop.length) {
       log('');
-      for (const [, b] of stop) fail(`${b.label}: ${b.message}`);
+      for (const [, b] of stop) fail(forTerminal(`${b.label}: ${b.message}`));
       fail(`--open-pr: ${stop.length} repo(s) cannot take the update as a PR/MR now — nothing was written; fix the above, then run it again`);
       process.exitCode = 1;
       const toolbox = toolboxSection(root, toolboxAt);
@@ -342,7 +342,7 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
     }
     held = new Set(checks.filter(([, b]) => b).map(([r]) => r));
     heldRows = checks.filter(([, b]) => b).map(([r, b]) => row(r, b));
-    for (const [, b] of checks) if (b) info(`${b.label}: ${b.message}`);
+    for (const [, b] of checks) if (b) info(forTerminal(`${b.label}: ${b.message}`));
     if (held.size === checks.length) {
       info('every repo\'s update is already merged or on review — nothing written');
       const toolbox = toolboxSection(root, toolboxAt);
@@ -399,7 +399,7 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
   const keepOwn = (a) => {
     if (!openPr || typeof a.applyKeepingOwn !== 'function') { a.apply(); return a; }
     const kept = a.applyKeepingOwn();
-    if (kept.length) info(`kept ${kept.length} file(s) the template does not have in ${shown(a)}/${a.item} — delete any that an older yadflow shipped`);
+    if (kept.length) info(`kept ${kept.length} file(s) the template does not have in ${forTerminal(shown(a))}/${a.item} — delete any that an older yadflow shipped`);
     return { ...a, paths: a.ownPaths() };
   };
   for (const a of fixable) {
@@ -407,7 +407,7 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
     applied++;
     // A backup means the replaced content was not provably ours (a pre-ledger install, or an edit
     // --overwrite-local was told to discard). Never report that as an ordinary template adoption.
-    info(`${a.status} → fixed: ${shown(a)}/${a.item}${a.replacesLink ? ' (it was a link: yad\'s file replaces it, the link was not followed)' : ''}${a.backup ? ` ${c.yellow(`(previous content saved to ${path.basename(a.backup)})`)}` : ''}`);
+    info(`${a.status} → fixed: ${forTerminal(shown(a))}/${a.item}${a.replacesLink ? ' (it was a link: yad\'s file replaces it, the link was not followed)' : ''}${a.backup ? ` ${c.yellow(`(previous content saved to ${path.basename(a.backup)})`)}` : ''}`);
   }
   if (force) {
     // --force re-copies what is already correct; it deliberately does NOT reach a `modified` file —
@@ -469,12 +469,12 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
     };
     const teams = rule && !rule.outside && committedLines().includes(rule.pattern);
     if (teams) {
-      info(`${repoLabel(root, e.a.root)}: ${e.a.shared} is ignored by ${at}, so it stays on each machine; the update leaves it out of the PR/MR`);
+      info(`${forTerminal(repoLabel(root, e.a.root))}: ${e.a.shared} is ignored by ${at}, so it stays on each machine; the update leaves it out of the PR/MR`);
       continue;
     }
     if (rule) {
       const hint = `an ignore rule only this machine has (${at}, \`${rule.pattern}\`${rule.outside ? '' : ', not committed'}) hides ${e.a.shared}, so the update left ${what} out of the PR/MR: remove or narrow that rule, or commit it with \`git add -f ${e.a.shared}\`, through review on a branch of your own`;
-      info(`${repoLabel(root, e.a.root)}: ${hint}`);
+      info(`${forTerminal(repoLabel(root, e.a.root))}: ${hint}`);
       sharedRows.push({ label: repoLabel(root, e.a.root), product: e.a.root === root, branch: null, committed: false, pushed: false, opened: false, pr: null, skipped: true, error: false, reason: k.reason, hint });
       continue;
     }
@@ -484,7 +484,7 @@ export async function reconcile(root, { fix = false, scope = 'all', force = fals
         : !!(ours !== undefined && was !== null && k.same(was, ours));
     if (yadsAlone) { appliedActions.push({ ...e.a, paths: [e.a.shared] }); continue; }
     const hint = `${e.a.shared} has changes that are not committed, so the update left ${what} out of the PR/MR: commit ${e.a.shared} as it now stands, through review on a branch of your own`;
-    info(`${repoLabel(root, e.a.root)}: ${hint}`);
+    info(`${forTerminal(repoLabel(root, e.a.root))}: ${hint}`);
     sharedRows.push({ label: repoLabel(root, e.a.root), product: e.a.root === root, branch: null, committed: false, pushed: false, opened: false, pr: null, skipped: true, error: false, reason: k.reason, hint });
   }
   // Refresh the version stamp and persist only the canonical targets used to build actions. This also
