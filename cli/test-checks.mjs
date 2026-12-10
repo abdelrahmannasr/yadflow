@@ -2210,6 +2210,26 @@ for (const [rel, target, said] of [
   });
 }
 
+test('backfill gate: a link the base gained after the branch split off is read in the merge (#783)', () => {
+  const { T, base } = renameRepo({ 'lib/billing/pay.js': 'pay()\n', 'src/other/o.js': 'o\n', 'specs/backfill/billing/spec.md': backfillSpec(false) });
+  // The PR, cut from `base`, edits only the link's target: no path under src/ changes.
+  git(T, 'switch', '-q', '-c', 'pr');
+  commit(T, 'feat: edit billing behind the link', { 'lib/billing/pay.js': 'pay(2)\n' });
+  // Meanwhile the base gains the link (merged through a route this gate did not see).
+  git(T, 'switch', '-q', '-c', 'landed', base);
+  fs.mkdirSync(path.join(T, 'src'), { recursive: true });
+  fs.symlinkSync('../lib/billing', path.join(T, 'src/billing'));
+  git(T, 'add', '-A');
+  git(T, 'commit', '-q', '-m', 'chore: link it');
+  const landed = git(T, 'rev-parse', 'HEAD').toString().trim();
+  git(T, 'switch', '-q', 'pr');
+  assert.ok(!fs.existsSync(path.join(T, 'src/billing')), 'the branch tip holds no link');
+  const r = runGate(BACKFILL, T, [landed]);
+  assert.equal(r.code, 1, `the merge holds the link, so the edit behind it must fail:\n${r.out}`);
+  assert.ok(r.out.includes('  src/billing (symlink)'), r.out);
+  fs.rmSync(T, { recursive: true, force: true });
+});
+
 test('backfill gate: a submodule where a backfilled feature lives fails (E116)', () => {
   for (const rel of ['src/billing', 'src/billing/vendor']) {
     const { T, base } = renameRepo({ 'src/billing/pay.js': 'pay()\n', 'specs/backfill/billing/spec.md': backfillSpec(true) });
@@ -2520,7 +2540,8 @@ test('backfill gate: a git step that fails says what to change (E116, #384)', ()
   const NEWER = /Git 2\.38 or newer on the runner builds the merge instead and skips this step\./;
   const cases = [
     { fake: [`ls-tree*${base}*) exit 128 ;;`], says: /FAIL \[backfill\]: git could not read the tree of '[0-9a-f]{40}', so the gate cannot tell which features are being backfilled — /, older: false },
-    { fake: ['ls-tree*HEAD*) exit 128 ;;'], says: /FAIL \[backfill\]: git could not read the tree at HEAD, so the gate cannot check src\/ for links — /, older: false },
+    // The tree the PR makes is the merge's (#783), named by its id: every ls-tree but the base's fails.
+    { fake: [`ls-tree*${base}*) ;;`, 'ls-tree*) exit 128 ;;'], says: /FAIL \[backfill\]: git could not read the tree this PR makes, so the gate cannot check src\/ for links — /, older: false },
     { fake: ['"diff --no-renames --raw"*) exit 128 ;;'], says: /FAIL \[backfill\]: git could not list what this branch changes in '[0-9a-f]{40}' — /, older: false },
     // The same line as contract-check's (#380): a merge git could not build is a damaged clone too.
     { fake: ['merge-tree*) exit 2 ;;'], says: /FAIL \[backfill\]: git could not build the merge of this branch into [0-9a-f]{40} \(git merge-tree exit 2\) — /, older: false },
@@ -2546,7 +2567,7 @@ test('backfill-check reads both trees before its first PASS (E116)', () => {
   const src = fs.readFileSync(BACKFILL, 'utf8');
   const code = src.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
   const pass = code.indexOf('PASS [backfill]');
-  for (const read of ['git ls-tree -r -z --full-tree "$BASE"', 'git ls-tree -r -z --full-tree HEAD']) {
+  for (const read of ['git ls-tree -r -z --full-tree "$BASE"', 'git ls-tree -r -z --full-tree "${DIFF_TO:-HEAD}"']) {
     assert.ok(code.indexOf(read) >= 0 && code.indexOf(read) < pass, `${read} before the first PASS`);
   }
   assert.match(code, /git cat-file blob "\$oid"/, 'the spec is read from the base, by the object id its tree names');
