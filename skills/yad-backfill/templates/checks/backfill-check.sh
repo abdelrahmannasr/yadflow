@@ -160,9 +160,10 @@ bf="$(printf '%s\n' "$specs" | sed -n 's/^[SU] [^ ]* //p' | awk "$FOLD"'{ split(
 # No symlink, no submodule and no second spelling where a feature being backfilled lives (E116). The
 # gate reads PATHS: with a link at `src/<feature>` (or `src`, or inside the feature) the code lives
 # where no path under src/ names it, so every later edit to the link's target passed. Read from the tree
-# the PR makes (DIFF_TO: the merge into the base, or HEAD on a git older than 2.38 — the branch tip alone
-# missed a link the base gained after the branch split off, #783), on EVERY PR and before the "no
-# src/<feature> changes" PASS — an edit to the target changes no path under src/ at all. Links elsewhere in src/ are not this gate's concern: a code repo may hold real
+# the PR makes, DIFF_TO (#783): the branch tip alone missed a link the base gained after the branch split
+# off. A git older than 2.38 cannot build the merge, so there DIFF_TO is HEAD and that case is still
+# missed. Read on EVERY PR and before the "no src/<feature> changes" PASS — an edit to the target changes
+# no path under src/ at all. Links elsewhere in src/ are not this gate's concern: a code repo may hold real
 # ones. 120000 is a symlink, 160000 a submodule; `-r` lists `src` itself when `src` is the link. When
 # the base hides its specs behind a link (`blind`), every folder under src/ is taken as backfilled here.
 # A second spelling is two spellings of one folder in that tree at once (`Src/billing/` beside `src/billing/`,
