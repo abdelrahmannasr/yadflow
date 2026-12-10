@@ -149,6 +149,7 @@ test('GitHub public: security goes to a draft advisory, never an issue; a non-se
 });
 
 test('a security finding stays off the tracker when the repo is unknown, internal, or the advisory is refused', async () => {
+  reset(); // a failed earlier test leaves process.exitCode set on Node 18/20
   for (const o of [{ vis: null }, { vis: 'internal' }, { vis: 'public', advisoryFails: true }, { vis: 'public', draftFails: true }]) {
     const T = product(); const p = fake(o);
     await run(T, [SEC()], p);
@@ -208,6 +209,7 @@ test('labels that cannot be made file nothing to the tracker, because the findin
 });
 
 test('--dry-run and a Product that turned it off post nothing', async () => {
+  reset(); // a failed earlier test leaves process.exitCode set on Node 18/20
   const T = product(); const p = fake();
   await run(T, [F()], p, { dryRun: true });
   assert.equal(p.posts.length, 0);

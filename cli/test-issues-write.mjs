@@ -547,6 +547,7 @@ test('E171 review: the after-gate sync updates labels and never closes', async (
 });
 
 test('E171 review: a confidential item is not a failure', async () => {
+  reset(); // a failed earlier test leaves process.exitCode set on Node 18/20
   const T = product();
   fs.writeFileSync(path.join(T, '.sdlc/product.json'), JSON.stringify({ platform: 'gitlab', git_url: 'git@gitlab.com:a/b.git' }));
   await seed(T, 'base');
