@@ -17519,6 +17519,7 @@ test('runCheckpoint commits ONLY the allowlist even when an unrelated file is al
 
 test('runCheckpoint is a clean no-op when nothing changed', async () => {
   const prev = process.exitCode;
+  process.exitCode = undefined; // Node 18/20 set it to 1 when an earlier test fails; this test reads its own
   const T = productForCheckpoint();
   writeBuildLedgers(T, 'EP-a', 'EP-a-S01');
   await grab(() => runCheckpoint(T, {}));
@@ -18047,6 +18048,7 @@ test('runCheckpoint --allow-branch --push pushes the CURRENT branch, never the d
 
 test('runCheckpoint commits cleanly when build-state/ exists but is empty — no pathspec crash (HIGH-3)', async () => {
   const prev = process.exitCode;
+  process.exitCode = undefined; // Node 18/20 set it to 1 when an earlier test fails; this test reads its own
   const T = productForCheckpoint();
   const sdlc = path.join(T, 'epics/EP-a/.sdlc');
   fs.mkdirSync(path.join(sdlc, 'build-state'), { recursive: true }); // empty dir, no story JSON yet
@@ -18449,6 +18451,7 @@ test('shippedStories leaves out a retired story, even one whose status says ship
 
 test('runTidy folds ONLY a shipped story\'s shards, leaves in-progress loose, commits, and is idempotent', async () => {
   const prev = process.exitCode;
+  process.exitCode = undefined; // Node 18/20 set it to 1 when an earlier test fails; this test reads its own
   const T = productWithShards({ 'EP-demo-S01': 'shipped', 'EP-demo-S02': 'in-build' });
   const ep = path.join(T, 'epics/EP-demo');
   await grab(() => runTidy(T, {}));
@@ -18541,6 +18544,7 @@ test('runTidy refuses off the default branch', async () => {
 
 test('runTidy does not crash when a touched epic has only build shards (no trust ledger at all) (Fable HIGH-1)', async () => {
   const prev = process.exitCode;
+  process.exitCode = undefined; // Node 18/20 set it to 1 when an earlier test fails; this test reads its own
   const T = productForCheckpoint();
   const ep = path.join(T, 'epics/EP-demo');
   fs.mkdirSync(path.join(ep, 'stories'), { recursive: true });
