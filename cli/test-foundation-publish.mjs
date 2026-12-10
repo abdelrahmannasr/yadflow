@@ -512,6 +512,7 @@ test('gate ci commits only what it staged: a file a person had staged stays out 
 });
 
 test('a failed read of a merge already on file, or on a read-only run, stays a warning: the run is not failed', async () => {
+  reset(); // a failed earlier test leaves process.exitCode set on Node 18/20
   const { gateSync } = await import('./gate.mjs');
   // The first close's own PR, read again by a later sync: nothing new could be recorded.
   {
