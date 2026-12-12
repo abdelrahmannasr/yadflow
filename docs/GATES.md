@@ -864,19 +864,46 @@ author commits is decided by write access to the repo, not by a list.
   git fails to redo, needs a signature. On older git or in a shallow clone, the gate uses the older
   check instead: the combined diff (`git diff-tree --cc`) must be empty.
 - A commit the catch-up record on the base covers. See [The catch-up record](#the-catch-up-record).
+- GitLab's squash commit, in a push pipeline on GitLab (the check on the default branch after a merge):
+  a warning, and its signature is not required when all three hold. See "Squash and rebase merges" below.
 
-**Squash and rebase merges:** a squash or rebase commit is not a merge commit, so it gets no exemption.
-It needs a signature too, and the platform makes it, so only the platform can sign it. GitHub signs
-its squash commits but not the commits a rebase merge makes. GitLab signs the commits it makes only
-when commit signing is set up for it. Without that, a squash merge fails this check on the default branch after the merge:
-use merge commits instead. See [Which merges the code-repo gates model](branch-protection.md#which-merges-the-code-repo-gates-model).
+**Squash and rebase merges:** a squash or rebase commit is not a merge commit, and the platform makes it,
+so only the platform can sign it. GitHub signs its squash commits but not the commits a rebase merge
+makes: on GitHub, use squash or merge commits. GitLab signs the commits it makes only when commit signing
+is set up for it, which GitLab.com does not offer. So on GitLab, an unsigned squash commit is waived
+(#753) when all three of these hold:
+
+1. **GitLab's record names it.** GitLab's API lists the merge requests of the commit
+   (`GET /projects/:id/repository/commits/:sha/merge_requests`). Exactly one must be merged into the
+   branch being checked, with this commit as its `squash_commit_sha`. Nothing the pusher wrote (the
+   message, the author, the trailers) is read for this, so a commit pushed straight to the branch still
+   fails.
+2. **It holds only that merge request's work.** It has one parent, and git's own merge of the merge
+   request's head into that parent (`git merge-tree --write-tree`) gives exactly its content. The gate
+   fetches the head from `refs/merge-requests/<iid>/head` when the clone does not hold it.
+3. **Every commit it brings in passes this check.** Each commit `git rev-list <parent>..<head>` lists
+   has a verified signature, or is a merge with no content of its own.
+
+Anything else keeps the signature required, and the failure adds a line,
+`-> not accepted as GitLab's squash commit: <reason>`: an API error, no `node` on the runner, a shallow
+clone, git older than 2.38, a head that cannot be fetched, a content that differs, or an unsigned commit
+in the merge request. The squash commit's message stays unsigned text written by whoever merged it: the
+waiver proves the content, not the message.
+
+GitLab's **fast-forward** and **semi-linear** methods need the branch rebased onto the target first.
+GitLab's Rebase button makes unsigned copies of the branch's commits, which then fail point 3: rebase on
+your own machine and sign the commits (`git rebase <target>` with `commit.gpgsign` on), or use the
+"Merge commit" method. See [Which merges the code-repo gates model](branch-protection.md#which-merges-the-code-repo-gates-model).
 
 **Reads:** each commit's verification status, from the platform's API. On GitHub it uses `gh` with
 `GH_TOKEN`; on GitLab, the `GITLAB_TOKEN` (or `SDLC_API_TOKEN`) CI/CD variable with the `read_api` scope.
+For an unsigned commit in a GitLab push pipeline, also the commit's merge requests, with the same
+variable or, without one, the job's own token.
 
 | Message (after `FAIL [verified-commits]: <sha> …`) | What to change |
 |---|---|
 | `signature missing/unverified — sign commits with a GPG or SSH key added to your <platform> account (…). On a pull request branch, re-sign the commits already made: git rebase --exec 'git commit --amend --no-edit -S' <base>, and force-push. On the default branch, do not force-push: revert the commit, then land the change again through a pull request of signed commits.` | As it says; `yad signing check` names what is missing on your machine and your account. On GitLab the message adds: if the commits are signed, set the `GITLAB_TOKEN` variable, because GitLab answers "no signature" and "no access" the same way. In a run on pushed commits (`GITHUB_EVENT_NAME` or `CI_PIPELINE_SOURCE` is `push`, as in the post-merge check on the default branch), a commit that is not a merge also gets one more sentence. On GitHub: `If this is a commit GitHub made by rebase-merging a pull request, GitHub does not sign those …`; use squash or merge commits. On GitLab: `If this is the squash commit GitLab made when it merged a merge request, GitLab may not have signed it …`; set up GitLab's commit signing, or merge without squashing. See "Squash and rebase merges" above. |
+| `  -> not accepted as GitLab's squash commit: <reason>.` (the line after a GitLab `signature missing/unverified` in a push pipeline) | The commit was checked as GitLab's squash commit and one of the three conditions in "Squash and rebase merges" failed; the reason names which. A commit pushed straight to the branch gets `GitLab names no merge request merged into <branch> with it as the squash commit`: land it again through a merge request. For an API error, set the `GITLAB_TOKEN` variable with the `read_api` scope. For an unsigned commit in the merge request, sign it next time; the commit on the default branch stays as it is, so revert it and land the change again. |
 | `— the job could not ask GitHub for the commit's signature (gh api failed). The job needs GH_TOKEN …` | Set `GH_TOKEN: ${{ github.token }}` on the job, as the `yad` workflows do, then run it again. On your own machine, install `gh` and run `gh auth login`. |
 | `unknown platform '<x>' (SDLC_PLATFORM must be github\|gitlab\|none).` | Fix `SDLC_PLATFORM`. |
 
