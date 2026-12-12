@@ -80,11 +80,13 @@ export function sanitizeArgv(argv = []) {
 
 // Build the safe, postable context — the ONLY data that can reach the issue. Reads doctor for tool
 // state but keeps just the booleans, never the raw checks (which carry names + paths).
-export function sanitizeContext(dir, { error = null, argv = process.argv.slice(2) } = {}) {
+// `toolAuthed` is a seam: the default asks the platform CLI (`gh auth status`), which can answer
+// differently from one call to the next.
+export function sanitizeContext(dir, { error = null, argv = process.argv.slice(2), toolAuthed = platformAuthed } = {}) {
   const productConfig = readJSON(productConfigPath(dir), null);
   const platform = productConfig && ['github', 'gitlab'].includes(productConfig.platform) ? productConfig.platform : 'local';
   // Derive tool auth from doctor's checks without keeping any check text.
-  const toolState = (cli, p) => (has(cli) ? (platformAuthed(p) ? 'present + authenticated' : 'present, not authenticated') : 'not installed');
+  const toolState = (cli, p) => (has(cli) ? (toolAuthed(p) ? 'present + authenticated' : 'present, not authenticated') : 'not installed');
   const ctx = {
     version: VERSION,
     node: process.versions.node,
@@ -189,6 +191,8 @@ export async function runReport(dir, opts = {}) {
     asker = ask,
     opener = openUrl,
     authed = () => platformAuthed(UPSTREAM_PLATFORM),
+    // The "gh:" / "glab:" lines of the Environment block. Apart from `authed`, which decides how to file.
+    toolAuthed = platformAuthed,
     argv = process.argv.slice(2),
     // A --json run never prompts, and so never posts (E1): it answers with the payload and the prefilled URL.
     // Nor does a run with no terminal (E158 review 1): an agent's `yad report` would otherwise read its "yes"
@@ -197,7 +201,7 @@ export async function runReport(dir, opts = {}) {
   } = opts;
 
   try {
-    const ctx = sanitizeContext(dir, { error, argv: withoutOwnFlags(argv) });
+    const ctx = sanitizeContext(dir, { error, argv: withoutOwnFlags(argv), toolAuthed });
 
     // Summary — the user's own description (scrubbed for stray paths/urls). Ask if interactive.
     let summary = message ? scrub(message) : '';

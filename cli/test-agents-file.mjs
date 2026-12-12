@@ -1336,7 +1336,9 @@ test('yad report --post posts only the text the preview showed: a matching --con
   const D = tmp();
   try {
     const posted = [];
-    const seams = { searcher: () => ({ ok: true, matches: [] }), interactive: false, opener: () => {}, authed: () => true, filer: (p, repo, payload) => { posted.push(payload); return { ok: true, url: 'https://github.com/x/y/issues/9' }; } };
+    // toolAuthed: a fixed answer, so the preview and the post build the same Environment block. The real
+    // `gh auth status` can answer differently between the two calls, and then the post is refused (flaky).
+    const seams = { searcher: () => ({ ok: true, matches: [] }), interactive: false, opener: () => {}, authed: () => true, toolAuthed: () => true, filer: (p, repo, payload) => { posted.push(payload); return { ok: true, url: 'https://github.com/x/y/issues/9' }; } };
     const preview = await runReport(D, { ...seams, message: 'an idea', kind: 'enhancement', argv: ['report', '-m', 'an idea', '--kind', 'enhancement', '--json'] });
     assert.equal(preview.filed, false);
     assert.equal(posted.length, 0, '--json never posts');
@@ -1508,7 +1510,7 @@ test('a bug report previews and posts the same text: its Command line too', asyn
   const D = tmp();
   try {
     const posted = [];
-    const seams = { searcher: () => ({ ok: true, matches: [] }), interactive: false, opener: () => {}, authed: () => true, filer: (p, repo, payload) => { posted.push(payload); return { ok: true, url: 'u' }; } };
+    const seams = { searcher: () => ({ ok: true, matches: [] }), interactive: false, opener: () => {}, authed: () => true, toolAuthed: () => true, filer: (p, repo, payload) => { posted.push(payload); return { ok: true, url: 'u' }; } };
     const error = Object.assign(new Error('boom'), { code: 'YAD-CLI-001' });
     const preview = await runReport(D, { ...seams, error, message: 'it broke', argv: ['report', '-m', 'it broke', '--json'] });
     const r = await runReport(D, { ...seams, error, message: 'it broke', post: true, confirm: preview.confirm, argv: ['report', '-m', 'it broke', '--post', '--confirm', preview.confirm] });

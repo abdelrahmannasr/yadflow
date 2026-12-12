@@ -252,6 +252,7 @@ test('E173 review: the real yad command reaches every action', async () => {
 });
 
 test('E173 review: GitLab makes an item confidential before a security label, and refuses if it cannot', async () => {
+  reset(); // a failed earlier test leaves process.exitCode set on Node 18/20
   const G = product('gitlab');
   const g = fake('gitlab');
   const ok = await A.runIssuesLabel(G, { ref: '5', type: 'security', json: true, env, runner: g.runner });
@@ -284,6 +285,7 @@ test('E173 review: assign says who it replaced; priority and type are read in an
 });
 
 test('E173 review 2: a public GitLab item that already has the security label is made confidential', async () => {
+  reset(); // a failed earlier test leaves process.exitCode set on Node 18/20
   const G = product('gitlab'); const g = fake('gitlab', { item: { labels: ['security'] } });
   const r = await A.runIssuesLabel(G, { ref: '5', type: 'security', json: true, env, runner: g.runner });
   assert.equal(g.state.confidential, true);
