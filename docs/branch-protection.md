@@ -336,7 +336,7 @@ redone merge prove (below). So:
 
 GitHub signs the squash and merge commits it makes, but not the commits a rebase merge makes: on
 GitHub, use squash or merge commits. GitLab signs the commits it makes only when commit signing is set
-up for it, which GitLab.com does not offer. So on GitLab, `verified-commits` checks an unsigned squash
+up for it, and GitLab.com does not sign its squash commits in a way the check accepts. So on GitLab, `verified-commits` checks an unsigned squash
 commit against GitLab's own record and redoes the merge (#753): it passes when the branch's commits are
 signed, and fails, saying why, when anything does not match. The full conditions are in
 [verified-commits](GATES.md#verified-commits). On GitLab, use the "Merge commit" method, with or without

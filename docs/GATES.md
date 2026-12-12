@@ -870,7 +870,7 @@ author commits is decided by write access to the repo, not by a list.
 **Squash and rebase merges:** a squash or rebase commit is not a merge commit, and the platform makes it,
 so only the platform can sign it. GitHub signs its squash commits but not the commits a rebase merge
 makes: on GitHub, use squash or merge commits. GitLab signs the commits it makes only when commit signing
-is set up for it, which GitLab.com does not offer. So on GitLab, an unsigned squash commit is waived
+is set up for it, and GitLab.com does not sign its squash commits in a way this check accepts. So on GitLab, an unsigned squash commit is waived
 (#753) when all three of these hold:
 
 1. **GitLab's record names it.** GitLab's API lists the merge requests of the commit
@@ -885,7 +885,7 @@ is set up for it, which GitLab.com does not offer. So on GitLab, an unsigned squ
    has a verified signature, or is a merge with no content of its own.
 
 Anything else keeps the signature required, and the failure adds a line,
-`-> not accepted as GitLab's squash commit: <reason>`: an API error, no `node` on the runner, a shallow
+`-> not accepted as GitLab's squash commit: <reason>`: no token, an API error, no `node` on the runner, a shallow
 clone, git older than 2.38, a head that cannot be fetched, a content that differs, or an unsigned commit
 in the merge request. The squash commit's message stays unsigned text written by whoever merged it: the
 waiver proves the content, not the message.
@@ -898,7 +898,7 @@ your own machine and sign the commits (`git rebase <target>` with `commit.gpgsig
 **Reads:** each commit's verification status, from the platform's API. On GitHub it uses `gh` with
 `GH_TOKEN`; on GitLab, the `GITLAB_TOKEN` (or `SDLC_API_TOKEN`) CI/CD variable with the `read_api` scope.
 For an unsigned commit in a GitLab push pipeline, also the commit's merge requests, with the same
-variable or, without one, the job's own token.
+variable. Without it, the squash commit is not waived, and the failure names the missing variable.
 
 | Message (after `FAIL [verified-commits]: <sha> …`) | What to change |
 |---|---|
