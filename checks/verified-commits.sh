@@ -26,6 +26,11 @@
 # off), does the gate use the older test instead: the combined diff (`git diff-tree --cc`) must be
 # empty. An error never waives a merge.
 #
+# GitLab squash-commit exemption (#753): in a GitLab push pipeline, an unsigned squash commit is waived
+# when GitLab's own record names it as the squash commit of a merge request merged into this branch, it
+# holds exactly that merge request's head merged into its parent, and every commit that brings in passes
+# this gate. See gitlab_squash_proven.
+#
 # Degradation is explicit, never silent:
 #   - no GitHub/GitLab remote  -> signature check SKIPPED with a warning (no platform, no badge)
 #   - platform API unreachable -> FAIL closed (a security gate must not pass on a broken check)
@@ -307,6 +312,125 @@ merge_introduces_no_content() {
   [ -z "$out" ]
 }
 
+# ---- GitLab's squash commit (#753) -----------------------------------------------------------------
+# GitLab.com never signs the commits it makes, so after a squash merge the squash commit reaches the default
+# branch unsigned. It is waived only in a push pipeline on GitLab, and only when all of this holds; anything
+# else (a failed call, no node, a shallow clone, git older than 2.38) keeps the signature required:
+#   1. GitLab's own record names it: the commit's merge requests (an endpoint the job token may read) hold
+#      exactly one that is merged into this branch with this commit as its squash_commit_sha. Nothing the
+#      pusher wrote (message, author, trailers) is read for this.
+#   2. It holds only that merge request's work: it has one parent, and git's own merge of the merge request's
+#      head into that parent (`git merge-tree --write-tree`) gives exactly its tree.
+#   3. Each commit that merge brings in (`git rev-list <parent>..<head>`, git's own list, so no API page can
+#      be missed) passes this gate's own rules: a verified signature, or a merge with no content of its own.
+# squash_why says why a commit was not accepted, for the FAIL; squash_iid and squash_n describe a waiver.
+squash_why=''
+squash_iid=''
+squash_n=0
+squash_work=''
+
+# Asks this GitLab's API for projects/<this project>/$1 and writes the answer to $2; 0 on an answer. In CI
+# the token goes to curl in a header file, never on its command line, and only to this GitLab's own API:
+# GITLAB_TOKEN, else SDLC_API_TOKEN, else the job's own token. On a machine, the person's glab.
+gitlab_get() {
+  local code
+  if [ -n "${CI_API_V4_URL:-}" ] && [ -n "${CI_PROJECT_ID:-}" ]; then
+    command -v curl >/dev/null 2>&1 || return 1
+    ( umask 077
+      if [ -n "${GITLAB_TOKEN:-${SDLC_API_TOKEN:-}}" ]; then printf 'PRIVATE-TOKEN: %s\n' "${GITLAB_TOKEN:-${SDLC_API_TOKEN:-}}"
+      else printf 'JOB-TOKEN: %s\n' "${CI_JOB_TOKEN:-}"; fi > "$squash_work/h" ) || return 1
+    code="$(curl -sS --max-time 20 -o "$2" -w '%{http_code}' -H @"$squash_work/h" -- "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/$1" 2>/dev/null)" || code=""
+    rm -f "$squash_work/h"
+    [ "$code" = 200 ]
+  else
+    glab api "projects/:id/$1" > "$2" 2>/dev/null
+  fi
+}
+
+# 0 when the unsigned, non-merge commit $1 is GitLab's squash commit of a merge request whose work passes
+# this gate (see above). Otherwise 1, with squash_why set.
+gitlab_squash_proven() {
+  local sha parents parent head found rc mt mt_out tree list c n
+  sha="$1"
+  squash_why=''; squash_iid=''; squash_n=0
+  if ! command -v node >/dev/null 2>&1; then squash_why="node is not on this runner, so GitLab's answer cannot be read"; return 1; fi
+  if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != false ]; then
+    squash_why="the clone is shallow, so the merge cannot be redone (GitLab: GIT_DEPTH: \"0\")"; return 1
+  fi
+  parents="$(git rev-list --parents -n1 "$sha" 2>/dev/null)" || parents=""
+  # shellcheck disable=SC2086 # word-split on purpose: the commit, then its parents
+  set -- $parents
+  if [ "$#" -ne 2 ]; then squash_why="it does not have exactly one parent"; return 1; fi
+  parent="$2"
+  if [ -z "$squash_work" ]; then
+    squash_work="$(mktemp -d 2>/dev/null)" || squash_work=""
+    if [ -z "$squash_work" ]; then squash_why="this runner has no temp folder to write to"; return 1; fi
+    trap 'rm -rf "$squash_work"' EXIT
+  fi
+  rm -f "$squash_work/mrs.json"
+  if ! gitlab_get "repository/commits/${sha}/merge_requests" "$squash_work/mrs.json"; then
+    squash_why="GitLab's API did not say which merge request made it (in CI the job needs the GITLAB_TOKEN or SDLC_API_TOKEN variable with the read_api scope, or a job token allowed to read the project)"
+    return 1
+  fi
+  rc=0
+  found="$(YAD_SHA="$sha" YAD_BRANCH="${CI_COMMIT_BRANCH:-}" node -e '
+    const fs = require("fs");
+    let a;
+    try { a = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(3); }
+    if (!Array.isArray(a)) process.exit(3);
+    const m = a.filter((x) => x && x.state === "merged" && x.target_branch === process.env.YAD_BRANCH && x.squash_commit_sha === process.env.YAD_SHA);
+    if (m.length === 0) process.exit(4);
+    if (m.length > 1) process.exit(5);
+    const { iid, sha } = m[0];
+    if (!Number.isInteger(iid) || iid < 1 || typeof sha !== "string" || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) process.exit(6);
+    process.stdout.write(`${iid} ${sha}`);
+  ' "$squash_work/mrs.json" 2>/dev/null)" || rc=$?
+  case "$rc" in
+    0) ;;
+    4) squash_why="GitLab names no merge request merged into ${CI_COMMIT_BRANCH:-} with it as the squash commit"; return 1 ;;
+    5) squash_why="GitLab names more than one merge request merged into ${CI_COMMIT_BRANCH:-} with it as the squash commit"; return 1 ;;
+    6) squash_why="GitLab's answer gives no valid merge request number or head commit"; return 1 ;;
+    *) squash_why="GitLab's answer about its merge requests could not be read"; return 1 ;;
+  esac
+  squash_iid="${found%% *}"
+  head="${found#* }"
+  if ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+    git fetch -q --no-tags origin "refs/merge-requests/${squash_iid}/head" >/dev/null 2>&1 || true
+    if ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+      squash_why="the head of merge request !${squash_iid} (${head:0:12}) could not be fetched (refs/merge-requests/${squash_iid}/head)"; return 1
+    fi
+  fi
+  # The same rename settings as the --remerge-diff test above, so config cannot change the answer.
+  mt=0
+  mt_out="$(git -c merge.renames=true -c merge.directoryRenames=conflict merge-tree --write-tree --no-messages "$parent" "$head" 2>/dev/null)" || mt=$?
+  case "$mt" in
+    0) ;;
+    1) squash_why="the head of merge request !${squash_iid} does not merge cleanly into its parent, so its content cannot be compared"; return 1 ;;
+    129) squash_why="this git is older than 2.38 (no git merge-tree --write-tree), so the merge cannot be redone"; return 1 ;;
+    *) squash_why="git could not redo the merge of merge request !${squash_iid} into its parent (git merge-tree exit ${mt})"; return 1 ;;
+  esac
+  tree="$(git rev-parse --verify --quiet "${sha}^{tree}" 2>/dev/null)" || tree=""
+  if [ -z "$tree" ] || [ "${mt_out%%$'\n'*}" != "$tree" ]; then
+    squash_why="its content is not merge request !${squash_iid} merged into its parent: it holds a change of its own"; return 1
+  fi
+  list="$(git rev-list "${parent}..${head}" 2>/dev/null)" || { squash_why="git could not list the commits of merge request !${squash_iid}"; return 1; }
+  if [ -z "$list" ]; then squash_why="merge request !${squash_iid} brings in no commits of its own"; return 1; fi
+  n=0
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    if signature_verified "$c"; then :
+    elif [ "$(git rev-list --parents -n1 "$c" | wc -w | tr -d '[:space:]')" -ge 3 ] && merge_introduces_no_content "$c"; then :
+    else
+      squash_why="commit $(git rev-parse --short "$c") of merge request !${squash_iid} is not signed and verified"; return 1
+    fi
+    n=$((n + 1))
+  done <<SQUASH_LIST
+$list
+SQUASH_LIST
+  squash_n="$n"
+  return 0
+}
+
 rc=0
 while IFS= read -r sha; do
   [ -z "$sha" ] && continue
@@ -317,6 +441,7 @@ while IFS= read -r sha; do
     continue
   fi
   short="$(git rev-parse --short "$sha")"
+  squash_why=''
 
   # A merge commit of two parents whose content is all in its parents may go unsigned — see
   # merge_introduces_no_content. Every other commit, merges with content of their own included, needs
@@ -335,6 +460,10 @@ while IFS= read -r sha; do
       # requiring a signature here would block every routine merge. An evil merge (content of its own)
       # falls through to FAIL below.
       echo "WARN [verified-commits]: ${short} unsigned merge commit — introduces no content of its own (covered by verified parents); signature waived. (Self-hosted GitLab does not sign UI merge commits; on a platform that signs its merges an unsigned content-free merge is unusual but still harmless.)"
+    elif [ "$platform" = gitlab ] && [ "$is_merge" = 0 ] && [ "${CI_PIPELINE_SOURCE:-}" = push ] && [ -n "${CI_COMMIT_BRANCH:-}" ] \
+      && gitlab_squash_proven "$sha"; then
+      # GitLab's squash commit, proven by its own record and a redone merge (#753; see gitlab_squash_proven).
+      echo "WARN [verified-commits]: ${short} unsigned squash commit of merge request !${squash_iid} — GitLab's record names it, it holds exactly that merge request's head merged into its parent, and the ${squash_n} commit(s) it brings in pass this check; signature waived. (GitLab.com does not sign the commits it makes.)"
     else
       if [ "$sig_api_error" = 1 ]; then
         echo "FAIL [verified-commits]: ${short} — the job could not ask GitHub for the commit's signature (gh api failed). The job needs GH_TOKEN set to the workflow's github.token, as the yad workflows set it; then run it again. On your own machine: install gh and run gh auth login."
@@ -352,6 +481,7 @@ while IFS= read -r sha; do
         fi
         if [ "$platform" = gitlab ]; then
           echo "FAIL [verified-commits]: ${short} signature missing/unverified — ${resign} If the commits are signed, the job could not read GitLab's signature API: set a GITLAB_TOKEN (or SDLC_API_TOKEN) CI/CD variable with the read_api scope."
+          [ -z "$squash_why" ] || echo "  -> not accepted as GitLab's squash commit: ${squash_why}."
         else
           echo "FAIL [verified-commits]: ${short} signature missing/unverified — ${resign}"
         fi

@@ -13967,6 +13967,124 @@ test('verified-commits gate: the signature is now the whole gate — a Verified 
   }
 });
 
+test('verified-commits gate: GitLab\'s unsigned squash commit is waived only when GitLab\'s record, a redone merge and signed source commits all prove it (#753)', () => {
+  // GitLab.com never signs the commits it makes. W builds the history: main moves while the branch is open, the
+  // branch merges main once (unsigned, content-free), and main gets the squash commit git's own merge would
+  // make. O is the "GitLab" remote: it holds main and the merge request's head under refs/merge-requests/7/head.
+  // T clones only main, so the gate must fetch the head itself the first time.
+  const W = scaffoldGateRepo(); // on `feature`, main = seed
+  const commit = (cwd, file, body, msg) => { fs.writeFileSync(path.join(cwd, file), body); git(cwd, 'add', '-A'); git(cwd, 'commit', '-q', '-m', msg); return git(cwd, 'rev-parse', 'HEAD').toString().trim(); };
+  git(W, 'checkout', '-q', 'main');
+  commit(W, 'm1.txt', 'm1', 'chore: main moves');
+  git(W, 'checkout', '-q', 'feature');
+  const f1 = commit(W, 'f1.txt', 'f1', 'feat: one');
+  git(W, 'merge', '-q', '--no-ff', '-m', 'Merge main into feature', 'main');
+  const f2 = commit(W, 'f2.txt', 'f2', 'feat: two');
+  const head = f2;
+  git(W, 'checkout', '-q', 'main');
+  commit(W, 'm2.txt', 'm2', 'chore: main moves again');
+  const base = git(W, 'rev-parse', 'HEAD').toString().trim();
+  git(W, 'merge', '-q', '--squash', 'feature');
+  git(W, '-c', 'user.name=GitLab', '-c', 'user.email=gitlab@example.com', 'commit', '-q', '-m', 'feat: the merge request');
+  const sq = git(W, 'rev-parse', 'HEAD').toString().trim();
+  const O = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-vc-origin-'));
+  git(O, 'init', '-q', '--bare');
+  git(W, 'push', '-q', O, 'main', `${head}:refs/merge-requests/7/head`);
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-vc-clone-'));
+  git(T, 'clone', '-q', '--no-local', O, '.'); // --no-local: copy only what main reaches, not O's whole object store
+  assert.throws(() => git(T, 'cat-file', '-e', `${head}^{commit}`), 'the clone does not hold the head yet');
+
+  // A stand-in glab: signatures are verified for the SHAs in GL_VERIFIED; the merge request lookup answers GL_MRS.
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-bin-'));
+  const log = path.join(bin, 'calls');
+  fs.writeFileSync(path.join(bin, 'glab'), `#!/usr/bin/env bash
+echo "$*" >> "${log}"
+case "$2" in
+  */signature) s="\${2%/signature}"; s="\${s##*/}"; case " \${GL_VERIFIED:-} " in *" $s "*) echo '{"verification_status":"verified"}' ;; *) exit 1 ;; esac ;;
+  */merge_requests) [ -z "\${GL_MR_FAIL:-}" ] || exit 1; printf '%s' "\${GL_MRS:-[]}" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  const mr = (o = {}) => ({ iid: 7, state: 'merged', target_branch: 'main', squash_commit_sha: sq, sha: head, ...o });
+  const env = { SDLC_PLATFORM: 'gitlab', CI_API_V4_URL: '', CI_PROJECT_ID: '', CI_PIPELINE_SOURCE: 'push', CI_COMMIT_BRANCH: 'main', GL_VERIFIED: `${f1} ${f2}`, GL_MRS: JSON.stringify([mr()]), PATH: `${bin}:${process.env.PATH}` };
+  const run = (over = {}) => {
+    fs.rmSync(log, { force: true });
+    try { return { code: 0, out: execFileSync('bash', [GATE, base], { cwd: T, env: { ...process.env, ...env, ...over }, stdio: 'pipe' }).toString() }; }
+    catch (e) { return { code: e.status, out: (e.stdout || '').toString() + (e.stderr || '').toString() }; }
+  };
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
+  const short = (s) => git(T, 'rev-parse', '--short', s).toString().trim();
+  const refused = (r, why) => {
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, new RegExp(`FAIL \\[verified-commits\\]: ${short(sq)} signature missing/unverified`), r.out);
+    assert.match(r.out, /If this is the squash commit GitLab made when it merged a merge request/, 'the #773 sentence stays');
+    assert.ok(r.out.includes(`  -> not accepted as GitLab's squash commit: ${why}.`), r.out);
+  };
+  try {
+    // Signed source commits, a moved target, a content-free merge of main inside the branch: waived. The head was
+    // fetched from refs/merge-requests/7/head.
+    let r = run();
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, new RegExp(`WARN \\[verified-commits\\]: ${short(sq)} unsigned squash commit of merge request !7 — GitLab's record names it, .* the 3 commit\\(s\\) it brings in pass this check; signature waived\\.`), r.out);
+    git(T, 'cat-file', '-e', `${head}^{commit}`);
+    assert.match(calls(), new RegExp(`^api projects/:id/repository/commits/${sq}/merge_requests$`, 'm'));
+
+    // Not a push pipeline (the merge request's own pipeline, a run on a machine): GitLab is not asked.
+    r = run({ CI_PIPELINE_SOURCE: 'merge_request_event' });
+    assert.equal(r.code, 1, r.out);
+    assert.doesNotMatch(r.out, /not accepted as GitLab's squash commit/);
+    assert.doesNotMatch(calls(), /merge_requests/);
+    r = run({ CI_COMMIT_BRANCH: '' });
+    assert.equal(r.code, 1, r.out);
+    assert.doesNotMatch(calls(), /merge_requests/);
+
+    // GitLab's record must name it: merged, into this branch, as the squash commit — exactly one.
+    const none = 'GitLab names no merge request merged into main with it as the squash commit';
+    refused(run({ GL_MRS: '[]' }), none); // an unsigned commit pushed straight to main
+    refused(run({ GL_MRS: JSON.stringify([mr({ target_branch: 'release' })]) }), none);
+    refused(run({ GL_MRS: JSON.stringify([mr({ state: 'opened' })]) }), none);
+    refused(run({ GL_MRS: JSON.stringify([mr({ squash_commit_sha: null, merge_commit_sha: sq })]) }), none);
+    refused(run({ GL_MRS: JSON.stringify([mr(), mr({ iid: 8 })]) }), 'GitLab names more than one merge request merged into main with it as the squash commit');
+    refused(run({ GL_MRS: JSON.stringify([mr({ iid: '7; rm' })]) }), "GitLab's answer gives no valid merge request number or head commit");
+    refused(run({ GL_MRS: '{"message":"404 Not found"}' }), "GitLab's answer about its merge requests could not be read");
+    refused(run({ GL_MR_FAIL: '1' }), "GitLab's API did not say which merge request made it (in CI the job needs the GITLAB_TOKEN or SDLC_API_TOKEN variable with the read_api scope, or a job token allowed to read the project)");
+    const nowhere = 'f'.repeat(40);
+    refused(run({ GL_MRS: JSON.stringify([mr({ sha: nowhere })]) }), `the head of merge request !7 (${nowhere.slice(0, 12)}) could not be fetched (refs/merge-requests/7/head)`);
+
+    // Every commit it brings in must pass: an unsigned one is named.
+    refused(run({ GL_VERIFIED: f1 }), `commit ${short(f2)} of merge request !7 is not signed and verified`);
+
+    // A head that is not the one squashed: the content differs.
+    refused(run({ GL_MRS: JSON.stringify([mr({ sha: f1 })]) }), "its content is not merge request !7 merged into its parent: it holds a change of its own");
+
+    // GitHub is unchanged: an unsigned non-merge commit fails, with no squash line.
+    fs.writeFileSync(path.join(bin, 'gh'), '#!/usr/bin/env bash\necho false\n', { mode: 0o755 });
+    r = run({ SDLC_PLATFORM: 'github', GITHUB_EVENT_NAME: 'push' });
+    assert.equal(r.code, 1, r.out);
+    assert.doesNotMatch(r.out, /squash commit of merge request|not accepted as GitLab's squash commit/);
+
+    // In CI the lookup goes through curl to this GitLab's API, the token in a header file, never on curl's command line.
+    fs.writeFileSync(path.join(bin, 'curl'), `#!/usr/bin/env bash
+echo "curl $*" >> "${log}"
+out=""; hdr=""; url=""
+while [ "$#" -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -H) hdr="$2"; shift ;; https://*) url="$1" ;; esac; shift; done
+case "$hdr" in @*) cat "\${hdr#@}" >> "${log}.headers" ;; esac
+if [ -n "$out" ]; then printf '%s' "\${GL_MRS}" > "$out"; printf 200; exit 0; fi
+s="\${url%/signature}"; s="\${s##*/}"
+case " \${GL_VERIFIED:-} " in *" $s "*) echo '{"verification_status":"verified"}' ;; *) exit 22 ;; esac
+`, { mode: 0o755 });
+    fs.rmSync(`${log}.headers`, { force: true });
+    r = run({ CI_API_V4_URL: 'https://gitlab.example.com/api/v4', CI_PROJECT_ID: '42', GITLAB_TOKEN: 's3cret-token' });
+    assert.equal(r.code, 0, r.out);
+    const lookup = calls().split('\n').find((l) => l.includes('/merge_requests'));
+    assert.ok(lookup && lookup.endsWith(`https://gitlab.example.com/api/v4/projects/42/repository/commits/${sq}/merge_requests`), lookup);
+    assert.doesNotMatch(lookup, /s3cret-token/, 'the token is not on the command line');
+    assert.equal(fs.readFileSync(`${log}.headers`, 'utf8'), 'PRIVATE-TOKEN: s3cret-token\n');
+  } finally {
+    for (const d of [W, O, T, bin]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test('verified-commits gate: unresolvable base fails closed', () => {
   const T = scaffoldGateRepo();
   try {
