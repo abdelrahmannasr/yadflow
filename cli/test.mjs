@@ -13991,7 +13991,7 @@ test('verified-commits gate: GitLab\'s unsigned squash commit is waived only whe
   git(O, 'init', '-q', '--bare');
   git(W, 'push', '-q', O, 'main', `${head}:refs/merge-requests/7/head`);
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-vc-clone-'));
-  git(T, 'clone', '-q', '--no-local', O, '.'); // --no-local: copy only what main reaches, not O's whole object store
+  git(T, 'clone', '-q', '--no-local', '-b', 'main', O, '.'); // --no-local: copy only what main reaches; -b: O's HEAD may name master
   git(T, 'config', 'user.name', 'alice');
   git(T, 'config', 'user.email', 'alice@corp.io');
   assert.throws(() => git(T, 'cat-file', '-e', `${head}^{commit}`), 'the clone does not hold the head yet');
