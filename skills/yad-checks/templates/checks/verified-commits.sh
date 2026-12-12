@@ -313,11 +313,10 @@ merge_introduces_no_content() {
 }
 
 # ---- GitLab's squash commit (#753) -----------------------------------------------------------------
-# GitLab.com never signs the commits it makes, so after a squash merge the squash commit reaches the default
-# branch unsigned. It is waived only in a push pipeline on GitLab, and only when all of this holds; anything
+# GitLab signs the commits it makes only when its admin set that up (GitLab.com does not sign its squash commits
+# in a way this gate accepts), so after a squash merge the squash commit reaches the default branch unsigned. It is waived only in a push pipeline on GitLab, and only when all of this holds; anything
 # else (a failed call, no node, a shallow clone, git older than 2.38) keeps the signature required:
-#   1. GitLab's own record names it: the commit's merge requests (an endpoint the job token may read) hold
-#      exactly one that is merged into this branch with this commit as its squash_commit_sha. Nothing the
+#   1. GitLab's own record names it: the commit's merge requests hold exactly one that is merged into this branch with this commit as its squash_commit_sha. Nothing the
 #      pusher wrote (message, author, trailers) is read for this.
 #   2. It holds only that merge request's work: it has one parent, and git's own merge of the merge request's
 #      head into that parent (`git merge-tree --write-tree`) gives exactly its tree.
@@ -330,20 +329,19 @@ squash_n=0
 squash_work=''
 
 # Asks this GitLab's API for projects/<this project>/$1 and writes the answer to $2; 0 on an answer. In CI
-# the token goes to curl in a header file, never on its command line, and only to this GitLab's own API:
-# GITLAB_TOKEN, else SDLC_API_TOKEN, else the job's own token. On a machine, the person's glab.
+# the token (GITLAB_TOKEN, else SDLC_API_TOKEN: the one the signature check needs too) goes to curl in a header
+# file, never on its command line, and only to this GitLab's own API. On a machine, the person's glab. Every
+# command here reads /dev/null, never the main loop's list of commits on stdin.
 gitlab_get() {
   local code
   if [ -n "${CI_API_V4_URL:-}" ] && [ -n "${CI_PROJECT_ID:-}" ]; then
     command -v curl >/dev/null 2>&1 || return 1
-    ( umask 077
-      if [ -n "${GITLAB_TOKEN:-${SDLC_API_TOKEN:-}}" ]; then printf 'PRIVATE-TOKEN: %s\n' "${GITLAB_TOKEN:-${SDLC_API_TOKEN:-}}"
-      else printf 'JOB-TOKEN: %s\n' "${CI_JOB_TOKEN:-}"; fi > "$squash_work/h" ) || return 1
-    code="$(curl -sS --max-time 20 -o "$2" -w '%{http_code}' -H @"$squash_work/h" -- "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/$1" 2>/dev/null)" || code=""
+    ( umask 077; printf 'PRIVATE-TOKEN: %s\n' "${GITLAB_TOKEN:-${SDLC_API_TOKEN:-}}" > "$squash_work/h" ) || return 1
+    code="$(curl -sS --max-time 20 -o "$2" -w '%{http_code}' -H @"$squash_work/h" -- "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/$1" 2>/dev/null </dev/null)" || code=""
     rm -f "$squash_work/h"
     [ "$code" = 200 ]
   else
-    glab api "projects/:id/$1" > "$2" 2>/dev/null
+    glab api "projects/:id/$1" > "$2" 2>/dev/null </dev/null
   fi
 }
 
@@ -368,8 +366,14 @@ gitlab_squash_proven() {
     trap 'rm -rf "$squash_work"' EXIT
   fi
   rm -f "$squash_work/mrs.json"
+  # Without a token the signatures of the merge request's commits cannot be read either (the job token cannot
+  # read them), so say that instead of blaming a commit that may well be signed.
+  if [ -n "${CI_API_V4_URL:-}" ] && [ -n "${CI_PROJECT_ID:-}" ] && [ -z "${GITLAB_TOKEN:-${SDLC_API_TOKEN:-}}" ]; then
+    squash_why="the job has no GITLAB_TOKEN or SDLC_API_TOKEN variable, so GitLab cannot be asked about it or its commits (set one with the read_api scope)"
+    return 1
+  fi
   if ! gitlab_get "repository/commits/${sha}/merge_requests" "$squash_work/mrs.json"; then
-    squash_why="GitLab's API did not say which merge request made it (in CI the job needs the GITLAB_TOKEN or SDLC_API_TOKEN variable with the read_api scope, or a job token allowed to read the project)"
+    squash_why="GitLab's API did not say which merge request made it (in CI the GITLAB_TOKEN or SDLC_API_TOKEN variable needs the read_api scope)"
     return 1
   fi
   rc=0
@@ -384,7 +388,7 @@ gitlab_squash_proven() {
     const { iid, sha } = m[0];
     if (!Number.isInteger(iid) || iid < 1 || typeof sha !== "string" || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) process.exit(6);
     process.stdout.write(`${iid} ${sha}`);
-  ' "$squash_work/mrs.json" 2>/dev/null)" || rc=$?
+  ' "$squash_work/mrs.json" 2>/dev/null </dev/null)" || rc=$?
   case "$rc" in
     0) ;;
     4) squash_why="GitLab names no merge request merged into ${CI_COMMIT_BRANCH:-} with it as the squash commit"; return 1 ;;
@@ -395,7 +399,7 @@ gitlab_squash_proven() {
   squash_iid="${found%% *}"
   head="${found#* }"
   if ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
-    git fetch -q --no-tags origin "refs/merge-requests/${squash_iid}/head" >/dev/null 2>&1 || true
+    git fetch -q --no-tags origin "refs/merge-requests/${squash_iid}/head" >/dev/null 2>&1 </dev/null || true
     if ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
       squash_why="the head of merge request !${squash_iid} (${head:0:12}) could not be fetched (refs/merge-requests/${squash_iid}/head)"; return 1
     fi
@@ -411,7 +415,7 @@ gitlab_squash_proven() {
   esac
   tree="$(git rev-parse --verify --quiet "${sha}^{tree}" 2>/dev/null)" || tree=""
   if [ -z "$tree" ] || [ "${mt_out%%$'\n'*}" != "$tree" ]; then
-    squash_why="its content is not merge request !${squash_iid} merged into its parent: it holds a change of its own"; return 1
+    squash_why="its content is not what merging the head of merge request !${squash_iid} into its parent gives"; return 1
   fi
   list="$(git rev-list "${parent}..${head}" 2>/dev/null)" || { squash_why="git could not list the commits of merge request !${squash_iid}"; return 1; }
   if [ -z "$list" ]; then squash_why="merge request !${squash_iid} brings in no commits of its own"; return 1; fi
@@ -463,7 +467,7 @@ while IFS= read -r sha; do
     elif [ "$platform" = gitlab ] && [ "$is_merge" = 0 ] && [ "${CI_PIPELINE_SOURCE:-}" = push ] && [ -n "${CI_COMMIT_BRANCH:-}" ] \
       && gitlab_squash_proven "$sha"; then
       # GitLab's squash commit, proven by its own record and a redone merge (#753; see gitlab_squash_proven).
-      echo "WARN [verified-commits]: ${short} unsigned squash commit of merge request !${squash_iid} — GitLab's record names it, it holds exactly that merge request's head merged into its parent, and the ${squash_n} commit(s) it brings in pass this check; signature waived. (GitLab.com does not sign the commits it makes.)"
+      echo "WARN [verified-commits]: ${short} unsigned squash commit of merge request !${squash_iid} — GitLab's record names it, it holds exactly that merge request's head merged into its parent, and the ${squash_n} commit(s) it brings in pass this check; signature waived. (GitLab signs the commits it makes only when its admin set that up.)"
     else
       if [ "$sig_api_error" = 1 ]; then
         echo "FAIL [verified-commits]: ${short} — the job could not ask GitHub for the commit's signature (gh api failed). The job needs GH_TOKEN set to the workflow's github.token, as the yad workflows set it; then run it again. On your own machine: install gh and run gh auth login."

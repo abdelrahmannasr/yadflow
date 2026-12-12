@@ -13992,6 +13992,8 @@ test('verified-commits gate: GitLab\'s unsigned squash commit is waived only whe
   git(W, 'push', '-q', O, 'main', `${head}:refs/merge-requests/7/head`);
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-vc-clone-'));
   git(T, 'clone', '-q', '--no-local', O, '.'); // --no-local: copy only what main reaches, not O's whole object store
+  git(T, 'config', 'user.name', 'alice');
+  git(T, 'config', 'user.email', 'alice@corp.io');
   assert.throws(() => git(T, 'cat-file', '-e', `${head}^{commit}`), 'the clone does not hold the head yet');
 
   // A stand-in glab: signatures are verified for the SHAs in GL_VERIFIED; the merge request lookup answers GL_MRS.
@@ -14047,7 +14049,7 @@ esac
     refused(run({ GL_MRS: JSON.stringify([mr(), mr({ iid: 8 })]) }), 'GitLab names more than one merge request merged into main with it as the squash commit');
     refused(run({ GL_MRS: JSON.stringify([mr({ iid: '7; rm' })]) }), "GitLab's answer gives no valid merge request number or head commit");
     refused(run({ GL_MRS: '{"message":"404 Not found"}' }), "GitLab's answer about its merge requests could not be read");
-    refused(run({ GL_MR_FAIL: '1' }), "GitLab's API did not say which merge request made it (in CI the job needs the GITLAB_TOKEN or SDLC_API_TOKEN variable with the read_api scope, or a job token allowed to read the project)");
+    refused(run({ GL_MR_FAIL: '1' }), "GitLab's API did not say which merge request made it (in CI the GITLAB_TOKEN or SDLC_API_TOKEN variable needs the read_api scope)");
     const nowhere = 'f'.repeat(40);
     refused(run({ GL_MRS: JSON.stringify([mr({ sha: nowhere })]) }), `the head of merge request !7 (${nowhere.slice(0, 12)}) could not be fetched (refs/merge-requests/7/head)`);
 
@@ -14055,7 +14057,35 @@ esac
     refused(run({ GL_VERIFIED: f1 }), `commit ${short(f2)} of merge request !7 is not signed and verified`);
 
     // A head that is not the one squashed: the content differs.
-    refused(run({ GL_MRS: JSON.stringify([mr({ sha: f1 })]) }), "its content is not merge request !7 merged into its parent: it holds a change of its own");
+    refused(run({ GL_MRS: JSON.stringify([mr({ sha: f1 })]) }), "its content is not what merging the head of merge request !7 into its parent gives");
+
+    // A range of several commits: the squash commit is waived, and an unsigned commit pushed after it still fails.
+    const direct = commit(T, 'd.txt', 'd', 'fix: pushed straight to main');
+    r = run();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, new RegExp(`WARN \\[verified-commits\\]: ${short(sq)} unsigned squash commit of merge request !7`), r.out);
+    assert.match(r.out, new RegExp(`FAIL \\[verified-commits\\]: ${short(direct)} signature missing/unverified`), r.out);
+    assert.ok(r.out.includes("  -> not accepted as GitLab's squash commit: GitLab names no merge request merged into main with it as the squash commit."), r.out);
+    git(T, 'reset', '-q', '--hard', sq);
+
+    // GitLab's "Merge commit" method with squash: a merge commit of the old main and the squash commit. The merge is
+    // waived as content-free, the squash commit by its proof.
+    git(T, 'checkout', '-q', '--detach', base);
+    git(T, '-c', 'user.name=GitLab', '-c', 'user.email=gitlab@example.com', 'merge', '-q', '--no-ff', '-m', 'Merge branch feature into main', sq);
+    r = run();
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /unsigned merge commit — introduces no content of its own/, r.out);
+    assert.match(r.out, new RegExp(`WARN \\[verified-commits\\]: ${short(sq)} unsigned squash commit of merge request !7`), r.out);
+    // A merge commit with content of its own is never taken for a squash commit, even when GitLab's record names it.
+    fs.writeFileSync(path.join(T, 'evil.txt'), 'smuggled');
+    git(T, 'add', '-A');
+    git(T, 'commit', '-q', '--amend', '--no-edit');
+    const evil = git(T, 'rev-parse', 'HEAD').toString().trim();
+    r = run({ GL_MRS: JSON.stringify([mr({ squash_commit_sha: evil })]) });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, new RegExp(`FAIL \\[verified-commits\\]: ${short(evil)} signature missing/unverified`), r.out);
+    assert.doesNotMatch(r.out, new RegExp(`${short(evil)} unsigned squash commit`), r.out);
+    git(T, 'checkout', '-q', 'main');
 
     // GitHub is unchanged: an unsigned non-merge commit fails, with no squash line.
     fs.writeFileSync(path.join(bin, 'gh'), '#!/usr/bin/env bash\necho false\n', { mode: 0o755 });
@@ -14069,7 +14099,7 @@ echo "curl $*" >> "${log}"
 out=""; hdr=""; url=""
 while [ "$#" -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -H) hdr="$2"; shift ;; https://*) url="$1" ;; esac; shift; done
 case "$hdr" in @*) cat "\${hdr#@}" >> "${log}.headers" ;; esac
-if [ -n "$out" ]; then printf '%s' "\${GL_MRS}" > "$out"; printf 200; exit 0; fi
+if [ -n "$out" ]; then printf '%s' "\${GL_MRS}" > "$out"; printf '%s' "\${GL_CODE:-200}"; exit 0; fi
 s="\${url%/signature}"; s="\${s##*/}"
 case " \${GL_VERIFIED:-} " in *" $s "*) echo '{"verification_status":"verified"}' ;; *) exit 22 ;; esac
 `, { mode: 0o755 });
@@ -14080,6 +14110,14 @@ case " \${GL_VERIFIED:-} " in *" $s "*) echo '{"verification_status":"verified"}
     assert.ok(lookup && lookup.endsWith(`https://gitlab.example.com/api/v4/projects/42/repository/commits/${sq}/merge_requests`), lookup);
     assert.doesNotMatch(lookup, /s3cret-token/, 'the token is not on the command line');
     assert.equal(fs.readFileSync(`${log}.headers`, 'utf8'), 'PRIVATE-TOKEN: s3cret-token\n');
+
+    // A body that looks right with an HTTP error is not an answer.
+    refused(run({ CI_API_V4_URL: 'https://gitlab.example.com/api/v4', CI_PROJECT_ID: '42', GITLAB_TOKEN: 's3cret-token', GL_CODE: '401' }),
+      "GitLab's API did not say which merge request made it (in CI the GITLAB_TOKEN or SDLC_API_TOKEN variable needs the read_api scope)");
+    // No token: the signatures cannot be read either, so the token is named, and GitLab is not asked.
+    r = run({ CI_API_V4_URL: 'https://gitlab.example.com/api/v4', CI_PROJECT_ID: '42', GITLAB_TOKEN: '', SDLC_API_TOKEN: '', CI_JOB_TOKEN: 'job' });
+    refused(r, 'the job has no GITLAB_TOKEN or SDLC_API_TOKEN variable, so GitLab cannot be asked about it or its commits (set one with the read_api scope)');
+    assert.doesNotMatch(calls(), /merge_requests/);
   } finally {
     for (const d of [W, O, T, bin]) fs.rmSync(d, { recursive: true, force: true });
   }
