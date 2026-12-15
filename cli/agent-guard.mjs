@@ -1185,6 +1185,9 @@ const TOO_MUCH_WRITTEN = { allow: false, message: 'yad agent guard: this command
 // shell. Unset for a line read afresh (the top line, or what `bash -c` or `eval` runs). `redir` likewise (#518): the
 // redirect reading of the reading this `$(…)` came from — '' for main's, 'bash' or 'zsh' — or null to read afresh.
 export function agentGuardDecision(line, depth = 0, ends = undefined, redir = null) {
+  // EP-autopilot-S01 R7: a redirect into the Autopilot token, however its path is spelled (`>> $HOME/…`, whose
+  // target the reader below does not follow because it expands). Only refuses more.
+  if (typeof line === 'string' && /(?:>|>>|>\||&>)\s*["']?\S*autopilot-owner\b/.test(line)) return LOCK_REFUSAL;
   if (typeof line === 'string' && line.length > MAX_JUDGED) {
     return { allow: false, message: `yad agent guard: this command is too long to judge (${line.length} characters, more than ${MAX_JUDGED}). Write what it carries to a file with your editor, or run it as separate commands.` };
   }
@@ -1316,8 +1319,38 @@ function judgeReadings(line, depth, ends, inherited = null) {
   }
   return { allow: true };
 }
+// EP-autopilot-S01 (R7): the Autopilot lock is the person's, so an agent may never turn a part of it on, whether
+// the lock is on or off and whether or not a run is going. Two of its parts can be reached from a command line:
+//   - YAD_AUTOPILOT and YAD_AUTOPILOT_RUN, set for a command (`VAR=… cmd`, `env VAR=… cmd`, or a lone `VAR=…`) or
+//     exported (`export|declare|typeset|readonly|local VAR[=…]`), read as the YAD_HOOK_DISABLE check reads them;
+//   - the owner's token file, ~/.config/yadflow/autopilot-owner: named by a program that is not only a reader, or
+//     written through a redirect. Its folder may not be removed or moved either. Reading it stays allowed.
+// The flag in .sdlc/product.json is an edit, which the file-edit hook judges (cli/hook.mjs).
+const AUTOPILOT_VAR = /^YAD_AUTOPILOT(?:_RUN)?(?:=|$)/;
+function autopilotVar(words) {
+  const w = stripPrefix(words);
+  const lead = words.slice(0, words.length - w.length);
+  if (lead.some((x) => /^YAD_AUTOPILOT(?:_RUN)?=/.test(x))) return true;
+  return w.length > 0 && ['export', 'declare', 'typeset', 'readonly', 'local'].includes(w[0]) && w.slice(1).some((x) => AUTOPILOT_VAR.test(x));
+}
+// A path word (no space in it) that ends at the token, or the token's own name alone (`cd …/yadflow && touch autopilot-owner`).
+const TOKEN_WORD = /^(?:\S*\/)?autopilot-owner$/;
+const isTokenWord = (x) => typeof x === 'string' && (TOKEN_WORD.test(x) && (x === 'autopilot-owner' || /(?:^|\/)\.config\/yadflow\/autopilot-owner$/.test(x)));
+const TOKEN_DIR = /^\S*(?:^|\/)\.config\/yadflow\/?$|^\S*(?:^|\/)\.config\/?$/;
+const TOKEN_READERS = new Set(['cat', 'test', '[', 'ls', 'stat', 'head', 'tail', 'less', 'more', 'wc', 'file', 'grep', 'diff', 'cmp', 'realpath', 'readlink', 'echo', 'printf']);
+function tokenWrite(words) {
+  const w = stripPrefix(words);
+  if (!w.length) return false;
+  const prog = programOf(w[0]);
+  if (['rm', 'rmdir', 'mv'].includes(prog) && w.slice(1).some((x) => TOKEN_DIR.test(x))) return true;
+  return !TOKEN_READERS.has(prog) && w.slice(1).some(isTokenWord);
+}
+export const isAutopilotTokenPath = (p) => isTokenWord(p);
+const LOCK_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot lock is the person\'s to turn on or off, never the agent\'s: setting YAD_AUTOPILOT or YAD_AUTOPILOT_RUN, and making, changing or removing ~/.config/yadflow/autopilot-owner, are theirs. Tell the person what you wanted to run and why; they decide.' };
+
 // The four refusals for one part's words.
 function partVerdict(part) {
+  if (autopilotVar(part) || tokenWrite(part)) return LOCK_REFUSAL;
   const args = yadArgs(part);
   if (args) {
     const { words, flags, help } = yadWords(args);
@@ -1882,6 +1915,8 @@ function judgeParts(parts, depth, mode) {
       const v = partVerdict(vw);
       if (!v.allow) return v;
     }
+    // A redirect into the Autopilot token (EP-autopilot-S01 R7): `> ~/.config/yadflow/autopilot-owner`.
+    if ((parts.writes[n] ?? []).some((wr) => isTokenWord(wr.target))) return LOCK_REFUSAL;
     // What this part prints or is fed, for a shell later on the line: as written, with the backslashes double
     // quotes keep (#498 review: `echo "\\'; …" | bash`), and with each `$(…)` read for what it prints.
     // `cat` and `tee` print what they read from a pipe or a `<` file too.

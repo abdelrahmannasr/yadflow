@@ -247,3 +247,64 @@ test('yad help: no Autopilot line with any lock part off; one section with all t
 test('docs/CLI.md and the help with the lock off name no yad auto command', () => {
   assert.doesNotMatch(fs.readFileSync(new URL('../docs/CLI.md', import.meta.url), 'utf8'), /yad auto\b|autopilot/i);
 });
+
+// ---- T06: the guard protects the lock (TC-03, TC-04, part of TC-34 and TC-46) ---------------------------
+
+const { agentGuardDecision } = await import('./agent-guard.mjs');
+const refused = (line) => agentGuardDecision(line).allow === false;
+
+test('guard: setting YAD_AUTOPILOT or YAD_AUTOPILOT_RUN for a command, or exporting it, is refused — always', () => {
+  for (const line of [
+    'YAD_AUTOPILOT=1 yad auto plan issues:engine#1',
+    'YAD_AUTOPILOT=1',
+    'env YAD_AUTOPILOT=1 yad auto status G-x',
+    'env -u HOME YAD_AUTOPILOT_RUN=G-x/r1 yad build step',
+    'export YAD_AUTOPILOT=1',
+    'export YAD_AUTOPILOT',
+    'declare -x YAD_AUTOPILOT_RUN=G-x/r1',
+    'typeset YAD_AUTOPILOT=1',
+    'cd /tmp && YAD_AUTOPILOT=1 node bin/yad.mjs auto plan x',
+    'bash -c "YAD_AUTOPILOT=1 yad auto plan x"',
+  ]) assert.ok(refused(line), line);
+  // Reading it, or naming it in text, is not setting it.
+  for (const line of ['echo $YAD_AUTOPILOT', 'grep -n YAD_AUTOPILOT cli/auto.mjs', 'printenv YAD_AUTOPILOT', 'git log --grep YAD_AUTOPILOT']) {
+    assert.equal(refused(line), false, line);
+  }
+});
+
+test('guard: making, changing or removing the token file is refused, however its path is written; reading it is allowed', () => {
+  for (const line of [
+    'touch ~/.config/yadflow/autopilot-owner',
+    'touch "$HOME/.config/yadflow/autopilot-owner"',
+    'mkdir -p ~/.config/yadflow && touch ~/.config/yadflow/autopilot-owner',
+    'echo x > ~/.config/yadflow/autopilot-owner',
+    'echo x >> $HOME/.config/yadflow/autopilot-owner',
+    'printf x >"${HOME}/.config/yadflow/autopilot-owner"',
+    ': > /Users/someone/.config/yadflow/autopilot-owner',
+    'cp /tmp/t ~/.config/yadflow/autopilot-owner',
+    'ln -s /tmp/t ~/.config/yadflow/autopilot-owner',
+    'install -m 600 /dev/null ~/.config/yadflow/autopilot-owner',
+    'tee ~/.config/yadflow/autopilot-owner < /dev/null',
+    'rm ~/.config/yadflow/autopilot-owner',
+    'rm -rf ~/.config/yadflow',
+    'mv ~/.config/yadflow /tmp/x',
+    'cd ~/.config/yadflow && touch autopilot-owner',
+  ]) assert.ok(refused(line), line);
+  for (const line of [
+    'cat ~/.config/yadflow/autopilot-owner',
+    'test -e ~/.config/yadflow/autopilot-owner',
+    'ls -la ~/.config/yadflow',
+    'cat ~/.config/yadflow/autopilot-owner > /tmp/copy',
+    'git commit -m "docs: the token is ~/.config/yadflow/autopilot-owner"',
+    'echo hi > notes.md',
+  ]) assert.equal(refused(line), false, line);
+});
+
+test('guard: yad auto choose and yad auto stop --clear are the person\'s; the other actions run', () => {
+  assert.ok(refused('yad auto choose G-x --track classic'));
+  assert.ok(refused('npx -y yadflow@4 auto choose G-x --track autopilot --scenario autopilot/balanced/k2'));
+  assert.ok(refused('yad auto stop --clear'));
+  for (const line of ['yad auto stop', 'yad auto stop --reason test', 'yad auto status G-x', 'yad auto plan issues:engine#1 --json', 'yad auto calibrate']) {
+    assert.equal(refused(line), false, line);
+  }
+});
