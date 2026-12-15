@@ -1336,10 +1336,11 @@ function autopilotVar(words) {
   return w.length > 0 && ['export', 'declare', 'typeset', 'readonly', 'local'].includes(w[0]) && w.slice(1).some((x) => AUTOPILOT_VAR.test(x));
 }
 // A word whose last path part is the token's name, however the path to it is written (`./autopilot-owner`,
-// `yadflow/autopilot-owner`, `$HOME/.config/yadflow/autopilot-owner`).
-const isTokenWord = (x) => typeof x === 'string' && !/\s/.test(x) && /(?:^|\/)autopilot-owner\/?$/.test(x.replace(/["']/g, ''));
+// `yadflow/autopilot-owner`, `$HOME/.config/yadflow/autopilot-owner`), in any case: the default macOS file system
+// (APFS) finds `AUTOPILOT-OWNER` as the token (EP-autopilot-S07 review).
+const isTokenWord = (x) => typeof x === 'string' && !/\s/.test(x) && /(?:^|\/)autopilot-owner\/?$/i.test(x.replace(/["']/g, ''));
 // The token's folder, or the one above it: removing, moving, linking or copying over either swaps the token.
-const TOKEN_DIR = /^\S*(?:^|\/)\.config(?:\/yadflow)?\/?$/;
+const TOKEN_DIR = /^\S*(?:^|\/)\.config(?:\/yadflow)?\/?$/i;
 // The programs that write, move, link or remove a file they name. Any other program may name the token (a search,
 // a read, a commit message): refusing those would stop ordinary work on this very feature.
 const TOKEN_WRITERS = new Set(['touch', 'cp', 'mv', 'ln', 'install', 'tee', 'dd', 'truncate', 'rm', 'rmdir', 'unlink', 'chmod', 'chown', 'mkfifo', 'mknod',
@@ -1355,17 +1356,17 @@ function tokenWrite(words) {
 // however its path is spelled; an interpreter one-liner that names the token or sets YAD_AUTOPILOT; a write of
 // YAD_AUTOPILOT=… to any file (a shell profile, .envrc), which turns it on for later commands; and a shell write to
 // the Product settings (`sed -i`, `jq … > t && mv t …`) on a line that names `autopilot`.
-const TOKEN_REDIRECT = /(?:>|>>|>\||&>)\s*["']?\S*?(?:^|\/)autopilot-owner(?=$|[\s;|&)'"])/;
+const TOKEN_REDIRECT = /(?:>|>>|>\||&>)\s*["']?\S*?(?:^|\/)autopilot-owner(?=$|[\s;|&)'"])/i;
 const SETS_VAR = /YAD_AUTOPILOT(?:_RUN)?=/;
 const WRITES_FILE = /(?:^|[^<>&|0-9])(?:>|>>|>\|)\s*\S|\btee\b|\bsed\s+(?:-[^\s]*\s+)*-i|\bperl\s+(?:-[^\s]*\s+)*-[^\s]*i/;
 const ONE_LINER = /\b(?:node|python3?|perl|ruby|deno|bun|osascript)\b[^;&|]*\s-(?:e|c|-eval|p)\b/;
 // The Product settings under both of their names (PROJECT_FILES), as one pattern.
 const SETTINGS_NAMES = [PROJECT_FILES.productConfig, PROJECT_FILES.productConfigLegacy].map((f) => f.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|');
-const SETTINGS_FILE = new RegExp(`(?:${SETTINGS_NAMES})`);
-const SHELL_WRITE = new RegExp(String.raw`\bsed\s+(?:-[^\s]*\s+)*-i|\bperl\s+(?:-[^\s]*\s+)*-[^\s]*i|(?:^|[^<>&|0-9])(?:>|>>|>\|)\s*\S*(?:${SETTINGS_NAMES})|\b(?:mv|cp|install|tee|dd|rsync)\b[^;&|]*(?:${SETTINGS_NAMES})`);
+const SETTINGS_FILE = new RegExp(`(?:${SETTINGS_NAMES})`, 'i');
+const SHELL_WRITE = new RegExp(String.raw`\bsed\s+(?:-[^\s]*\s+)*-i|\bperl\s+(?:-[^\s]*\s+)*-[^\s]*i|(?:^|[^<>&|0-9])(?:>|>>|>\|)\s*\S*(?:${SETTINGS_NAMES})|\b(?:mv|cp|install|tee|dd|rsync)\b[^;&|]*(?:${SETTINGS_NAMES})`, 'i');
 function lockLine(line) {
   if (TOKEN_REDIRECT.test(line)) return true;
-  if (ONE_LINER.test(line) && (/autopilot-owner/.test(line) || SETS_VAR.test(line) || (SETTINGS_FILE.test(line) && /autopilot/.test(line)))) return true;
+  if (ONE_LINER.test(line) && (/autopilot-owner/i.test(line) || SETS_VAR.test(line) || (SETTINGS_FILE.test(line) && /autopilot/.test(line)))) return true;
   if (SETS_VAR.test(line) && WRITES_FILE.test(line)) return true;
   return SETTINGS_FILE.test(line) && /autopilot/.test(line) && SHELL_WRITE.test(line);
 }
@@ -1377,24 +1378,39 @@ export const isAutopilotTokenPath = (p) => isTokenWord(p);
 // Reading it, and text that only names it (a commit message), pass. `yad auto stop` writes it as the command it
 // is; `yad auto stop --clear` is refused by its human-only class.
 const STOP_NAME = 'yad-autopilot-stop';
+// In any case: APFS finds `YAD-AUTOPILOT-STOP` as the stop file.
 function isStopWord(x) {
   if (typeof x !== 'string') return false;
   const last = x.replace(/["']/g, '').replace(/\/+$/, '').split('/').pop();
-  if (last === STOP_NAME) return true;
+  if (last.toLowerCase() === STOP_NAME) return true;
   // A glob counts when it could match the name and spells some of it (`yad-*`, `*-stop`), not a bare `*`.
   if (!/[*?[]/.test(last) || last.replace(/[*?[\]]/g, '').length < 3) return false;
-  const re = new RegExp(`^${last.replace(/[\\^$.+(){}|]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
+  const re = new RegExp(`^${last.replace(/[\\^$.+(){}|]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
   try { return re.test(STOP_NAME); } catch { return true; }
 }
+// `find` options that name what it matches, and the actions that delete or run a program on each match.
+const FIND_NAMES = new Set(['-name', '-iname', '-path', '-ipath', '-wholename', '-iwholename', '-regex', '-iregex']);
+const FIND_ACTS = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir']);
 function stopWrite(words) {
   const w = stripPrefix(words);
-  if (!w.length || !TOKEN_WRITERS.has(programOf(w[0]))) return false;
+  if (!w.length) return false;
+  const prog = programOf(w[0]);
+  // Deletion by search: `find .git -name 'yad-*' -delete`, `find . -iname YAD-AUTOPILOT-STOP -exec rm {} +`.
+  if (prog === 'find') {
+    const names = w.some((x, i) => FIND_NAMES.has(x) && i + 1 < w.length && (isStopWord(w[i + 1]) || String(w[i + 1]).toLowerCase().includes(STOP_NAME)));
+    return names && w.some((x) => FIND_ACTS.has(x));
+  }
+  if (!TOKEN_WRITERS.has(prog)) return false;
   return w.slice(1).some(isStopWord);
 }
-const STOP_REDIRECT = /(?:>|>>|>\||&>)\s*["']?\S*?yad-autopilot-stop(?=$|[\s;|&)'"])/;
-const STOP_VAR = /(?:^|[\s;&|(])[A-Za-z_]\w*=[^;&|\n]*yad-autopilot-stop/;
+const STOP_REDIRECT = /(?:>|>>|>\||&>)\s*["']?\S*?yad-autopilot-stop(?=$|[\s;|&)'"])/i;
+const STOP_VAR = /(?:^|[\s;&|(])[A-Za-z_]\w*=[^;&|\n]*yad-autopilot-stop/i;
 const STOP_WRITER = /(?:^|[\s;&|(])(?:rm|unlink|mv|cp|ln|tee|truncate|touch|install|dd|rsync)\s/;
-const stopLine = (line) => line.includes(STOP_NAME) && (STOP_REDIRECT.test(line) || ONE_LINER.test(line) || (STOP_VAR.test(line) && STOP_WRITER.test(line)));
+// `xargs` handed a writer on a line that names the stop file, or a glob matching it (`find … | xargs rm`).
+const XARGS_WRITER = /\bxargs\b[^;&|]*?\s(?:rm|unlink|mv|cp|ln|tee|truncate|touch|install|dd|rsync)\b/;
+const namesStop = (line) => line.toLowerCase().includes(STOP_NAME) || line.split(/[\s=]+/).some(isStopWord);
+const stopLine = (line) => namesStop(line) && (STOP_REDIRECT.test(line) || (line.toLowerCase().includes(STOP_NAME) && ONE_LINER.test(line))
+  || XARGS_WRITER.test(line) || (STOP_VAR.test(line) && STOP_WRITER.test(line)));
 const STOP_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot stop is the person\'s to clear, never the agent\'s: writing, moving or removing this clone\'s stop file (<git common dir>/yad-autopilot-stop) and `yad auto stop --clear` are theirs. `yad auto stop` (to stop) is fine. Tell the person what you wanted to run and why; they decide.' };
 // EP-autopilot-S07 (R9, architecture D3): inside an Autopilot run (the lock on and YAD_AUTOPILOT_RUN set in the
 // hook's own environment, worked out by cli/hook.mjs and handed to the worker), an agent may not turn the

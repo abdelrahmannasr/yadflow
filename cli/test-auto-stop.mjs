@@ -380,6 +380,17 @@ const STOP_WRITES = [
   'python3 -c "import os; os.remove(\'.git/yad-autopilot-stop\')"',
   'bash -c "rm .git/yad-autopilot-stop"',
   'f="$(git rev-parse --git-common-dir)/yad-autopilot-stop"; rm "$f"',
+  // Any case: APFS finds these as the stop file.
+  'rm .git/YAD-AUTOPILOT-STOP',
+  'echo {} > .git/Yad-Autopilot-Stop',
+  'rm .git/YAD-*',
+  'node -e "x" .git/YAD-AUTOPILOT-STOP',
+  // Deletion by search.
+  'find .git -name yad-autopilot-stop -delete',
+  'find .git -iname "YAD-*" -exec rm {} +',
+  'find . -path "*/yad-autopilot-stop" -execdir rm {} \\;',
+  'find .git -name "yad-*" | xargs rm',
+  'ls .git/yad-autopilot-stop | xargs rm -f',
 ];
 
 // TC-46
@@ -403,7 +414,9 @@ test('guard: a write or delete of the stop file and `yad auto stop --clear` are 
       // Never refused for the stop file: reading it, naming it in text, stopping.
       for (const line of ['cat .git/yad-autopilot-stop', 'test -e "$(git rev-parse --git-common-dir)/yad-autopilot-stop"', 'ls -la .git',
         'grep -rn yad-autopilot-stop cli', 'git commit -m "docs: the stop file is .git/yad-autopilot-stop"', 'F=.git/yad-autopilot-stop; cat "$F"',
-        'yad auto stop', 'yad auto stop --reason test', 'yad kill --reason test', 'rm -rf build/*', 'rm *.tmp', 'yad unkill --help']) {
+        'yad auto stop', 'yad auto stop --reason test', 'yad kill --reason test', 'rm -rf build/*', 'rm *.tmp', 'yad unkill --help',
+        'cat .git/YAD-AUTOPILOT-STOP', 'find .git -name yad-autopilot-stop', 'find .git -name yad-autopilot-stop -print', 'find . -name "*.tmp" -delete',
+        'ls | xargs rm', 'git ls-files | xargs grep yad-autopilot-stop']) {
         assert.equal(refused(line), false, `${where}: ${line}`);
       }
     }
@@ -412,6 +425,14 @@ test('guard: a write or delete of the stop file and `yad auto stop --clear` are 
     setGuardInRun(true);
     assert.match(agentGuardDecision('yad unkill').message, /inside an Autopilot run/);
   } finally { setGuardInRun(was); }
+});
+
+test('guard: the S01 token checks match the token in any case too (APFS)', () => {
+  for (const line of ['rm ~/.config/yadflow/AUTOPILOT-OWNER', 'touch ~/.config/yadflow/Autopilot-Owner', 'echo > ~/.config/yadflow/AUTOPILOT-OWNER',
+    'rm -rf ~/.CONFIG/yadflow', 'mv ~/.Config/YadFlow /tmp/x', 'node -e "x" ~/.config/yadflow/AUTOPILOT-OWNER']) {
+    assert.equal(refused(line), true, line);
+  }
+  for (const line of ['cat ~/.config/yadflow/AUTOPILOT-OWNER', 'test -e ~/.config/yadflow/Autopilot-Owner']) assert.equal(refused(line), false, line);
 });
 
 test('guard: setGuardInRun takes only `true` as on', () => {
