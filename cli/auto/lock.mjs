@@ -79,8 +79,9 @@ function readStopFile(p) {
 
 // Whether Autopilot is stopped here, and by what: this clone's stop file first, then the committed kill switch
 // (.sdlc/automation.json, read as classic reads it). → { stopped, source: 'file'|'kill'|null, reason, date, path }.
-export function stopState(root) {
-  const p = stopFilePath(root);
+// `knownPath`: the stop file's path when the caller already has it from stopFilePath(root), to spare a second git call.
+export function stopState(root, knownPath) {
+  const p = knownPath === undefined ? stopFilePath(root) : knownPath;
   const file = p ? readStopFile(p) : null;
   if (file) return { stopped: true, source: 'file', reason: file.reason, date: file.date, path: p };
   const automation = root ? loadAutomation(root) : null;

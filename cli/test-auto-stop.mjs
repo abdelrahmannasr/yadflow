@@ -520,3 +520,13 @@ test('runAuto stop --clear: a folder or a link at the stop file is removed (the 
     assert.equal(fs.existsSync(target), true);
   } finally { s.done(); }
 });
+
+test('stopState: a path the caller already has is used as given (no second git call)', () => {
+  const s = sandbox();
+  try {
+    const other = path.join(s.T, 'given-stop');
+    fs.writeFileSync(other, JSON.stringify({ on: true, reason: 'given', date: '2026-12-16' }));
+    assert.deepEqual(stopState(s.root, other), { stopped: true, source: 'file', reason: 'given', date: '2026-12-16', path: other });
+    assert.equal(stopState(s.root).stopped, false, 'without it, the clone\'s own file');
+  } finally { s.done(); }
+});

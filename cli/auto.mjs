@@ -75,7 +75,7 @@ function runStop(root, { reason = null, clear = false, today, json }) {
     const why = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
     writeFileAtomic(p, `${JSON.stringify({ on: true, reason: why, date: today ?? new Date().toISOString().slice(0, 10) })}\n`, { within: path.dirname(p) });
   }
-  const state = stopState(root);
+  const state = stopState(root, p);
   if (json) return emitJSON({ ok: true, stopped: state.stopped, path: p, source: state.source, reason: state.reason, date: state.date });
   log(state.stopped ? c.yellow(stoppedLine(state)) : c.green('Autopilot is no longer stopped on this clone.'));
   log(c.dim(`  stop file: ${p}${clear ? ' (removed)' : ''}`));
