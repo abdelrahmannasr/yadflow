@@ -308,3 +308,43 @@ test('guard: yad auto choose and yad auto stop --clear are the person\'s; the ot
     assert.equal(refused(line), false, line);
   }
 });
+
+// ---- T07: the file-edit hook protects the flag and the token (TC-05, R8) --------------------------------
+
+const { autopilotEditVerdict } = await import('./hook.mjs');
+
+test('file-edit hook: an edit that adds, removes or changes "autopilot" in the Product settings is refused; one that leaves it passes', () => {
+  const s = sandbox({ flag: false });
+  try {
+    const file = path.join(s.root, '.sdlc', 'product.json');
+    const before = fs.readFileSync(file, 'utf8');
+    const v = (tool_input, tool_name = 'Edit') => autopilotEditVerdict({ tool_name, tool_input: { file_path: file, ...tool_input }, cwd: s.root }, [], { home: s.home }).allow;
+    // Write: the whole new text.
+    assert.equal(v({ content: before.replace('"autopilot":false', '"autopilot":true') }, 'Write'), false, 'Write turns it on');
+    assert.equal(v({ content: JSON.stringify({ name: 'Orchard', platform: null }) }, 'Write'), false, 'Write removes it');
+    assert.equal(v({ content: before.replace('Orchard', 'Grove') }, 'Write'), true, 'Write of another key');
+    // Edit and MultiEdit, on the file as it is.
+    assert.equal(v({ old_string: '"autopilot":false', new_string: '"autopilot":true' }), false, 'Edit');
+    assert.equal(v({ old_string: '"platform":null', new_string: '"platform":null,"autopilot":true' }), true, 'a second "autopilot" before the first leaves the value JSON reads (the last) as it was');
+    assert.equal(v({ old_string: 'Orchard', new_string: 'Grove' }), true, 'Edit of another key');
+    assert.equal(v({ edits: [{ old_string: 'Orchard', new_string: 'Grove' }, { old_string: 'false', new_string: '"yes"' }] }, 'MultiEdit'), false, 'MultiEdit');
+    // The legacy name, and a settings file not yet made.
+    const legacy = path.join(s.root, '.sdlc', 'hub.json');
+    assert.equal(autopilotEditVerdict({ tool_name: 'Write', tool_input: { file_path: legacy, content: '{"autopilot":true}' } }, [], { home: s.home }).allow, false, 'hub.json, new');
+    // A product.json not under .sdlc is not the settings.
+    assert.equal(autopilotEditVerdict({ tool_name: 'Write', tool_input: { file_path: path.join(s.root, 'product.json'), content: '{"autopilot":true}' } }, [], { home: s.home }).allow, true);
+  } finally { s.done(); }
+});
+
+test('file-edit hook: any write to the token file is refused, by its full path, by ~ or relative to the cwd', () => {
+  const s = sandbox();
+  try {
+    const tok = tokenPath(s.home);
+    for (const [file_path, cwd] of [[tok, s.root], ['~/.config/yadflow/autopilot-owner', s.root], ['.config/yadflow/autopilot-owner', s.home]]) {
+      const r = autopilotEditVerdict({ tool_name: 'Write', tool_input: { file_path, content: '' }, cwd }, [], { home: s.home });
+      assert.equal(r.allow, false, file_path);
+      assert.match(r.message, /Autopilot lock is the person's/);
+    }
+    assert.equal(autopilotEditVerdict({ tool_name: 'Write', tool_input: { file_path: path.join(s.home, 'notes.md'), content: '' } }, [], { home: s.home }).allow, true);
+  } finally { s.done(); }
+});

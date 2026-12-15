@@ -26,12 +26,13 @@ import { spawnSync } from 'node:child_process';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { Worker } from 'node:worker_threads';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { note, readJSON, run } from './lib.mjs';
 import { isVerifiedLedger, mirrorDrift, productConfigPath, HOOK_PROJECT_DIR_ENVS, PROJECT_FILES } from './manifest.mjs';
 import { DISCOVERY_EPIC, FOUNDATION_DIR, FOUNDATION_EPIC } from './epic-state.mjs';
-import { payloadCommand, isCursorPayload, JUDGE_BUDGET_MS } from './agent-guard.mjs';
+import { payloadCommand, isCursorPayload, JUDGE_BUDGET_MS, isAutopilotTokenPath } from './agent-guard.mjs';
 
 // The CI-owned files, exactly as `templates/checks/ledger-guard.sh` lists them. NOT `contract-lock.json`
 // (artifact-side: the architect commits it with the architecture) and NOT `change.json` — both are a
@@ -608,6 +609,52 @@ const isReadOnlyCall = (payload) => {
   return typeof name === 'string' && READ_ONLY_TOOLS.has(name.toLowerCase());
 };
 
+// EP-autopilot-S01 (R8): the Autopilot lock is the person's, so an agent's file edit may neither touch the owner's
+// token (~/.config/yadflow/autopilot-owner) nor change the `autopilot` key of a Product's settings file
+// (.sdlc/product.json or .sdlc/hub.json). Judged in every Product, verified or not, before the ledger rules.
+// An edit to the settings that leaves `autopilot` as it was passes. When the new text cannot be worked out (a
+// tool this code does not know), the edit passes, as a read-only guess would (a false deny is worse here); the
+// guard on commands and the lock's other two parts still hold.
+export const AUTOPILOT_EDIT_DENY = 'yad ledger guard: the Autopilot lock is the person\'s to turn on or off, never the agent\'s: the `autopilot` key of .sdlc/product.json and the file ~/.config/yadflow/autopilot-owner are theirs to change. Tell the person what you wanted to change and why; they decide.';
+const isSettingsFile = (abs) => /^(product|hub)\.json$/.test(path.basename(abs)) && path.basename(path.dirname(abs)) === '.sdlc';
+// The `autopilot` value a settings text holds, as one comparable string: from the JSON when it parses, else from
+// the text itself (a half-written file still says what it sets). `undefined` when it holds none.
+function autopilotValue(text) {
+  if (typeof text !== 'string') return undefined;
+  try {
+    const o = JSON.parse(text);
+    if (o && typeof o === 'object' && !Array.isArray(o)) return Object.hasOwn(o, 'autopilot') ? JSON.stringify(o.autopilot) : undefined;
+  } catch { /* read from the text below */ }
+  return /"autopilot"\s*:\s*([^,}\s]+)/.exec(text)?.[1];
+}
+// The file's text after the tool call, or null when it cannot be told.
+function textAfter(input, before) {
+  if (typeof input?.content === 'string') return input.content;
+  const one = (text, e) => {
+    if (typeof e?.old_string !== 'string' || typeof e?.new_string !== 'string' || text === null) return null;
+    if (e.old_string === '') return e.new_string;
+    return e.replace_all ? text.split(e.old_string).join(e.new_string) : text.replace(e.old_string, () => e.new_string);
+  };
+  if (Array.isArray(input?.edits)) return input.edits.reduce((t, e) => one(t, e), before ?? '');
+  if (typeof input?.old_string === 'string') return one(before ?? '', input);
+  return null;
+}
+export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() } = {}) {
+  const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+  const token = path.join(home, '.config', 'yadflow', 'autopilot-owner');
+  for (const p of [...new Set([...payloadPaths(payload), ...paths])]) {
+    const abs = path.resolve(cwd, p.replace(/^~(?=\/|$)/, home));
+    if (abs === token || isAutopilotTokenPath(p)) return { allow: false, message: AUTOPILOT_EDIT_DENY };
+    if (!isSettingsFile(abs)) continue;
+    let before = null;
+    try { before = fs.readFileSync(abs, 'utf8'); } catch { /* a new file: nothing before */ }
+    const after = textAfter(payload?.tool_input, before);
+    if (after === null) continue;
+    if (autopilotValue(before) !== autopilotValue(after)) return { allow: false, message: AUTOPILOT_EDIT_DENY };
+  }
+  return { allow: true };
+}
+
 export function runLedgerGuardHook({ paths = [], format = 'exit' } = {}) {
   // Only read stdin when there is nothing else to go on. A caller that passes `--path` (the documented
   // stdin-free alternative) may well have inherited an open pipe from a long-lived parent — `isTTY` is
@@ -615,7 +662,8 @@ export function runLedgerGuardHook({ paths = [], format = 'exit' } = {}) {
   // going on. Every agent tool call would pay that wait.
   const payload = paths.length ? null : readPayload();
   const all = isReadOnlyCall(payload) ? [...paths] : [...new Set([...payloadPaths(payload), ...paths])];
-  const verdict = ledgerGuardDecision(all, {
+  const lock = isReadOnlyCall(payload) || process.env.YAD_HOOK_DISABLE ? { allow: true } : autopilotEditVerdict(payload, paths);
+  const verdict = !lock.allow ? lock : ledgerGuardDecision(all, {
     // `cwd` is what the harness says this tool call ran in, and it is what a relative path in the same
     // payload is relative to. It was already being parsed and thrown away.
     payloadCwd: typeof payload?.cwd === 'string' ? payload.cwd : null,
