@@ -269,3 +269,74 @@ test('sha256: the pure hash equals node:crypto, for ASCII, multi-byte text and b
   assert.equal(inputsSha(inp), hex(stableStringify(inp)));
   assert.equal(plan(inp).inputsSha, hex(stableStringify(inp)));
 });
+
+// TC-09: the worked example, field by field (the research names mapped to the contract's), and the
+// engine's own plan.json by sha256.
+test('golden: the worked example gives its plan.json, field by field', () => {
+  const ref = fixture('worked-plan.json');
+  const p = plan(inputs(), { calibrationVersion: 1 });
+  for (const track of ['autopilot', 'classic']) {
+    const T = ref.tracks[track];
+    assert.deepEqual(p.scenarios.filter((s) => s.track === track).map((s) => s.id), T.options.map((o) => o.id), track);
+    for (const o of T.options) {
+      const s = byId(p, o.id);
+      assert.deepEqual(
+        { policy: s.policy, agents: s.agents, timeMin: s.timeMin, timeP90Min: s.timeP90Min, costMicroUsd: s.costMicroUsd,
+          ownerActionsPermille: s.ownerActionsPermille, unreviewedMerges: s.unreviewedMerges, riskScore: s.riskScore },
+        { policy: o.policy, agents: o.agents, timeMin: o.timeMin, timeP90Min: o.timeP90Min, costMicroUsd: o.costMicroUsd,
+          ownerActionsPermille: o.risk.expectedOwnerActionsPermille, unreviewedMerges: o.risk.mergesWithoutHumanReview, riskScore: o.risk.score },
+        o.id);
+    }
+    assert.deepEqual(p.tracks[track].pareto, T.pareto, `${track} pareto`);
+    for (const n of ['fastest', 'cheapest', 'balanced']) {
+      const r = T.scenarios[n];
+      assert.equal(p.tracks[track][n], r.id, `${track} ${n}`);
+      const s = byId(p, r.id);
+      assert.deepEqual(s.timeline, r.timeline, `${track} ${n} timeline`);
+      assert.deepEqual(s.hardStopAt, r.hardStopAt, `${track} ${n} hardStopAt`);
+      assert.equal(s.limitShare, r.shareOfWeeklyLimitPermille, `${track} ${n} limitShare`);
+    }
+  }
+  assert.deepEqual(p.breakdown.epics.map((e) => ({ id: e.id, stories: e.stories.map(({ repo, ...rest }) => (assert.equal(repo, 'engine'), rest)) })), ref.breakdown.epics);
+  assert.equal(p.breakdown.route, ref.breakdown.route);
+  assert.equal(p.breakdown.tasksPerStory, ref.breakdown.tasksPerStory);
+  assert.equal(p.formulaVersion, ref.formulaVersion);
+  // the headline numbers of the analysis
+  assert.deepEqual(['fastest', 'balanced', 'cheapest'].map((n) => byId(p, p.tracks.autopilot[n]).timeMin), [4611, 4629, 4644]);
+  assert.equal(byId(p, p.tracks.classic.fastest).timeMin, 4660);
+});
+
+test('golden: the plan, in stable form, is the engine fixture plan.json to the byte', () => {
+  const file = fs.readFileSync(new URL('./fixtures/autopilot/plan.json', import.meta.url), 'utf8');
+  const out = stableStringify(plan(inputs(), { calibrationVersion: 1 }));
+  assert.equal(hex(out), hex(file));
+  assert.equal(out, file);
+});
+
+// TC-10
+test('determinism: one sha256 under other TZ, LANG and working folders', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-auto-model-'));
+  try {
+    const script = [
+      `import fs from 'node:fs'; import { createHash } from 'node:crypto';`,
+      `const { plan, stableStringify } = await import(${JSON.stringify(MODEL.href)});`,
+      `const inp = JSON.parse(fs.readFileSync(${JSON.stringify(new URL('./fixtures/autopilot/inputs.json', import.meta.url).pathname)}, 'utf8'));`,
+      `process.stdout.write(createHash('sha256').update(stableStringify(plan(inp, { calibrationVersion: 1 }))).digest('hex'));`,
+    ].join('\n');
+    const mixes = [
+      { TZ: 'UTC', LANG: 'C', cwd: T },
+      { TZ: 'Asia/Tokyo', LANG: 'ja_JP.UTF-8', cwd: os.tmpdir() },
+      { TZ: 'America/Los_Angeles', LANG: 'ar_EG.UTF-8', cwd: path.join(T, 'deeper folder') },
+      { TZ: 'Pacific/Kiritimati', LANG: 'tr_TR.UTF-8', cwd: '/' },
+    ];
+    fs.mkdirSync(path.join(T, 'deeper folder'));
+    const shas = mixes.map(({ cwd, ...env }) => execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: T, LC_ALL: env.LANG, ...env },
+    }));
+    const want = hex(fs.readFileSync(new URL('./fixtures/autopilot/plan.json', import.meta.url), 'utf8'));
+    assert.deepEqual(shas, mixes.map(() => want));
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
