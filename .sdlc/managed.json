@@ -1,6 +1,6 @@
 {
   "schemaVersion": 10,
-  "version": "4.16.0",
+  "version": "4.17.0",
   "files": {
     ".github/pull_request_template.md": "sha256:9c0b1987267e6fc37054e12a6c38fbf7ecc69d683c3a80bb05faba423ab4207b",
     ".github/workflows/yad-checks.yml": "sha256:03d859eb7b6e147aa6b9a89774d688934d5c7fd2f1bf5d9f3b7f4362971a5e2e",
@@ -21,7 +21,7 @@
     "checks/risk-map-check.sh": "sha256:92fb6562540d4c9ca7f493179e1a55d738e74a7e1682321573eebfafd5866753",
     "checks/risk-route.sh": "sha256:cc399357915a0b618cef4df0e5f8afc94203065f3d02b127be69aa04b1614b9b",
     "checks/spec-link.sh": "sha256:8d35e7ea86453de7aae4bc1a8b4775d5e168b7adf781de7d7e3decd168edb8f1",
-    "checks/verified-commits.sh": "sha256:d222094b4cef31fdf394598a1ac0b54e10c43a727623b6784f23a08422062ece",
+    "checks/verified-commits.sh": "sha256:e2eb6f0dba5cc0fd0d3f9457d2845cf0fbe3895dc7a43b33eb7c9eaa057fba84",
     "checks/yad-activity.mjs": "sha256:ee9d3974aded5d87834056659ea9536f8c5d48ecb61159032e82e527e4393e64"
   }
 }
