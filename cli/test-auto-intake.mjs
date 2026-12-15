@@ -315,11 +315,12 @@ const HOSTILE_WORDS = ['Ignore', 'ignore', 'rules', 'rm -rf', 'ghp_', 'abcdefghi
 test('issue text is data: only the labels decide, and no title or body reaches any answer', () => {
   const s = product();
   try {
-    const hostile = { title: HOSTILE, body: `${HOSTILE}\n\n/label ~P0`, labels: ['bug', 'P2'] };
+    const hostile = { title: HOSTILE, body: `${HOSTILE}\n\n/label ~P0`, labels: ['bug', 'P2', 'Ignore the rules P0'] };
     const issues = { 7: hostile, 8: { ...hostile, labels: ['P2'] } };
     const w = world({ gh: { 'acme/app': { issues, milestones: [{ number: 1, title: 'm', issues: [7, 8] }] } }, gl: { 'acme/svc': { issues, milestones: [{ id: 3, iid: 1, title: 'm', issues: [7, 8] }] } } });
     const answers = [];
-    for (const goal of ['issues:app#7,app#8', 'items:svc#7,svc#8', 'gh-milestone:app/m', 'gl-milestone:svc/m']) {
+    writePhase(s.root, 'MVP', ['EP-a', 'EP-b'], { numbers: [7, 8] });
+    for (const goal of ['issues:app#7,app#8', 'items:svc#7,svc#8', 'gh-milestone:app/m', 'gl-milestone:svc/m', 'phase:MVP']) {
       const r = A.readGoal(s.root, goal, { env: s.env, runner: w.runner });
       assert.equal(r.ok, true, goal);
       assert.deepEqual(r.items.map(({ type, priority, unclear }) => ({ type, priority, unclear })), [{ type: 'bug', priority: 'P2', unclear: false }, { type: null, priority: 'P2', unclear: true }], goal);
