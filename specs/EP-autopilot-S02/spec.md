@@ -59,8 +59,10 @@ does not have the contract's field names. This story brings the model into the e
   | `ceilingPermille` | `hardStopAt` (both fields) |
   | `resources.weeklyCapacityMicroUsd` or `resources.fiveHourCapacityMicroUsd` | `limitShare` |
 
-  Ranking: an objective (time, total cost, risk) that is not available for any option of a track is left
-  out of that track's Pareto set and picks; the rest rank as before, ties by id.
+  Ranking: the Pareto set and the picks of a track are taken over the options known on every objective
+  (time, total cost, risk) that any option of the track knows, so an unknown value never wins over a known
+  one. When no option knows them all, only the objectives every option knows are ranked, over all options.
+  Ties by id, as before.
   Structural inputs: `sizing.*` not available → the table v1 defaults; `resources.kMax` not available →
   `lanesPerRepo × the repos touched`; `resources.lanesPerRepo` not available → `plan()` throws.
 - **R7. `limitShare`.** `{fiveHourPermille, weekPermille}` when both capacities are known (and the time

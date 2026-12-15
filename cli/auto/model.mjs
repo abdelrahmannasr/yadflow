@@ -314,29 +314,34 @@ export function plan(inputs, calibration = null) {
   };
 }
 
-// F9. The objectives are time, total cost and risk; one that is "not available" for any option of the track
-// is left out for the whole track, since it cannot be compared.
+// F9. The objectives are time, total cost and risk. The ranked set is the options known on every objective
+// that any option of the track knows, so a "not available" value never wins over a known one. When no option
+// knows them all, only the objectives every option knows are ranked, over all options.
+const OBJECTIVES = [(o) => o.timeMin, (o) => o.costMicroUsd.total, (o) => o.riskScore];
 function rank(options) {
-  const keys = [(o) => o.timeMin, (o) => o.costMicroUsd.total, (o) => o.riskScore]
-    .filter((f) => options.every((o) => typeof f(o) === 'number'));
+  const known = (o, f) => typeof f(o) === 'number';
+  let keys = OBJECTIVES.filter((f) => options.some((o) => known(o, f)));
+  let pool = options.filter((o) => keys.every((f) => known(o, f)));
+  if (!pool.length) { keys = OBJECTIVES.filter((f) => options.every((o) => known(o, f))); pool = options; }
   const obj = (o) => keys.map((f) => f(o));
   const dom = (x, y) => { const a = obj(x), b = obj(y); return a.every((u, i) => u <= b[i]) && a.some((u, i) => u < b[i]); };
   const same = (x, y) => obj(x).every((u, i) => u === obj(y)[i]);
   // keep the options no other option beats; among exact ties, keep the fewest agents
-  const pareto = options.filter((o) => !options.some((p) => p !== o && (dom(p, o) || (same(p, o) && p.agents < o.agents)))).sort(byId);
+  const pareto = pool.filter((o) => !pool.some((p) => p !== o && (dom(p, o) || (same(p, o) && p.agents < o.agents)))).sort(byId);
   if (!pareto.length) return { picks: {}, pareto: [] };
   const ideal = keys.map((_, i) => Math.min(...pareto.map((o) => obj(o)[i])));
   const nadir = keys.map((_, i) => Math.max(...pareto.map((o) => obj(o)[i])));
   const norm = (o) => obj(o).map((u, i) => (nadir[i] === ideal[i] ? 0 : fdiv(1000 * (u - ideal[i]), nadir[i] - ideal[i])));
-  const num = (x) => (typeof x === 'number' ? x : 0);
+  const by = (f) => (keys.includes(f) ? (x, y) => f(x) - f(y) : () => 0);
+  const [time, cost] = [by(OBJECTIVES[0]), by(OBJECTIVES[1])];
   const pick = (cmp) => pareto.slice().sort((x, y) => cmp(x, y) || byId(x, y))[0].id;
   const worst = (o) => Math.max(0, ...norm(o));
   const sum = (o) => norm(o).reduce((s, u) => s + u, 0);
   return {
     pareto: pareto.map((o) => o.id),
     picks: {
-      fastest: pick((x, y) => num(x.timeMin) - num(y.timeMin) || num(x.costMicroUsd.total) - num(y.costMicroUsd.total) || x.agents - y.agents),
-      cheapest: pick((x, y) => num(x.costMicroUsd.total) - num(y.costMicroUsd.total) || num(x.timeMin) - num(y.timeMin) || x.agents - y.agents),
+      fastest: pick((x, y) => time(x, y) || cost(x, y) || x.agents - y.agents),
+      cheapest: pick((x, y) => cost(x, y) || time(x, y) || x.agents - y.agents),
       balanced: pick((x, y) => worst(x) - worst(y) || sum(x) - sum(y)),
     },
   };

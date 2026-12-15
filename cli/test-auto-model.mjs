@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 const MODEL = new URL('./auto/model.mjs', import.meta.url);
 const M = await import(MODEL);
@@ -43,7 +44,7 @@ test('purity: the model imports nothing and calls no clock, randomness, locale, 
   const src = fs.readFileSync(MODEL, 'utf8');
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1'); // comments out
   assert.doesNotMatch(code, /^\s*import\b|\bimport\s*\(|\brequire\s*\(/m, 'no import');
-  for (const bad of [/\bDate\b/, /Math\.random/, /\bperformance\b/, /\bprocess\b/, /\bIntl\b/, /Math\.(exp|log|pow)\b/, /\blocaleCompare\b/, /\*\*/, /\bglobalThis\b/]) {
+  for (const bad of [/\bDate\b/, /Math\.random/, /\bperformance\b/, /\bprocess\b/, /\bIntl\b/, /Math\.(exp|log|pow)\b/, /\blocaleCompare\b/, /\*\*/, /\bglobalThis\b/, /<\/script/i]) {
     assert.doesNotMatch(code, bad, String(bad));
   }
 });
@@ -165,6 +166,27 @@ test('not available: each input group feeds only its own fields, as "not availab
     for (const t of ['autopilot', 'classic']) assert.equal(Object.keys(p.tracks[t]).sort().join(), 'balanced,cheapest,fastest,pareto', name);
     walk(p, (v, at) => assert.ok(v !== null && !Number.isNaN(v), `${name}: ${at}`));
   }
+});
+
+test('not available: a pick never names a scenario with an unknown value while a known one exists', () => {
+  const inp = inputs();
+  inp.rates.sonnetReworkFactor.status = 'not-available'; // P2 and P3 build with Sonnet: their time, cost and risk are unknown
+  const p = plan(inp);
+  const ap = p.scenarios.filter((s) => s.track === 'autopilot');
+  assert.ok(ap.some((s) => s.policy === 'P2-tiered' && s.timeMin === NA && s.costMicroUsd.total === NA && s.riskScore === NA));
+  for (const n of ['fastest', 'cheapest', 'balanced']) {
+    const s = byId(p, p.tracks.autopilot[n]);
+    assert.equal(s.policy, 'P1-frontier', n);
+    assert.ok([s.timeMin, s.costMicroUsd.total, s.riskScore].every((x) => typeof x === 'number'), n);
+  }
+  assert.ok(p.tracks.autopilot.pareto.every((id) => id.startsWith('autopilot/P1-frontier/')));
+  assert.equal(p.tracks.autopilot.fastest, 'autopilot/P1-frontier/k6', 'time is still ranked');
+  // every option unknown on time: only cost and risk are ranked, over all options
+  const all = inputs();
+  all.durations.taskWork.status = 'not-available';
+  const q = plan(all);
+  assert.equal(byId(q, q.tracks.autopilot.cheapest).policy, 'P3-lean');
+  assert.equal(byId(q, q.tracks.autopilot.fastest).agents, 1, 'with no time known, fewest agents first');
 });
 
 test('not available: a timeline with unknown times keeps its ids and kinds but no numbers', () => {
@@ -321,15 +343,19 @@ test('determinism: one sha256 under other TZ, LANG and working folders', async (
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-auto-model-'));
   try {
     const script = [
-      `import fs from 'node:fs'; import { createHash } from 'node:crypto';`,
+      `import fs from 'node:fs'; import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';`,
       `const { plan, stableStringify } = await import(${JSON.stringify(MODEL.href)});`,
-      `const inp = JSON.parse(fs.readFileSync(${JSON.stringify(new URL('./fixtures/autopilot/inputs.json', import.meta.url).pathname)}, 'utf8'));`,
+      `const inp = JSON.parse(fs.readFileSync(${JSON.stringify(fileURLToPath(new URL('./fixtures/autopilot/inputs.json', import.meta.url)))}, 'utf8'));`,
       `process.stdout.write(createHash('sha256').update(stableStringify(plan(inp, { calibrationVersion: 1 }))).digest('hex'));`,
     ].join('\n');
+    // the NFR mixes (TZ UTC and Asia/Tokyo, LANG C and ar_EG.UTF-8, two folders), plus two more
     const mixes = [
       { TZ: 'UTC', LANG: 'C', cwd: T },
-      { TZ: 'Asia/Tokyo', LANG: 'ja_JP.UTF-8', cwd: os.tmpdir() },
-      { TZ: 'America/Los_Angeles', LANG: 'ar_EG.UTF-8', cwd: path.join(T, 'deeper folder') },
+      { TZ: 'Asia/Tokyo', LANG: 'ar_EG.UTF-8', cwd: path.join(T, 'deeper folder') },
+      { TZ: 'UTC', LANG: 'ar_EG.UTF-8', cwd: T },
+      { TZ: 'Asia/Tokyo', LANG: 'C', cwd: path.join(T, 'deeper folder') },
+      { TZ: 'America/Los_Angeles', LANG: 'ja_JP.UTF-8', cwd: os.tmpdir() },
       { TZ: 'Pacific/Kiritimati', LANG: 'tr_TR.UTF-8', cwd: '/' },
     ];
     fs.mkdirSync(path.join(T, 'deeper folder'));
