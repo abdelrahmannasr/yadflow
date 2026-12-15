@@ -12,6 +12,7 @@ reaches other worktrees only after a commit and a pull. Nothing stops an agent f
   (absolute), or null when `root` is not in a git repo. The common dir is the folder that already holds
   `yad-activity.jsonl`, shared by every worktree of the clone (architecture D1). No variable or flag moves it
   (D9): the git call runs with `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_WORK_TREE` removed from its environment.
+  A git submodule has its own git folder, so it has its own stop file and is stopped on its own (per clone).
 - **R2. Reading it.** `stopState(root)` → `{ stopped, source, reason, date, path }`:
   - the stop file wins when it is on: `source: 'file'`, its `reason` and `date`;
   - else the committed kill switch, read with `killSwitchOn(loadAutomation(root))` (not re-implemented):
@@ -42,13 +43,20 @@ reaches other worktrees only after a commit and a pull. Nothing stops an agent f
 - **R8. The guard, always** (lock on or off, in a run or not), in `partVerdict` of `cli/agent-guard.mjs`, as
   S01's token checks: a part that writes, moves, links or removes a file whose last path part is
   `yad-autopilot-stop` (the same writer programs), a redirect into it (the part reader's `writes` and the
-  whole-line check), and an interpreter one-liner that names it, are refused with a message of its own. Reads
+  whole-line check), an interpreter one-liner that names it, a `find` that names it (or a glob matching it) with
+  `-delete`, `-exec`, `-execdir`, `-ok` or `-okdir`, and `xargs` handed a writer on a line that names it, are
+  refused with a message of its own. Names, globs and redirects compare without case, because the default macOS
+  file system (APFS) finds `YAD-AUTOPILOT-STOP` as the stop file; S01's token checks compare the same way. Reads
   (`cat`, `test -e`, `ls`) and text that only names it (a commit message) pass. `yad auto stop --clear` is
   already refused by its human-only class (S01).
+  - **Out of scope** (a guard reads text, not what a program does): a name built at run time, such as
+    `node -e` with the name split into parts, or `S=stop; rm .git/yad-autopilot-$S`; and a delete of the whole
+    git folder.
 - **R9. `yad unkill` only inside a run.** A run is the lock on **and** `YAD_AUTOPILOT_RUN` set, both read from
   the hook process's own environment and the Product found from the hook's project folder, never from the
-  command line. `lock.mjs` exports `inRun(root, env, home)`. `cli/hook.mjs` works it out (only when the line
-  names `unkill`) and passes it to the guard worker; the guard refuses `yad unkill` when it is set. Outside a
+  command line. `lock.mjs` exports `inRun(root, env, home)`. `cli/hook.mjs` works it out (only when the marker
+  is set: the environment decides, never the text, so `yad un""kill` is judged the same) and passes it to the
+  guard worker; the guard refuses `yad unkill` when it is set. Outside a
   run `yad unkill` is judged as today.
 - **R10. The file-edit hook** (`autopilotEditVerdict`) refuses an agent's Write, Edit or MultiEdit of a file
   named `yad-autopilot-stop`, wherever it is.
