@@ -137,3 +137,277 @@ test('limits: an expired window, a 0% reading, a missing spend or cost, a folder
   assert.equal(lim.toMs(-5), null);
   assert.equal(lim.toMs({}), null);
 });
+
+// ---- T02: the calibration (TC-24, TC-25, and the measures of TC-23) ------------------------------------------
+
+const cal = await import('./auto/calibrate.mjs');
+const { default: ZLIB } = await import('node:zlib');
+
+// The text no output may hold (TC-24): a person's name, a file path, a prompt and a fake secret.
+const LEAKS = Object.freeze({
+  name: 'Jane Q Doe',
+  login: 'janeqdoe-login',
+  path: '/Users/janeqdoe/private/notes.txt',
+  prompt: 'PLEASE-REFACTOR-THE-BILLING-MODULE-NOW',
+  secret: 'sk-ant-FAKE0123456789SECRETVALUE',
+  title: 'Fix the invoice rounding for Jane Q Doe',
+  branch: 'jane-private-branch',
+});
+const day = (d, hm = '10:00') => `2026-11-${d}T${hm}:00Z`;
+// A merged GitHub PR as `gh pr list --json` gives it, with the text fields the read must never keep.
+const ghPr = (n, branch, created, merged, { adds = 0, dels = 0, files = 0, commits = [], base = 'main' } = {}) => ({
+  number: n, headRefName: branch, baseRefName: base, createdAt: created, mergedAt: merged, additions: adds, deletions: dels, changedFiles: files,
+  title: LEAKS.title, body: `${LEAKS.prompt} ${LEAKS.secret} ${LEAKS.path}`, author: { login: LEAKS.login, name: LEAKS.name },
+  commits: commits.map((d) => ({ committedDate: d, authoredDate: d, messageHeadline: LEAKS.prompt, authors: [{ name: LEAKS.name, email: 'jane@example.com', login: LEAKS.login }] })),
+});
+const ENGINE_PRS = [
+  ghPr(1, 'feat/EP-x-S01-T01-lock', day(20), day(20, '11:00'), { adds: 10, dels: 5, files: 2, commits: [day(20, '09:30')] }),
+  ghPr(2, 'fix/EP-x-S01-T02-more', day(20), day(20, '12:00'), { adds: 100, files: 4, commits: [day(20, '09:00'), day(20, '10:30')] }),
+  ghPr(3, 'feat/EP-x-S02-T01', day(20), day(20, '10:10'), { adds: 1, dels: 1, files: 1, commits: [day(20, '08:00')] }),
+  ghPr(4, 'dependabot/npm/left-pad-2', day(21), day(21, '14:00'), { adds: 3, files: 1 }),
+  ghPr(5, LEAKS.branch, day(21), day(21, '15:00'), { adds: 7, files: 1 }),
+];
+const PRODUCT_PRS = [
+  ghPr(10, 'review/EP-x/epic', day(20, '09:00'), day(20, '09:05'), { commits: [day(20, '08:50')] }),
+  ghPr(11, 'review/EP-x/stories', day(20, '09:00'), day(20, '09:20'), { commits: [day(20, '08:00'), day(20, '09:10')] }),
+  ghPr(12, `review/EP-x/${LEAKS.branch}`, day(20, '09:00'), day(20, '09:30')),
+];
+
+// A Product with one connected repo, a ledger, and a home with session logs.
+function project() {
+  const T = tmp();
+  const root = path.join(T, 'product');
+  const engine = path.join(T, 'engine');
+  const home = path.join(T, 'home');
+  put(path.join(root, '.sdlc', 'product.json'), JSON.stringify({ name: 'Orchard', platform: 'github', git_url: 'https://github.com/acme/orchard-product.git' }));
+  put(path.join(root, '.sdlc', 'repos.json'), JSON.stringify({ repos: [
+    { name: 'engine', path: '../engine', git_url: 'https://github.com/acme/orchard-engine.git', platform: 'github', default_branch: 'main' },
+    { name: '../bad name', path: '../nowhere', git_url: 'https://github.com/acme/nope.git', platform: 'github' },
+  ] }));
+  fs.mkdirSync(path.join(engine, '.git'), { recursive: true });
+  // The ledger: one chore epic with closings, stories, ships and trust runs.
+  const ep = path.join(root, 'epics', 'EP-x');
+  put(path.join(ep, '.sdlc', 'state.json'), JSON.stringify({ epicId: 'EP-x', createdAt: '2026-11-01', type: 'chore', steps: [
+    { id: 'epic', status: 'done', closed: { by: LEAKS.login, date: '2026-11-01', note: LEAKS.prompt } },
+    { id: 'epic-review', status: 'done', closed: { by: LEAKS.name, date: '2026-11-03', mergedBy: LEAKS.login } },
+    { id: 'stories', status: 'done', closed: { by: LEAKS.login, date: '2026-11-03' } },
+    { id: LEAKS.branch, status: 'done', closed: { by: LEAKS.login, date: '2026-11-04' } },
+    { id: 'stories-review', status: 'todo' },
+  ] }));
+  put(path.join(ep, 'stories', 'EP-x-S01.md'), `# ${LEAKS.title}\n`);
+  put(path.join(ep, 'stories', 'EP-x-S02.md'), `# ${LEAKS.prompt}\n`);
+  const ship = (story, task) => put(path.join(ep, '.sdlc', 'build-log', `${story}-${task}-engine.json`), JSON.stringify({ story, task, repo: 'engine', author: LEAKS.login, branch: LEAKS.branch }));
+  ship('EP-x-S01', 'T01'); ship('EP-x-S01', 'T02'); ship('EP-x-S02', 'T01');
+  const trust = (uid, step, verdict) => put(path.join(ep, '.sdlc', 'trust-log', `EP-x-S01-engine-${step}-${uid}.json`), JSON.stringify({ story: 'EP-x-S01', repo: 'engine', step, uid, verdict, note: LEAKS.prompt }));
+  trust('a1', 'implement', 'approved-unchanged'); trust('a2', 'implement', 'approved-unchanged'); trust('a3', 'implement', 'rejected');
+  trust('a4', 'checks', 'approved-with-edits'); trust('a5', LEAKS.branch, 'rejected');
+  // Claude Code: this project's folder (and a worktree of the engine), and another project's that must not count.
+  const claude = (folder, file, rows) => put(path.join(home, '.claude', 'projects', folder, file), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const said = { type: 'user', cwd: root, message: { role: 'user', content: `${LEAKS.prompt} ${LEAKS.secret} ${LEAKS.path}` } };
+  const msg = (id, t, u, model = 'claude-opus-5-5') => ({ type: 'assistant', timestamp: t, cwd: root, gitBranch: LEAKS.branch, message: { id, model, content: [{ type: 'text', text: LEAKS.secret }], usage: u } });
+  const u = { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 50 };
+  claude(cal.folderKey(fs.realpathSync(root)), 's1.jsonl', [said, msg('m1', day(20), u), msg('m1', day(20), u), msg('m2', day(20, '11:00'), u)]);
+  claude(`${cal.folderKey(fs.realpathSync(engine))}-wt-S04`, 's2.jsonl', [msg('m3', day(21), { ...u, output_tokens: 200 }, 'claude-fable')]);
+  claude('-Users-someone-else-project', 's3.jsonl', [msg('m9', day(20), { ...u, output_tokens: 999999 })]);
+  // Codex: one session in the project, one elsewhere.
+  const codex = (rel, cwd, total) => put(path.join(home, '.codex', rel), [
+    { type: 'session_meta', payload: { cwd, instructions: LEAKS.prompt } },
+    { type: 'response_item', payload: { type: 'message', content: [{ text: `${LEAKS.secret} ${LEAKS.name}` }] } },
+    { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } } } },
+    { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: total } } },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  codex('sessions/2026/11/20/rollout-a.jsonl', root, { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 50, reasoning_output_tokens: 20 });
+  codex('archived_sessions/rollout-b.jsonl', path.join(T, 'elsewhere'), { input_tokens: 5, cached_input_tokens: 5, output_tokens: 5, reasoning_output_tokens: 5 });
+  return { T, root, engine, home, done: () => fs.rmSync(T, { recursive: true, force: true }) };
+}
+
+// A platform and git that answer from the fixtures: `gh` logged in, the two repos' merged PRs, two release tags.
+function fakeRunner(calls = []) {
+  return (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === 'which' || cmd === 'where') return { ok: true, stdout: `/bin/${args[0]}`, stderr: '' };
+    if (cmd === 'gh' && args[0] === 'auth') return { ok: true, stdout: '', stderr: '' };
+    if (cmd === 'gh' && args[0] === 'pr') {
+      const repo = args[args.indexOf('--repo') + 1];
+      const rows = repo === 'github.com/acme/orchard-engine' ? ENGINE_PRS : repo === 'github.com/acme/orchard-product' ? PRODUCT_PRS : null;
+      return rows ? { ok: true, stdout: JSON.stringify(rows), stderr: '' } : { ok: false, stdout: '', stderr: `HTTP 404 for ${LEAKS.path}` };
+    }
+    if (cmd === 'git' && args.includes('for-each-ref')) return { ok: true, stdout: `${day(20, '13:00')}\n${day(21, '13:00')}\n`, stderr: '' };
+    return { ok: false, stdout: '', stderr: 'unexpected' };
+  };
+}
+const NOW_CAL = Date.parse('2026-12-15T09:00:00Z');
+
+test('calibrate: every measure from the fixtures — PR times, review gates, deploy wait, ledger closings, trust verdicts, tokens', () => {
+  const p = project();
+  try {
+    const calls = [];
+    const r = cal.calibrate(p.root, { sessions: true, home: p.home, env: {}, runner: fakeRunner(calls), now: NOW_CAL });
+    const c = r.calibration;
+    assert.equal(c.calibrationVersion, 1);
+    assert.equal(c.createdAt, '2026-12-15T09:00:00.000Z');
+    assert.deepEqual(c.build_task_prs.engine, {
+      prs: 3, work_before_pr_min: { n: 3, p10: 30, p50: 60, p90: 120 }, pr_open_to_merge_min: { n: 3, p10: 10, p50: 60, p90: 120 },
+      rework_after_pr_permille: 333, rework_sample: 3, lines_changed: { n: 3, p10: 2, p50: 15, p90: 100 }, files_changed: { n: 3, p10: 1, p50: 2, p90: 4 },
+    });
+    assert.deepEqual(c.shape_review_gates, {
+      epic: { n: 1, p10: 5, p50: 5, p90: 5, rework_after_pr_permille: 0, rework_sample: 1 },
+      stories: { n: 1, p10: 20, p50: 20, p90: 20, rework_after_pr_permille: 1000, rework_sample: 1 },
+    });
+    // Merges to main at 11:00, 12:00 and 10:10 → the 13:00 tag; the next day's merges have no later tag.
+    assert.deepEqual(c.deploy, { merge_to_release_min: { n: 3, p10: 60, p50: 120, p90: 170 }, release_interval_min: { n: 1, p10: 1440, p50: 1440, p90: 1440 }, releases: 2 });
+    assert.deepEqual(c.ledger_closings, { epic: { n: 1, p10: 0, p50: 0, p90: 0 }, 'epic-review': { n: 1, p10: 2, p50: 2, p90: 2 }, stories: { n: 1, p10: 0, p50: 0, p90: 0 } });
+    assert.deepEqual(c.build_trust_verdicts, {
+      checks: { edited: 1, rejected: 0, rework_permille: 1000, runs: 1, unchanged: 0 },
+      implement: { edited: 0, rejected: 1, rework_permille: 333, runs: 3, unchanged: 2 },
+    });
+    assert.deepEqual(c.reference_class_reported_chore, { epics: 1, stories_per_epic: { n: 1, p10: 2, p50: 2, p90: 2 }, tasks_per_story: { n: 2, p10: 1, p50: 1, p90: 2 } });
+    // November: 2 + 3 + 1 merged PRs (the dependabot one left out); this project's three messages, once each.
+    assert.deepEqual(c.tokens.monthly, [{ month: '2026-11', merged_prs_excluding_dependabot: 7, sessions: 2,
+      per_merged_pr: { cache_read: Math.floor(3000 / 7), cache_write: Math.floor(300 / 7), input: Math.floor(30 / 7), output: Math.floor(300 / 7) } }]);
+    assert.equal(c.tokens.claude_sessions.sessions, 2);
+    assert.deepEqual(c.tokens.claude_sessions.output_tokens, { n: 2, p10: 100, p50: 100, p90: 200 });
+    assert.deepEqual(c.tokens.codex_sessions, { sessions: 1, input_tokens: { n: 1, p10: 1000, p50: 1000, p90: 1000 }, cached_input_tokens: { n: 1, p10: 800, p50: 800, p90: 800 },
+      output_tokens: { n: 1, p10: 50, p50: 50, p90: 50 }, reasoning_output_tokens: { n: 1, p10: 20, p50: 20, p90: 20 } });
+    assert.deepEqual(r.sources, [
+      { name: 'platform-prs', read: true, n: 8 }, { name: 'ledger-closings', read: true, n: 4 }, { name: 'trust-logs', read: true, n: 4 },
+      { name: 'release-tags', read: true, n: 2 }, { name: 'claude-code-sessions', read: true, n: 2 }, { name: 'codex-sessions', read: true, n: 1 },
+    ]);
+    assert.deepEqual(r.sources.map((s) => s.name), cal.SOURCE_NAMES);
+    assert.equal(r.sessionLogs, 'read');
+    assert.equal(c.sessionLogs, 'read');
+    assert.deepEqual(r.warnings, []);
+    // The platform was asked for numbers, dates and branches only.
+    const asked = calls.find((x) => x[0] === 'gh' && x[1] === 'pr');
+    assert.doesNotMatch(asked[asked.indexOf('--json') + 1], /title|body|author/);
+    // The same inputs give the same file.
+    assert.deepEqual(cal.calibrate(p.root, { sessions: true, home: p.home, env: {}, runner: fakeRunner(), now: NOW_CAL }).calibration, c);
+    // Every quantile leaf is `{n, p10, p50, p90}` of whole numbers or "not available".
+    const walk = (v) => {
+      if (typeof v === 'number') assert.ok(Number.isSafeInteger(v), String(v));
+      else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+    };
+    walk(c);
+  } finally { p.done(); }
+});
+
+test('calibrate: TC-24 — names, a path, a prompt and a fake secret in the PR data, the ledger and the session logs reach neither the file nor the answer', () => {
+  const p = project();
+  try {
+    const r = cal.calibrate(p.root, { sessions: true, home: p.home, env: {}, runner: fakeRunner(), now: NOW_CAL });
+    const file = cal.writeCalibration(p.root, r.calibration);
+    assert.equal(file, 'autopilot/calibration.json');
+    const text = fs.readFileSync(path.join(p.root, 'autopilot', 'calibration.json'), 'utf8');
+    const all = `${text}\n${JSON.stringify(r)}`;
+    for (const [what, s] of Object.entries(LEAKS)) assert.equal(all.includes(s), false, `${what} leaked`);
+    for (const s of ['janeqdoe', 'jane@example.com', 'Jane', p.T, p.home, 'acme', 'orchard', '/Users/', '.claude', '.codex', 'sk-']) assert.equal(all.includes(s), false, `${s} leaked`);
+    // A failing read names the repo and a fixed word, never the platform's own error text.
+    const bad = cal.calibrate(p.root, { sessions: false, home: p.home, env: {}, runner: (cmd, args) => (cmd === 'gh' && args[0] === 'pr' ? { ok: false, stdout: '', stderr: `HTTP 500 ${LEAKS.path}` } : fakeRunner()(cmd, args)), now: NOW_CAL });
+    assert.ok(bad.warnings.some((w) => /^platform-prs: the PRs of engine not read \(other\)$/.test(w)), bad.warnings.join('\n'));
+    assert.equal(JSON.stringify(bad).includes(LEAKS.path), false);
+  } finally { p.done(); }
+});
+
+test('calibrate: TC-25 — with the lock off (sessions: false) no session log is opened; with it on they are', () => {
+  const p = project();
+  try {
+    const opened = [];
+    const spy = {
+      readDir: (d) => { opened.push(d); return cal.FS_IO.readDir(d); },
+      readFile: (f) => { opened.push(f); return cal.FS_IO.readFile(f); },
+    };
+    const off = cal.calibrate(p.root, { sessions: false, home: p.home, env: {}, runner: fakeRunner(), now: NOW_CAL, io: spy });
+    assert.deepEqual(opened, []);
+    assert.equal(off.sessionLogs, 'none-found');
+    assert.equal(off.calibration.tokens.monthly, cal.quant([]));
+    assert.equal(off.calibration.tokens.codex_sessions, lim.NA);
+    assert.deepEqual(off.sources.slice(4), [{ name: 'claude-code-sessions', read: false, n: 0 }, { name: 'codex-sessions', read: false, n: 0 }]);
+    // The real fs is never touched for logs either: unreadable files with the lock off change nothing.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const f = path.join(p.home, '.codex', 'sessions', '2026', '11', '20', 'rollout-a.jsonl');
+      fs.chmodSync(f, 0o000);
+      try { assert.equal(cal.calibrate(p.root, { sessions: false, home: p.home, env: {}, runner: fakeRunner(), now: NOW_CAL }).sessionLogs, 'none-found'); } finally { fs.chmodSync(f, 0o644); }
+    }
+    const on = cal.calibrate(p.root, { sessions: true, home: p.home, env: {}, runner: fakeRunner(), now: NOW_CAL, io: spy });
+    assert.ok(opened.some((x) => x.includes(`${path.sep}.claude${path.sep}`)));
+    assert.ok(opened.some((x) => x.includes(`${path.sep}.codex${path.sep}`)));
+    assert.equal(on.sessionLogs, 'read');
+  } finally { p.done(); }
+});
+
+test('calibrate: nothing to read — reads off, no repos, no ledger, no logs: every measure "not available", sessionLogs none-found', () => {
+  const T = tmp();
+  try {
+    const root = path.join(T, 'product');
+    put(path.join(root, '.sdlc', 'product.json'), JSON.stringify({ name: 'Empty' }));
+    const r = cal.calibrate(root, { sessions: true, home: path.join(T, 'home'), env: { YAD_PLATFORM_READ: '0' }, now: NOW_CAL });
+    const c = r.calibration;
+    for (const k of ['build_task_prs', 'shape_review_gates', 'deploy']) assert.equal(c[k], lim.NA, k);
+    assert.deepEqual(c.tokens, { monthly: lim.NA, claude_sessions: lim.NA, codex_sessions: lim.NA });
+    assert.deepEqual(c.reference_class_reported_chore, { epics: 0, stories_per_epic: lim.NA, tasks_per_story: lim.NA });
+    assert.equal(r.sessionLogs, 'none-found');
+    assert.ok(r.sources.every((s) => s.read === false && s.n === 0), JSON.stringify(r.sources));
+    assert.ok(r.warnings.some((w) => /Product's PRs not read \(no-platform\)/.test(w)));
+    // Platform reads turned off.
+    const p = project();
+    try {
+      const off = cal.calibrate(p.root, { sessions: false, home: p.home, env: { YAD_PLATFORM_READ: '0' }, runner: fakeRunner(), now: NOW_CAL });
+      assert.equal(off.sources[0].read, false);
+      assert.ok(off.warnings.includes('platform-prs: the PRs of engine not read (off)'));
+      assert.equal(off.calibration.build_task_prs, lim.NA);
+    } finally { p.done(); }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('calibrate: GitLab merge requests, pages and unreadable answers; a compressed Codex archive', () => {
+  const page = (n, start) => Array.from({ length: n }, (_, i) => ({ iid: start + i, title: LEAKS.title, author: { username: LEAKS.login }, source_branch: `feat/EP-g-S01-T0${(i % 9) + 1}`,
+    target_branch: 'main', created_at: day(20), merged_at: day(20, '10:30') }));
+  const T = tmp();
+  try {
+    const root = path.join(T, 'product');
+    put(path.join(root, '.sdlc', 'product.json'), JSON.stringify({ name: 'G', platform: 'gitlab', git_url: 'https://gitlab.com/acme/g-product.git' }));
+    put(path.join(root, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'svc', path: '../svc', git_url: 'https://gitlab.com/acme/svc.git', platform: 'gitlab' }] }));
+    const runner = (cmd, args) => {
+      if (cmd === 'which' || cmd === 'where') return { ok: true, stdout: '', stderr: '' };
+      if (cmd === 'glab' && args[0] === 'auth') return { ok: true, stdout: '', stderr: '' };
+      const at = args[3] || '';
+      if (at.includes('g-product')) return { ok: true, stdout: '{"not":"a list"}', stderr: '' };
+      if (at.endsWith('&page=1')) return { ok: true, stdout: JSON.stringify(page(100, 1)), stderr: '' };
+      if (at.endsWith('&page=2')) return { ok: true, stdout: JSON.stringify([...page(2, 101), null, { merged_at: 'never' }]), stderr: '' };
+      return { ok: false, stdout: '', stderr: '' };
+    };
+    const r = cal.calibrate(root, { sessions: false, home: path.join(T, 'home'), env: {}, runner, now: NOW_CAL });
+    assert.equal(r.calibration.build_task_prs.svc.prs, 102);
+    assert.deepEqual(r.calibration.build_task_prs.svc.pr_open_to_merge_min, { n: 102, p10: 30, p50: 30, p90: 30 });
+    assert.equal(r.calibration.build_task_prs.svc.lines_changed, lim.NA);
+    assert.equal(r.calibration.build_task_prs.svc.rework_after_pr_permille, lim.NA);
+    assert.ok(r.warnings.includes('platform-prs: the Product\'s PRs not read (unreadable)'), r.warnings.join('\n'));
+    // A .zst archive: read where Node can decompress it, else skipped and said.
+    const home = path.join(T, 'home');
+    const body = [{ type: 'session_meta', payload: { cwd: root } }, { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 7, cached_input_tokens: 1, output_tokens: 2, reasoning_output_tokens: 0 } } } }]
+      .map((x) => JSON.stringify(x)).join('\n');
+    const zlib = ZLIB;
+    const zst = typeof zlib.zstdCompressSync === 'function' ? zlib.zstdCompressSync(Buffer.from(body)) : Buffer.from('not zstd');
+    put(path.join(home, '.codex', 'archived_sessions', 'rollout-z.jsonl.zst'), zst);
+    put(path.join(home, '.codex', 'archived_sessions', 'rollout-broken.jsonl.zst'), 'not zstd at all');
+    const z = cal.calibrate(root, { sessions: true, home, env: {}, runner, now: NOW_CAL });
+    assert.ok(z.warnings.some((w) => /^codex-sessions: \d compressed Codex archive\(s\) could not be read without a dependency/.test(w)), z.warnings.join('\n'));
+    if (typeof zlib.zstdDecompressSync === 'function') assert.equal(z.calibration.tokens.codex_sessions.input_tokens.p50, 7);
+    else assert.equal(z.calibration.tokens.codex_sessions, lim.NA);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('claudeTokensSince: this machine\'s Claude Code tokens per model since a time, across its projects', () => {
+  const p = project();
+  try {
+    // Since 09:00 on the 20th: every project's messages, each once (m1 is in the log twice).
+    assert.deepEqual(cal.claudeTokensSince(p.home, Date.parse(day(20, '09:00'))), {
+      'claude-fable': { cache_read: 1000, cache_write: 100, input: 10, output: 200 },
+      'claude-opus-5-5': { cache_read: 3000, cache_write: 300, input: 30, output: 50 + 50 + 999999 },
+    });
+    // Since 10:30: m2 and m3 only.
+    assert.deepEqual(cal.claudeTokensSince(p.home, Date.parse(day(20, '10:30')))['claude-opus-5-5'], { cache_read: 1000, cache_write: 100, input: 10, output: 50 });
+    assert.deepEqual(cal.claudeTokensSince(p.home, NaN), {});
+    assert.deepEqual(cal.claudeTokensSince(path.join(p.T, 'nobody'), 0), {});
+  } finally { p.done(); }
+});
