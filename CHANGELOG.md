@@ -1,3 +1,10 @@
+# [4.18.0](https://github.com/abdelrahmannasr/yadflow/compare/v4.17.0...v4.18.0) (2026-12-15)
+
+
+### Features
+
+* **gate-sync:** let a person run the reconcile job by hand ([#808](https://github.com/abdelrahmannasr/yadflow/issues/808)) ([9f45956](https://github.com/abdelrahmannasr/yadflow/commit/9f4595635c9b105a6a9cc79f1ca2690c8786af8e))
+
 # [4.17.0](https://github.com/abdelrahmannasr/yadflow/compare/v4.16.0...v4.17.0) (2026-12-15)
 
 
