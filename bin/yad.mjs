@@ -7,7 +7,7 @@ import { c, log, warn, proseToStderr, closePrompts, askYesNo, refuse, beginJSON,
 import { runLedgerGuardHook, runStagedLedgerGuard, runAgentGuardHook } from '../cli/hook.mjs';
 import { VALUE_FLAGS, LIST_FLAGS } from '../cli/argv-flags.mjs';
 
-const helpText = (profiles) => `${c.bold('yad')} — setup, review-gate & build helpers for the SDLC Workflow module  ${c.dim('v' + VERSION)}
+const helpText = (profiles, autoText = '') => `${c.bold('yad')} — setup, review-gate & build helpers for the SDLC Workflow module  ${c.dim('v' + VERSION)}
 
 ${c.dim('Every command but `yad hook` takes --json: one JSON object on stdout, every other line on stderr')}
 ${c.dim('(docs/CLI.md, "--json on every command").')}
@@ -631,7 +631,17 @@ ${c.bold('Options')}
 ${c.bold('Environment')}
   YAD_NO_UPDATE_NOTIFIER=1   Silence the "update available" notice (also off in CI)
   YAD_NO_REPORT=1            Never offer to file a bug report after a failure
-  YAD_PLATFORM_LOGIN=0       Name a record's author by git user.name; never ask gh/glab who is logged in`;
+  YAD_PLATFORM_LOGIN=0       Name a record's author by git user.name; never ask gh/glab who is logged in${autoText}`;
+
+// EP-autopilot: the `yad auto` lines of the help, only when the lock is on in the Product this folder is in
+// (with it off, the help is exactly what it was). Never throws: a folder with no Product has no lock.
+function autoHelp(commands, o) {
+  try {
+    const dirGiven = process.argv.slice(2).some((a) => a === '--dir' || a.startsWith('--dir='));
+    const found = commands.findProduct(dirGiven ? o.dir : shellCwd());
+    return found?.root && !found.problem && commands.lockState(found.root).on ? `\n\n${commands.autoHelpText(c)}` : '';
+  } catch { return ''; }
+}
 
 const REPORT_USAGE = 'usage: yad report [-m <text>] [--kind bug|enhancement] [--json] | yad report -m <text> [--kind …] --post --confirm <value>';
 const ISSUES_USAGE = 'usage: yad issues new --title <t> [--body-file <f>] [--type <t>] [--priority P0-P3] [--assignee <login>|--me] [--repo <name>] | assign <ref> <login>|--me|--none | label <ref> [--priority P0-P3] [--type <t>] [--add <label>]... [--remove <label>]... | edit <ref> [--title <t>] [--body-file <f>] | comment <ref> --body-file <f> | close <ref> | reopen <ref> | show <ref> | link <ref> <EP-id> | unlink <ref> <EP-id> | sync [--dry-run] | labels [--dry-run] | [list] [--priority P0,P1] [--type bug,feature,enhancement,security,tech-debt,suggestion] [--status todo,"in progress",done] [--label <name>[,<name>]]... [--assignee <login>|none|--me] [--repo <name>] [--since <date>] [--until <date>] [--date created|updated|due] [--sort priority|type|status|due|updated] [--closed-since <date>|<N>d] [--format md|html] [--out <file>] [--json] | yad issues labels [--dry-run] [--json]';
@@ -792,6 +802,7 @@ const ACTIONS = {
   build: { known: ['start', 'step', 'amend', 'trust', 'ship', 'merged', 'done', 'sync'] },
   reports: { known: ['list', 'open', 'prune'], default: 'list' },
   brand: { known: ['show', 'init', 'check'], default: 'show' },
+  auto: { known: ['plan', 'choose', 'status', 'calibrate', 'stop'] },
 };
 // E80 — how each command finds its folder. A PRODUCT command works on the Product; a REPO command works
 // on the code repo it runs in and reads the Product beside it. The rest take their folder as given:
@@ -801,7 +812,7 @@ const PRODUCT_CMDS = new Set([
   'skip', 'unskip', 'defer', 'undefer', 'dial', 'mode', 'kill', 'unkill', 'unblock', 'gate', 'checkpoint',
   'capture', 'claims', 'assign', 'unassign', 'owners', 'fold', 'tidy', 'index', 'history', 'repo',
   'risk-map', 'codeowners', 'docs', 'thread', 'reconcile', 'member', 'standup', 'issues', 'scan', 'build', 'worktree', 'ci',
-  'story', 'brain', 'reports', 'map', 'local-setup', 'brand',
+  'story', 'brain', 'reports', 'map', 'local-setup', 'brand', 'auto',
 ]);
 // `status` reads the Product but must keep the folder it ran in: "here" is that checkout's task branch (#349).
 const REPO_CMDS = new Set(['commit', 'open-pr', 'ship', 'review', 'run', 'status', 'guide']);
@@ -811,6 +822,8 @@ const REPO_CMDS = new Set(['commit', 'open-pr', 'ship', 'review', 'run', 'status
 function writesProduct(cmd, o) {
   const action = o._[1];
   if (cmd === 'update' || cmd === 'kill' || cmd === 'unkill') return true;
+  // EP-autopilot: `auto plan`, `calibrate` and `choose` write the Product's autopilot/ record.
+  if (cmd === 'auto') return ['plan', 'calibrate', 'choose'].includes(action);
   // `build merged` only asks the platform, unless --ship records what it found.
   if (cmd === 'build') return action === 'sync' ? !o.dryRun : action !== 'merged' || !!o.ship;
   if (cmd === 'check') return !!o.fix;
@@ -911,7 +924,7 @@ async function main() {
   // Every other command. One await, once, for a process that is about to do real work anyway.
   const commands = await import('./commands.mjs');
   if (o.help || !cmd) {
-    const text = helpText(commands.seedableProfiles());
+    const text = helpText(commands.seedableProfiles(), autoHelp(commands, o));
     return inJSON() ? emitJSON({ help: stripAnsi(text) }) : log(text);
   }
   // E80: find the Product from wherever yad runs. `--dir` always wins. Otherwise a Product command runs
@@ -1545,6 +1558,11 @@ async function main() {
       result = await commands.runBrand(o.dir, { action: action || 'show', args, from: o.from ?? null, logo: o.logo ?? null, mark: o.mark ?? null, force: !!o.force, json: !!o.json });
       break;
     }
+    case 'auto': {
+      // EP-autopilot: hidden. Every action but `stop` refuses while the lock is off (cli/auto.mjs).
+      result = commands.runAuto(o.dir, o._[1], { json: !!o.json });
+      break;
+    }
     case 'reports': {
       // E180. The local reports folder; nothing here touches the Product or any repo.
       const [, action, ...args] = o._;
@@ -1721,7 +1739,7 @@ async function main() {
     default:
       if (inJSON()) { refuse(`unknown command: ${cmd}`, '`yad --help` lists the commands'); break; }
       log(c.red(`unknown command: ${cmd}`));
-      log(helpText(commands.seedableProfiles()));
+      log(helpText(commands.seedableProfiles(), autoHelp(commands, o)));
       process.exitCode = 1;
   }
   return result;

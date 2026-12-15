@@ -22,6 +22,7 @@ import { streamGuard, zshDiffers } from './guard-stream.mjs';
 import { fileURLToPath } from 'node:url';
 import { classify, readAllowList } from './agent-rules.mjs';
 import { VALUE_FLAGS, LIST_FLAGS } from './argv-flags.mjs';
+import { PROJECT_FILES } from './manifest.mjs';
 
 // A heredoc's `<<` and its end word: bare (`EOF`), quoted (`'EOF'`, `"EOF"`, `E"OF"`) or escaped (`\EOF`). Any
 // quote or `\` in the word makes the text plain text, as bash reads it: nothing in it runs. The word is every
@@ -1185,6 +1186,9 @@ const TOO_MUCH_WRITTEN = { allow: false, message: 'yad agent guard: this command
 // shell. Unset for a line read afresh (the top line, or what `bash -c` or `eval` runs). `redir` likewise (#518): the
 // redirect reading of the reading this `$(…)` came from — '' for main's, 'bash' or 'zsh' — or null to read afresh.
 export function agentGuardDecision(line, depth = 0, ends = undefined, redir = null) {
+  // EP-autopilot-S01 R7: a redirect into the Autopilot token, however its path is spelled (`>> $HOME/…`, whose
+  // target the reader below does not follow because it expands). Only refuses more.
+  if (typeof line === 'string' && lockLine(line)) return LOCK_REFUSAL;
   if (typeof line === 'string' && line.length > MAX_JUDGED) {
     return { allow: false, message: `yad agent guard: this command is too long to judge (${line.length} characters, more than ${MAX_JUDGED}). Write what it carries to a file with your editor, or run it as separate commands.` };
   }
@@ -1316,8 +1320,60 @@ function judgeReadings(line, depth, ends, inherited = null) {
   }
   return { allow: true };
 }
+// EP-autopilot-S01 (R7): the Autopilot lock is the person's, so an agent may never turn a part of it on, whether
+// the lock is on or off and whether or not a run is going. Two of its parts can be reached from a command line:
+//   - YAD_AUTOPILOT and YAD_AUTOPILOT_RUN, set for a command (`VAR=… cmd`, `env VAR=… cmd`, or a lone `VAR=…`) or
+//     exported (`export|declare|typeset|readonly|local VAR[=…]`), read as the YAD_HOOK_DISABLE check reads them;
+//   - the owner's token file, ~/.config/yadflow/autopilot-owner: named by a program that is not only a reader, or
+//     written through a redirect. Its folder may not be removed or moved either. Reading it stays allowed.
+// The flag in .sdlc/product.json is an edit, which the file-edit hook judges (cli/hook.mjs).
+const AUTOPILOT_VAR = /^YAD_AUTOPILOT(?:_RUN)?(?:=|$)/;
+function autopilotVar(words) {
+  const w = stripPrefix(words);
+  const lead = words.slice(0, words.length - w.length);
+  if (lead.some((x) => /^YAD_AUTOPILOT(?:_RUN)?=/.test(x))) return true;
+  return w.length > 0 && ['export', 'declare', 'typeset', 'readonly', 'local'].includes(w[0]) && w.slice(1).some((x) => AUTOPILOT_VAR.test(x));
+}
+// A word whose last path part is the token's name, however the path to it is written (`./autopilot-owner`,
+// `yadflow/autopilot-owner`, `$HOME/.config/yadflow/autopilot-owner`).
+const isTokenWord = (x) => typeof x === 'string' && !/\s/.test(x) && /(?:^|\/)autopilot-owner\/?$/.test(x.replace(/["']/g, ''));
+// The token's folder, or the one above it: removing, moving, linking or copying over either swaps the token.
+const TOKEN_DIR = /^\S*(?:^|\/)\.config(?:\/yadflow)?\/?$/;
+// The programs that write, move, link or remove a file they name. Any other program may name the token (a search,
+// a read, a commit message): refusing those would stop ordinary work on this very feature.
+const TOKEN_WRITERS = new Set(['touch', 'cp', 'mv', 'ln', 'install', 'tee', 'dd', 'truncate', 'rm', 'rmdir', 'unlink', 'chmod', 'chown', 'mkfifo', 'mknod',
+  'vi', 'vim', 'nvim', 'nano', 'emacs', 'ed', 'ex', 'sed', 'perl', 'rsync', 'scp', 'ditto', 'tar', 'unzip', 'curl', 'wget']);
+function tokenWrite(words) {
+  const w = stripPrefix(words);
+  if (!w.length) return false;
+  const prog = programOf(w[0]);
+  if (!TOKEN_WRITERS.has(prog)) return false;
+  return w.slice(1).some((x) => isTokenWord(x) || (prog !== 'touch' && TOKEN_DIR.test(x.replace(/["']/g, ''))));
+}
+// The whole line, for what the part reader cannot follow (EP-autopilot-S01 review): a redirect into the token,
+// however its path is spelled; an interpreter one-liner that names the token or sets YAD_AUTOPILOT; a write of
+// YAD_AUTOPILOT=… to any file (a shell profile, .envrc), which turns it on for later commands; and a shell write to
+// the Product settings (`sed -i`, `jq … > t && mv t …`) on a line that names `autopilot`.
+const TOKEN_REDIRECT = /(?:>|>>|>\||&>)\s*["']?\S*?(?:^|\/)autopilot-owner(?=$|[\s;|&)'"])/;
+const SETS_VAR = /YAD_AUTOPILOT(?:_RUN)?=/;
+const WRITES_FILE = /(?:^|[^<>&|0-9])(?:>|>>|>\|)\s*\S|\btee\b|\bsed\s+(?:-[^\s]*\s+)*-i|\bperl\s+(?:-[^\s]*\s+)*-[^\s]*i/;
+const ONE_LINER = /\b(?:node|python3?|perl|ruby|deno|bun|osascript)\b[^;&|]*\s-(?:e|c|-eval|p)\b/;
+// The Product settings under both of their names (PROJECT_FILES), as one pattern.
+const SETTINGS_NAMES = [PROJECT_FILES.productConfig, PROJECT_FILES.productConfigLegacy].map((f) => f.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|');
+const SETTINGS_FILE = new RegExp(`(?:${SETTINGS_NAMES})`);
+const SHELL_WRITE = new RegExp(String.raw`\bsed\s+(?:-[^\s]*\s+)*-i|\bperl\s+(?:-[^\s]*\s+)*-[^\s]*i|(?:^|[^<>&|0-9])(?:>|>>|>\|)\s*\S*(?:${SETTINGS_NAMES})|\b(?:mv|cp|install|tee|dd|rsync)\b[^;&|]*(?:${SETTINGS_NAMES})`);
+function lockLine(line) {
+  if (TOKEN_REDIRECT.test(line)) return true;
+  if (ONE_LINER.test(line) && (/autopilot-owner/.test(line) || SETS_VAR.test(line) || (SETTINGS_FILE.test(line) && /autopilot/.test(line)))) return true;
+  if (SETS_VAR.test(line) && WRITES_FILE.test(line)) return true;
+  return SETTINGS_FILE.test(line) && /autopilot/.test(line) && SHELL_WRITE.test(line);
+}
+export const isAutopilotTokenPath = (p) => isTokenWord(p);
+const LOCK_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot lock is the person\'s to turn on or off, never the agent\'s: setting YAD_AUTOPILOT or YAD_AUTOPILOT_RUN (for a command, exported, or written to a file), changing `autopilot` in .sdlc/product.json, and making, changing or removing ~/.config/yadflow/autopilot-owner, are theirs. Tell the person what you wanted to run and why; they decide. (Only text in a commit message? Write the message to a file with your editor and use `git commit -F <file>`.)' };
+
 // The four refusals for one part's words.
 function partVerdict(part) {
+  if (autopilotVar(part) || tokenWrite(part)) return LOCK_REFUSAL;
   const args = yadArgs(part);
   if (args) {
     const { words, flags, help } = yadWords(args);
@@ -1882,6 +1938,8 @@ function judgeParts(parts, depth, mode) {
       const v = partVerdict(vw);
       if (!v.allow) return v;
     }
+    // A redirect into the Autopilot token (EP-autopilot-S01 R7): `> ~/.config/yadflow/autopilot-owner`.
+    if ((parts.writes[n] ?? []).some((wr) => isTokenWord(wr.target))) return LOCK_REFUSAL;
     // What this part prints or is fed, for a shell later on the line: as written, with the backslashes double
     // quotes keep (#498 review: `echo "\\'; …" | bash`), and with each `$(…)` read for what it prints.
     // `cat` and `tee` print what they read from a pipe or a `<` file too.

@@ -277,6 +277,15 @@ export const COMMAND_CLASS = {
   'reconcile wire': { class: 'local-write' },
   'hook ledger-guard': { class: 'internal' },
   'hook agent-guard': { class: 'internal' },
+  // EP-autopilot: the hidden Autopilot track. `hidden: true` keeps each entry out of every list built from this
+  // table for people or agents to read (humanOnlyCommands, the AGENTS.md block, the guide skill's blocks,
+  // readAllowList, the activity hook's YAD_COMMANDS), while classify and reaches still see it, so the guard
+  // still refuses the human-only ones (architecture D4).
+  'auto plan': { class: 'local-write', hidden: true },
+  'auto choose': { class: 'human-only', hidden: true },
+  'auto status': { class: 'read', hidden: true },
+  'auto calibrate': { class: 'local-write', hidden: true },
+  'auto stop': { class: 'local-write', hidden: true, flags: { clear: 'human-only' } },
 };
 
 // The rank used when a flag raises a class: the higher of the two wins, and a removed or internal command is
@@ -386,9 +395,12 @@ export const RULES = [
 ];
 
 // The commands only the person runs: each `human-only` entry, and each flag that raises a command to it.
+// The table less its hidden entries: what any list for people or agents to read is built from.
+export const visibleCommands = () => Object.entries(COMMAND_CLASS).filter(([, e]) => !e.hidden);
+
 export function humanOnlyCommands() {
   const out = [];
-  for (const [key, e] of Object.entries(COMMAND_CLASS)) {
+  for (const [key, e] of visibleCommands()) {
     if (e.class === 'human-only') out.push(`yad ${key}`);
     for (const [flag, cls] of Object.entries(e.flags ?? {})) if (cls === 'human-only') out.push(`yad ${key} --${flag}`);
   }
@@ -458,7 +470,7 @@ export const claudeBlock = () => ['@AGENTS.md'];
 // anyone can write, as `issues show` does.
 const NOT_PREAPPROVED = new Set(['standup', 'issues list', 'issues show', 'brain query', 'brain status', 'brain file', 'brain story']);
 export function readAllowList() {
-  const keys = Object.keys(COMMAND_CLASS);
+  const keys = visibleCommands().map(([key]) => key);
   const reads = keys.filter((key) => {
     const e = COMMAND_CLASS[key];
     if (e.class !== 'read' || NOT_PREAPPROVED.has(key)) return false;

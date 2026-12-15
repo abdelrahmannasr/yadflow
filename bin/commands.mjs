@@ -38,6 +38,8 @@ export { runWorktreeAdd, runWorktreeList, runWorktreeRemove } from '../cli/workt
 export { runStandup, foreignFlags as standupForeignFlags } from '../cli/standup.mjs';
 export { runReports } from '../cli/reports.mjs';
 export { runBrand, BRAND_USAGE } from '../cli/brand-cmd.mjs';
+export { runAuto, autoHelpText } from '../cli/auto.mjs';
+export { lockState } from '../cli/auto/lock.mjs';
 export { runMap, MAP_USAGE } from '../cli/map-view.mjs';
 export { runIssuesNew, runIssuesAssign, runIssuesLabel, runIssuesEdit, runIssuesComment, runIssuesClose, runIssuesReopen, ACT_ACTIONS, actForeignFlags } from '../cli/issues-act.mjs';
 export { runFoundationPublish } from '../cli/foundation-publish.mjs';
