@@ -287,3 +287,73 @@ test('refuseStopped: YAD-AUTO-STOPPED with the stopped line, its source, and who
   assert.match(kill.message, /the committed kill switch: incident/);
   assert.match(kill.hint, /yad unkill/);
 });
+
+// ---- T03: the real CLI (TC-43, AC 1, AC 5, TC-47) -------------------------------------------------------
+
+const BIN = new URL('../bin/yad.mjs', import.meta.url).pathname;
+const yad = (cwd, home, args, env = {}) => {
+  const clean = { ...process.env, HOME: home };
+  delete clean.YAD_AUTOPILOT;
+  delete clean.YAD_AUTOPILOT_RUN;
+  Object.assign(clean, env);
+  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, env: clean, encoding: 'utf8' });
+  return { ...r, json: (() => { try { return JSON.parse(r.stdout); } catch { return null; } })() };
+};
+
+// TC-43
+test('CLI: `yad auto stop --reason test` in worktree A, lock off, stops worktree B too; a second clone is not stopped', () => {
+  const s = sandbox();
+  try {
+    const a = path.join(s.T, 'wt-a');
+    assert.equal(git(s.root, 'worktree', 'add', '-q', a).status, 0);
+    const clone = path.join(s.T, 'clone-2');
+    assert.equal(git(s.T, 'clone', '-q', s.root, clone).status, 0);
+    const r = yad(a, s.home, ['auto', 'stop', '--reason', 'test', '--json']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.stopped, true);
+    assert.equal(r.json.path, s.stop, 'the git common dir, not worktree A\'s own git folder');
+    const rec = JSON.parse(fs.readFileSync(s.stop, 'utf8'));
+    assert.deepEqual(Object.keys(rec), ['on', 'reason', 'date']);
+    assert.equal(rec.on, true);
+    assert.equal(rec.reason, 'test');
+    assert.match(rec.date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal(autopilotStopped(s.root), true, 'worktree B (the main checkout)');
+    assert.equal(autopilotStopped(a), true, 'worktree A');
+    assert.equal(autopilotStopped(clone), false, 'another clone of the same project');
+    // The terminal line, without --json.
+    const t = yad(a, s.home, ['auto', 'stop', '--reason', 'again']);
+    assert.equal(t.status, 0);
+    assert.match(t.stdout, /! Autopilot is stopped on this clone \(again, \d{4}-\d{2}-\d{2}\)\. Classic can still be chosen\./);
+  } finally { s.done(); }
+});
+
+// AC 5, TC-02
+test('CLI: `yad auto stop --clear` refuses while locked, and with the lock on removes the file and answers stopped: false', () => {
+  const s = sandbox({ flag: true });
+  try {
+    assert.equal(yad(s.root, s.home, ['auto', 'stop']).status, 0);
+    const locked = yad(s.root, s.home, ['auto', 'stop', '--clear', '--json']);
+    assert.equal(locked.status, 1);
+    assert.equal(locked.json.code, 'YAD-AUTO-LOCKED');
+    assert.equal(fs.existsSync(s.stop), true);
+    makeToken(s.home);
+    const r = yad(s.root, s.home, ['auto', 'stop', '--clear', '--json'], { YAD_AUTOPILOT: '1' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.json.stopped, false);
+    assert.equal(r.json.path, s.stop);
+    assert.equal(fs.existsSync(s.stop), false);
+  } finally { s.done(); }
+});
+
+// TC-47 (the classic answer half)
+test('CLI: classic answers are byte for byte the same with a stop file present', () => {
+  const s = sandbox();
+  try {
+    const norm = (r) => `${r.status}\n${r.stdout}`;
+    const before = ['status --json', 'dial architecture --json', 'guide --json'].map((a) => norm(yad(s.root, s.home, a.split(' '))));
+    fs.writeFileSync(s.stop, JSON.stringify({ on: true, reason: 'test', date: '2026-12-15' }));
+    const after = ['status --json', 'dial architecture --json', 'guide --json'].map((a) => norm(yad(s.root, s.home, a.split(' '))));
+    assert.deepEqual(after, before);
+  } finally { s.done(); }
+});
