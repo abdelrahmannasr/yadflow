@@ -616,6 +616,7 @@ const isReadOnlyCall = (payload) => {
 // tool this code does not know), the edit passes, as a read-only guess would (a false deny is worse here); the
 // guard on commands and the lock's other two parts still hold.
 export const AUTOPILOT_EDIT_DENY = 'yad ledger guard: the Autopilot lock is the person\'s to turn on or off, never the agent\'s: the `autopilot` key of .sdlc/product.json and the file ~/.config/yadflow/autopilot-owner are theirs to change. Tell the person what you wanted to change and why; they decide.';
+const SHELL_PROFILES = new Set(['.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.bash_login', '.profile', '.envrc', '.env', 'config.fish', '.kshrc', '.mkshrc']);
 const isSettingsFile = (abs) => /^(product|hub)\.json$/.test(path.basename(abs)) && path.basename(path.dirname(abs)) === '.sdlc';
 // The `autopilot` value a settings text holds, as one comparable string: from the JSON when it parses, else from
 // the text itself (a half-written file still says what it sets). `undefined` when it holds none.
@@ -644,7 +645,17 @@ export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() 
   const token = path.join(home, '.config', 'yadflow', 'autopilot-owner');
   for (const p of [...new Set([...payloadPaths(payload), ...paths])]) {
     const abs = path.resolve(cwd, p.replace(/^~(?=\/|$)/, home));
-    if (abs === token || isAutopilotTokenPath(p)) return { allow: false, message: AUTOPILOT_EDIT_DENY };
+    // By name, wherever it is: a link to the token's folder (`/tmp/y` → ~/.config/yadflow) reaches it under another path.
+    if (abs === token || isAutopilotTokenPath(p) || path.basename(abs) === 'autopilot-owner') return { allow: false, message: AUTOPILOT_EDIT_DENY };
+    // A shell profile or an env file that gains a YAD_AUTOPILOT=… line turns the env part on for later commands.
+    if (SHELL_PROFILES.has(path.basename(abs))) {
+      let was = null;
+      try { was = fs.readFileSync(abs, 'utf8'); } catch { /* a new file */ }
+      const now = textAfter(payload?.tool_input, was);
+      const count = (t) => (typeof t === 'string' ? (t.match(/YAD_AUTOPILOT(?:_RUN)?=/g) ?? []).length : 0);
+      if (now !== null && count(now) > count(was)) return { allow: false, message: AUTOPILOT_EDIT_DENY };
+      continue;
+    }
     if (!isSettingsFile(abs)) continue;
     let before = null;
     try { before = fs.readFileSync(abs, 'utf8'); } catch { /* a new file: nothing before */ }

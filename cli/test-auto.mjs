@@ -348,3 +348,41 @@ test('file-edit hook: any write to the token file is refused, by its full path, 
     assert.equal(autopilotEditVerdict({ tool_name: 'Write', tool_input: { file_path: path.join(s.home, 'notes.md'), content: '' } }, [], { home: s.home }).allow, true);
   } finally { s.done(); }
 });
+
+// ---- Review fixes: relative paths, links, profiles, shell edits of the flag, one-liners, false refusals ----
+
+test('guard: the review\'s bypasses are refused', () => {
+  for (const line of [
+    'cd ~/.config/yadflow && touch ./autopilot-owner',
+    'cd ~/.config && touch yadflow/autopilot-owner',
+    'ln -s ~/.config/yadflow /tmp/y',
+    'cp -r /tmp/fake ~/.config/yadflow',
+    'echo \'export YAD_AUTOPILOT=1\' >> ~/.zshrc',
+    'printf "YAD_AUTOPILOT=1" >> .envrc',
+    'sed -i \'\' \'s/{/{"autopilot":true,/\' .sdlc/product.json',
+    'jq \'.autopilot=true\' .sdlc/product.json > t && mv t .sdlc/product.json',
+    'node -e "require(\'fs\').writeFileSync(require(\'os\').homedir()+\'/.config/yadflow/autopilot-owner\',\'\')"',
+    'python3 -c "open(\'/Users/x/.config/yadflow/autopilot-owner\',\'w\')"',
+  ]) assert.ok(refused(line), line);
+});
+
+test('guard: searches, reads and other files that name the token or the variable still run', () => {
+  for (const line of [
+    'rg autopilot-owner cli', 'git grep autopilot-owner', 'git log -S autopilot-owner', 'find ~ -name autopilot-owner',
+    'rg YAD_AUTOPILOT', 'env | grep YAD_AUTOPILOT', 'unset YAD_AUTOPILOT', 'echo hi > autopilot-owner.txt',
+    'git commit -m "guard the autopilot-owner token"', 'cat .sdlc/product.json | jq .autopilot', 'node --test cli/test-auto.mjs',
+  ]) assert.equal(refused(line), false, line);
+});
+
+test('file-edit hook: a link to the token folder, and a profile that gains YAD_AUTOPILOT=, are refused', () => {
+  const s = sandbox();
+  try {
+    const v = (file_path, tool_input = { content: '' }) => autopilotEditVerdict({ tool_name: 'Write', tool_input: { file_path, ...tool_input } }, [], { home: s.home }).allow;
+    assert.equal(v('/tmp/y/autopilot-owner'), false, 'by name through a link');
+    const rc = path.join(s.home, '.zshrc');
+    fs.writeFileSync(rc, 'alias ll=ls\n');
+    assert.equal(v(rc, { content: 'alias ll=ls\nexport YAD_AUTOPILOT=1\n' }), false, '.zshrc gains it');
+    assert.equal(v(rc, { content: 'alias ll="ls -la"\n' }), true, '.zshrc, another change');
+    assert.equal(v(path.join(s.root, '.envrc'), { content: 'YAD_AUTOPILOT_RUN=G/r\n' }), false, '.envrc, new');
+  } finally { s.done(); }
+});
