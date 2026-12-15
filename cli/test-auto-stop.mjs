@@ -177,3 +177,113 @@ test('classic is unchanged: killSwitchOn ignores the stop file, and no classic m
     assert.doesNotMatch(text, /yad-autopilot-stop|\bautopilotStopped\b|\bstopState\b|\bstopFilePath\b/, f);
   }
 });
+
+// ---- T02: `yad auto stop` and `--clear` through runAuto (R5–R7) -----------------------------------------
+
+const { runAuto, refuseStopped } = await import('./auto.mjs');
+
+// One JSON answer from a call that prints it, and the exit code it set.
+function answer(fn) {
+  const out = [];
+  const keep = console.log;
+  const before = process.exitCode;
+  process.exitCode = undefined;
+  console.log = (s) => out.push(String(s));
+  try { fn(); } finally { console.log = keep; }
+  const exit = process.exitCode;
+  process.exitCode = before;
+  return { ...JSON.parse(out.join('\n')), exit };
+}
+const on = { YAD_AUTOPILOT: '1' };
+
+test('runAuto stop: with the lock off, writes {on, reason, date} in the common dir and answers stopped: true with the path', () => {
+  const s = sandbox();
+  try {
+    const a = answer(() => runAuto(s.root, 'stop', { json: true, env: {}, home: s.home, reason: '  test  ', today: '2026-12-15' }));
+    assert.equal(a.ok, true);
+    assert.equal(a.exit, undefined);
+    assert.equal(a.stopped, true);
+    assert.equal(a.path, s.stop);
+    assert.deepEqual(JSON.parse(fs.readFileSync(s.stop, 'utf8')), { on: true, reason: 'test', date: '2026-12-15' });
+    // No reason: null, and the line says so.
+    const b = answer(() => runAuto(s.root, 'stop', { json: true, env: {}, home: s.home, today: '2026-12-16' }));
+    assert.equal(b.reason, null);
+    assert.deepEqual(JSON.parse(fs.readFileSync(s.stop, 'utf8')), { on: true, reason: null, date: '2026-12-16' });
+  } finally { s.done(); }
+});
+
+test('runAuto stop: a link standing at the stop file is replaced, never written through', () => {
+  const s = sandbox();
+  try {
+    const target = path.join(s.T, 'victim');
+    fs.writeFileSync(target, 'keep');
+    fs.symlinkSync(target, s.stop);
+    answer(() => runAuto(s.root, 'stop', { json: true, env: {}, home: s.home, reason: 'x', today: '2026-12-15' }));
+    assert.equal(fs.readFileSync(target, 'utf8'), 'keep');
+    assert.equal(fs.lstatSync(s.stop).isFile(), true);
+  } finally { s.done(); }
+});
+
+test('runAuto stop: outside a git clone it refuses, naming why', () => {
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-stop-nogit-'));
+  try {
+    const a = answer(() => runAuto(T, 'stop', { json: true, env: {}, home: T }));
+    assert.equal(a.ok, false);
+    assert.equal(a.exit, 1);
+    assert.match(a.error, /not in a git clone/);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// TC-02 (stop --clear locked), AC 5
+test('runAuto stop --clear: refused YAD-AUTO-LOCKED with any lock part off; with the lock on it removes the file and answers stopped: false', () => {
+  const s = sandbox({ flag: true });
+  try {
+    fs.writeFileSync(s.stop, JSON.stringify({ on: true, reason: 'test', date: '2026-12-15' }));
+    const locked = answer(() => runAuto(s.root, 'stop', { json: true, env: on, home: s.home, clear: true }));
+    assert.equal(locked.code, 'YAD-AUTO-LOCKED');
+    assert.deepEqual(locked.lock, { flag: true, env: true, token: false });
+    assert.equal(fs.existsSync(s.stop), true, 'nothing removed while locked');
+    makeToken(s.home);
+    const a = answer(() => runAuto(s.root, 'stop', { json: true, env: on, home: s.home, clear: true }));
+    assert.equal(a.ok, true);
+    assert.equal(a.stopped, false);
+    assert.equal(a.path, s.stop);
+    assert.equal(fs.existsSync(s.stop), false);
+    // Clearing when there is nothing to clear is fine.
+    assert.equal(answer(() => runAuto(s.root, 'stop', { json: true, env: on, home: s.home, clear: true })).stopped, false);
+    // With the committed kill switch still on, the answer tells the truth.
+    writeKill(s.root, { on: true, reason: 'incident', by: 'owner', date: '2026-12-14' });
+    const k = answer(() => runAuto(s.root, 'stop', { json: true, env: on, home: s.home, clear: true }));
+    assert.equal(k.stopped, true);
+    assert.equal(k.source, 'kill');
+  } finally { s.done(); }
+});
+
+test('runAuto stop: the terminal shows the stopped line and the path', () => {
+  const s = sandbox();
+  const out = [];
+  const keep = console.log;
+  try {
+    console.log = (x) => out.push(String(x));
+    runAuto(s.root, 'stop', { env: {}, home: s.home, reason: 'test', today: '2026-12-15' });
+  } finally { console.log = keep; s.done(); }
+  const text = out.join('\n');
+  assert.match(text, /! Autopilot is stopped on this clone \(test, 2026-12-15\)\. Classic can still be chosen\./);
+  assert.ok(text.includes(s.stop));
+});
+
+// AC 4 / TC-45 (the refusal later stories give): the code, the design's line, and who clears it.
+test('refuseStopped: YAD-AUTO-STOPPED with the stopped line, its source, and who clears it', () => {
+  const file = answer(() => refuseStopped({ stopped: true, source: 'file', reason: 'test', date: '2026-12-15' }, true));
+  assert.equal(file.ok, false);
+  assert.equal(file.exit, 1);
+  assert.equal(file.code, 'YAD-AUTO-STOPPED');
+  assert.equal(file.message, 'Autopilot is stopped on this clone (test, 2026-12-15). Classic can still be chosen.');
+  assert.equal(file.error, file.message);
+  assert.match(file.hint, /yad auto stop --clear/);
+  assert.equal(file.stopped, true);
+  assert.equal(file.source, 'file');
+  const kill = answer(() => refuseStopped({ stopped: true, source: 'kill', reason: 'incident', date: '2026-12-14' }, true));
+  assert.match(kill.message, /the committed kill switch: incident/);
+  assert.match(kill.hint, /yad unkill/);
+});

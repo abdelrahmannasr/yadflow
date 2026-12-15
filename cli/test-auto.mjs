@@ -137,7 +137,7 @@ test('yad auto: with the lock on, an action not built yet says which story build
   try {
     makeToken(s.home);
     const on = { YAD_AUTOPILOT: '1' };
-    const want = { plan: 'S05', choose: 'S05', status: 'S05', calibrate: 'S04', stop: 'S07' };
+    const want = { plan: 'S05', choose: 'S05', status: 'S05', calibrate: 'S04' };
     for (const [action, story] of Object.entries(want)) {
       const a = answer(() => runAuto(s.root, action, { json: true, env: on, home: s.home }));
       assert.equal(a.code, 'YAD-AUTO-NOT-BUILT', action);
@@ -145,7 +145,7 @@ test('yad auto: with the lock on, an action not built yet says which story build
     }
     // stop is not refused by the lock.
     const off = answer(() => runAuto(s.root, 'stop', { json: true, env: {}, home: s.home }));
-    assert.equal(off.code, 'YAD-AUTO-NOT-BUILT');
+    assert.notEqual(off.code, 'YAD-AUTO-LOCKED'); // built by EP-autopilot-S07 (cli/test-auto-stop.mjs)
     // An unknown action, lock on: the known ones are listed.
     const bad = answer(() => runAuto(s.root, 'nonsense', { json: true, env: on, home: s.home }));
     assert.equal(bad.ok, false);

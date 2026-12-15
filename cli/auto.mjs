@@ -4,9 +4,11 @@
 //
 // The YAD-AUTO-* codes live here, not in cli/errors.mjs CODES: that catalog feeds the docs/CLI.md table and
 // `yad doctor`, and the track is hidden until it is made public (contract Notes).
+import fs from 'node:fs';
 import os from 'node:os';
-import { refuse } from './lib.mjs';
-import { lockState, partsOff } from './auto/lock.mjs';
+import path from 'node:path';
+import { refuse, emitJSON, log, c, writeFileAtomic } from './lib.mjs';
+import { lockState, partsOff, stopFilePath, stopState, stoppedLine } from './auto/lock.mjs';
 
 export const AUTO_CODES = Object.freeze({
   'YAD-AUTO-LOCKED': 'a yad auto command ran with a part of the Autopilot lock off',
@@ -47,12 +49,39 @@ function refuseAuto(code, message, hint, extra = {}, json = false) {
   return refuse(message, hint, { code, json, message, ...extra });
 }
 
-// `yad auto <action> …`. `env` and `home` are injectable for tests; the CLI passes neither.
-export function runAuto(root, action, { json = false, env = process.env, home = os.homedir() } = {}) {
+// EP-autopilot-S07: the YAD-AUTO-STOPPED refusal, for the acts that must not go on while stopped (`choose
+// --track autopilot` in S05; the runner's acts later). `state` is stopState(root).
+export function refuseStopped(state, json = false) {
+  const hint = state.source === 'kill'
+    ? 'the committed kill switch is on: `yad unkill` turns it off (the person\'s decision); classic can still be chosen'
+    : 'only the person clears it: `yad auto stop --clear` (yours to run, never an agent\'s); classic can still be chosen';
+  return refuseAuto('YAD-AUTO-STOPPED', stoppedLine(state).replace(/^! /, ''), hint,
+    { stopped: true, source: state.source, reason: state.reason, date: state.date }, json);
+}
+
+// EP-autopilot-S07: `yad auto stop [--reason <text>]` writes this clone's stop file; `--clear` (the person's)
+// removes it. The answer's `stopped` is the state after the act: still true after a clear while the committed
+// kill switch is on.
+function runStop(root, { reason = null, clear = false, today, json }) {
+  const p = stopFilePath(root);
+  if (!p) return refuse('yad auto stop: this folder is not in a git clone, so there is no place for the stop file', 'run it from the Product\'s clone (the stop file lives in its git common dir)', { code: null, json });
+  if (clear) fs.rmSync(p, { force: true, recursive: true });
+  else {
+    const why = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
+    writeFileAtomic(p, `${JSON.stringify({ on: true, reason: why, date: today ?? new Date().toISOString().slice(0, 10) })}\n`, { within: path.dirname(p) });
+  }
+  const state = stopState(root);
+  if (json) return emitJSON({ ok: true, stopped: state.stopped, path: p, source: state.source, reason: state.reason, date: state.date });
+  log(state.stopped ? c.yellow(stoppedLine(state)) : c.green('Autopilot is no longer stopped on this clone.'));
+  log(c.dim(`  stop file: ${p}${clear ? ' (removed)' : ''}`));
+}
+
+// `yad auto <action> …`. `env`, `home` and `today` are injectable for tests; the CLI passes no `env` or `home`.
+export function runAuto(root, action, { json = false, env = process.env, home = os.homedir(), reason = null, clear = false, today } = {}) {
   const lock = lockState(root, env, home);
   // With the lock off nothing names the actions: an unknown action and a known one get the same refusal,
-  // except `stop`, which must work whatever the lock says (contract).
-  if (action !== 'stop' && !lock.on) {
+  // except a plain `stop`, which must work whatever the lock says (contract). `stop --clear` needs the lock (TC-02).
+  if (!(action === 'stop' && !clear) && !lock.on) {
     const off = partsOff(lock);
     return refuseAuto('YAD-AUTO-LOCKED', `Autopilot is locked: ${off.join(', ')} off.`,
       `turn on ${off.map((p) => PART_HOW[p]).join('; ')} — the person's acts, never an agent's`,
@@ -61,6 +90,7 @@ export function runAuto(root, action, { json = false, env = process.env, home = 
   if (!AUTO_ACTIONS.includes(action)) {
     return refuse(`yad auto: unknown action ${action ? `'${action}'` : '(none)'}`, `the actions: ${AUTO_ACTIONS.join(', ')}`, { code: null, json });
   }
+  if (action === 'stop') return runStop(root, { reason, clear, today, json });
   const story = BUILT_BY[action];
   return refuseAuto('YAD-AUTO-NOT-BUILT', `yad auto ${action} is not built yet (EP-autopilot-${story})`, null, {}, json);
 }
