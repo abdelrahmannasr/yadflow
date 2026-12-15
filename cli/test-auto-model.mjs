@@ -366,3 +366,43 @@ import { fileURLToPath } from 'node:url';`,
     assert.deepEqual(shas, mixes.map(() => want));
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
+
+// Review guards: inputs that would break the arithmetic are refused, never planned as null or NaN.
+test('guard: maxStoriesPerEpic must be a whole number of at least 1', () => {
+  for (const bad of [0, 2.5, -1]) {
+    const inp = inputs();
+    inp.sizing.maxStoriesPerEpic.value = bad;
+    assert.throws(() => breakdown(inp), /maxStoriesPerEpic must be a whole number of at least 1/, String(bad));
+    assert.throws(() => plan(inp), /maxStoriesPerEpic/, String(bad));
+  }
+});
+
+test('guard: lanesPerRepo must be at least 1, and kMax a whole number of at least 1', () => {
+  for (const bad of [0, 1.5]) {
+    const inp = inputs();
+    inp.resources.lanesPerRepo.value = bad;
+    assert.throws(() => plan(inp), /lanesPerRepo must be a whole number of at least 1/, String(bad));
+  }
+  for (const bad of [0, 2.5]) {
+    const inp = inputs();
+    inp.resources.kMax.value = bad;
+    assert.throws(() => plan(inp), /kMax must be a whole number of at least 1/, String(bad));
+  }
+});
+
+test('guard: each track needs at least one policy', () => {
+  const inp = inputs();
+  inp.policies = [];
+  assert.throws(() => plan(inp), /the autopilot track needs at least one policy/);
+  const j = inputs();
+  delete j.classicPolicy;
+  assert.throws(() => plan(j), /the classic track needs at least one policy/);
+});
+
+test('guard: unknown review tokens add nothing to a pool, so no NaN reaches the plan', () => {
+  const inp = inputs();
+  inp.tokens.review = { status: 'not-available' };
+  const p = plan(inp);
+  walk(p, (v, at) => assert.ok(v !== null && !Number.isNaN(v), at));
+  for (const s of p.scenarios.filter((x) => x.policy === 'P2-tiered')) assert.equal(typeof s.costMicroUsd.claude, 'number', s.id);
+});

@@ -54,10 +54,14 @@ function reader(na) {
 export const attempts = (p) => fdiv(1_000_000, 1000 - Math.min(p, 900));
 
 // F1 + F3: expected duration (minutes) and 36 × the variance, scaled by the expected attempts.
+// Exact only while (b − a)² × E² stays below 2^53 (about 9 × 10^15): with E at most 10,000‰ (the 900‰ cap),
+// that holds for a spread b − a under about 9,400 minutes per activity (the worked example's widest is 11,450
+// for the deploy, at E = 1,000‰, which stays far below the limit).
 function expectDur(t, E) {
   const six = t.a + 4 * t.m + t.b;
   return { d: fdiv(six * E, 6000), v36: fdiv((t.b - t.a) * (t.b - t.a) * E * E, 1_000_000) };
 }
+const wholeAtLeast1 = (n) => Number.isSafeInteger(n) && n >= 1;
 const sum3 = (x, y) => ({ a: x.a + y.a, m: x.m + y.m, b: x.b + y.b });
 const ZERO3 = Object.freeze({ a: 0, m: 0, b: 0 });
 
@@ -71,6 +75,7 @@ export function breakdown(inputs) {
     priorityRank(x.priority) - priorityRank(y.priority) || refNumber(x.ref) - refNumber(y.ref) || cmpStr(String(x.ref), String(y.ref)));
   const sizing = inputs.sizing || {};
   const per = isNotAvailable(sizing.maxStoriesPerEpic) ? SIZING_V1.maxStoriesPerEpic : raw(sizing.maxStoriesPerEpic);
+  if (!wholeAtLeast1(per)) throw new Error('model: sizing.maxStoriesPerEpic must be a whole number of at least 1');
   const t = isNotAvailable(sizing.tasksPerStory) ? SIZING_V1.tasksPerStory : raw(sizing.tasksPerStory);
   const tasks = Math.max(1, fdiv(t.a + 4 * t.m + t.b, 6));
   const epics = [];
@@ -144,7 +149,7 @@ function costing(inputs, pol, read) {
   const claudeTokens = (vol, p) => (p ? fdiv((vol.input || 0) * p.input + (vol.cacheWrite || 0) * p.cacheWrite
     + (vol.cacheRead || 0) * p.cacheRead + (vol.output || 0) * p.output, 10) : 0);
   const reviewTokens = (vol, p) => {
-    if (!p) return 0;
+    if (!p || !Number.isSafeInteger(vol.input)) return 0; // an unknown volume: its pool already reads "not available"
     const fresh = vol.input - vol.cachedInput, out = vol.output + vol.reasoning;
     if (p.vendor === 'openai') return fdiv(fresh * p.input + vol.cachedInput * p.cachedInput + out * p.output, 10);
     return fdiv(fresh * p.input + vol.cachedInput * p.cacheRead + out * p.output, 10); // same vendor: cached input read as cache reads
@@ -232,14 +237,19 @@ export function plan(inputs, calibration = null) {
   const R = inputs.resources || {};
   if (isNotAvailable(R.lanesPerRepo)) throw new Error('model: resources.lanesPerRepo is required');
   const lanes = raw(R.lanesPerRepo);
+  if (!wholeAtLeast1(lanes)) throw new Error('model: resources.lanesPerRepo must be a whole number of at least 1');
   const repos = new Set(['product', ...wbs.epics.flatMap((e) => e.stories.map((s) => s.repo))]);
-  const kMax = Math.max(1, isNotAvailable(R.kMax) ? lanes * repos.size : raw(R.kMax));
-  const policies = { classic: [inputs.classicPolicy], autopilot: inputs.policies || [] };
+  const kMax = isNotAvailable(R.kMax) ? lanes * repos.size : raw(R.kMax);
+  if (!wholeAtLeast1(kMax)) throw new Error('model: resources.kMax must be a whole number of at least 1');
+  const policies = { classic: [inputs.classicPolicy].filter(Boolean), autopilot: (inputs.policies || []).filter(Boolean) };
+  for (const track of ['autopilot', 'classic']) {
+    if (!policies[track].length) throw new Error(`model: the ${track} track needs at least one policy`);
+  }
   const scenarios = [];
   const tracks = {};
   for (const track of ['autopilot', 'classic']) {
     const options = [];
-    for (const pol of policies[track].filter(Boolean)) {
+    for (const pol of policies[track]) {
       const na = new Set();
       const read = reader(na);
       const acts = network(inputs, wbs, track, pol, read);
