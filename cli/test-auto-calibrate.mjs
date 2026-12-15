@@ -34,46 +34,82 @@ test('limits: TC-26 — the median p_7 = 40% and S_7 = 12,000,000 µ$ give C_wee
       reading(60 * 24 * 9, 90, 90, { weekResetsAt: '2026-12-11T00:00:00Z', fiveHourResetsAt: '2026-12-06T00:00:00Z' }),
       reading(50, 38, 20), reading(40, 39, 22), reading(30, 40, 25), reading(20, 41, 27), reading(10, 42, 30),
     ].join('\n') + '\n');
-    const got = lim.readLimits({ home, spendMicroUsd: { week: 12000000, fiveHour: 3000000 }, costMicroUsd: 6000000, now: NOW });
+    const got = lim.readLimits({ home, spendMicroUsd: { week: 12000000, fiveHour: 3000000 }, now: NOW });
     assert.deepEqual(got.samples, { found: true, readings: 6, bad: 0 });
-    assert.deepEqual(got.limits.week.value, { capMicroUsd: 30000000, usedPermille: 400, spendMicroUsd: 12000000, readings: 5 });
-    assert.equal(got.limits.week.status, 'derived');
-    assert.deepEqual(got.limits.fiveHour.value, { capMicroUsd: 12000000, usedPermille: 250, spendMicroUsd: 3000000, readings: 5 });
-    for (const w of [got.limits.week.value, got.limits.fiveHour.value]) for (const v of Object.values(w)) assert.ok(Number.isSafeInteger(v), String(v));
-    // Labelled as a low-side estimate, in the limits and in the shares.
-    assert.equal(got.limits.lowSide, true);
-    assert.match(got.limits.note, /low-side/);
-    assert.match(got.limits.note, /other devices/);
-    assert.match(got.limits.note, /chat/);
-    assert.equal(got.shares.lowSide, true);
-    // The share, rounded up: 6,000,000 ÷ 30,000,000 = 200‰; ÷ 12,000,000 = 500‰.
-    assert.deepEqual(got.shares.claude.value, { fiveHourPermille: 500, weekPermille: 200 });
-    assert.equal(got.shares.claude.status, 'derived');
-    assert.equal(got.shares.codex.value, lim.NA);
+    const l = got.limits;
+    assert.equal(l.weeklyCapacityMicroUsd.value, 30000000);
+    assert.equal(l.weeklyCapacityMicroUsd.status, 'derived');
+    assert.match(l.weeklyCapacityMicroUsd.source, /low-side/);
+    assert.equal(l.fiveHourCapacityMicroUsd.value, 12000000);
+    assert.deepEqual(l.details, { week: { usedPermille: 400, spendMicroUsd: 12000000, readings: 5 }, fiveHour: { usedPermille: 250, spendMicroUsd: 3000000, readings: 5 } });
+    for (const v of [l.weeklyCapacityMicroUsd.value, l.fiveHourCapacityMicroUsd.value, ...Object.values(l.details.week), ...Object.values(l.details.fiveHour)]) assert.ok(Number.isSafeInteger(v), String(v));
+    // Labelled as a low-side estimate.
+    assert.equal(l.lowSide, true);
+    assert.match(l.note, /low-side/);
+    assert.match(l.note, /other devices/);
+    assert.match(l.note, /chat/);
+    assert.equal(l.codex.value, lim.NA);
     // Where S_7 and S_5h start.
     assert.deepEqual(lim.windowStarts(lim.readSamples(home).readings), { weekSince: Date.parse(WEEK_RESETS) - 7 * 24 * H, fiveHourSince: Date.parse(FIVE_RESETS) - 5 * H });
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test('limits: whole numbers on odd inputs — a fractional percent, epoch-second times, a share rounded up', () => {
+test('limits: the capacities pass the model\'s own checks (S02 reads them as inputs: not-available test, then cap > 0)', () => {
+  // S02's model.mjs: an input is not available when it is NA, or its status is not-available, or its value is
+  // missing; else its value is read, and the limit share needs `weekCap > 0 && fiveCap > 0`.
+  const isNotAvailable = (f) => f == null || f === lim.NA || (typeof f === 'object' && 'status' in f && (f.status === 'not-available' || f.value == null || f.value === lim.NA));
+  const raw = (f) => (f && typeof f === 'object' && 'value' in f ? f.value : f);
+  const rs = lim.parseSamples(reading(5, 40, 25)).readings;
+  const l = lim.planLimits({ readings: rs, spendMicroUsd: { week: 12000000, fiveHour: 3000000 }, now: NOW });
+  const resources = { weeklyCapacityMicroUsd: l.weeklyCapacityMicroUsd, fiveHourCapacityMicroUsd: l.fiveHourCapacityMicroUsd };
+  for (const k of Object.keys(resources)) {
+    assert.equal(isNotAvailable(resources[k]), false, k);
+    assert.ok(Number.isSafeInteger(raw(resources[k])) && raw(resources[k]) > 0, k);
+    assert.deepEqual(Object.keys(resources[k]).sort(), ['source', 'status', 'value']);
+  }
+  const none = lim.planLimits({ readings: [], spendMicroUsd: { week: 1, fiveHour: 1 }, now: NOW });
+  assert.equal(isNotAvailable(none.weeklyCapacityMicroUsd), true);
+  assert.equal(isNotAvailable(none.fiveHourCapacityMicroUsd), true);
+  assert.equal(Object.hasOwn(lim, 'limitShares'), false, 'the model owns the share');
+});
+
+test('limits: whole numbers on odd inputs — a fractional percent, epoch-second times; no resetsAt', () => {
   const { readings, bad } = lim.parseSamples([
     JSON.stringify({ t: Math.floor(NOW / 1000), weekPct: 33.3, fiveHourPct: 7, weekResetsAt: Math.floor(Date.parse(WEEK_RESETS) / 1000), fiveHourResetsAt: FIVE_RESETS }),
   ].join('\n'));
   assert.equal(bad, 0);
   const l = lim.planLimits({ readings, spendMicroUsd: { week: 1000000, fiveHour: 7 }, now: NOW });
-  assert.equal(l.week.value.usedPermille, 333);
-  assert.equal(l.week.value.capMicroUsd, Math.floor(1000000 * 1000 / 333));
-  assert.equal(l.fiveHour.value.capMicroUsd, 100);
-  assert.deepEqual(lim.limitShares(1, l).claude.value, { fiveHourPermille: 10, weekPermille: 1 });
+  assert.equal(l.details.week.usedPermille, 333);
+  assert.equal(l.weeklyCapacityMicroUsd.value, Math.floor(1000000 * 1000 / 333));
+  assert.equal(l.fiveHourCapacityMicroUsd.value, 100);
   // No resetsAt: the readings within the window's length of the newest count.
   const bare = lim.parseSamples([
     JSON.stringify({ t: NOW - 6 * H, weekPct: 10, fiveHourPct: 50 }),
     JSON.stringify({ t: NOW - 1 * H, weekPct: 20, fiveHourPct: 10 }),
   ].join('\n')).readings;
   const b = lim.planLimits({ readings: bare, spendMicroUsd: { week: 100, fiveHour: 100 }, now: NOW });
-  assert.equal(b.week.value.readings, 2);
-  assert.equal(b.fiveHour.value.readings, 1);
+  assert.equal(b.details.week.readings, 2);
+  assert.equal(b.details.fiveHour.readings, 1);
   assert.deepEqual(lim.windowStarts(bare), { weekSince: null, fiveHourSince: null });
+});
+
+test('limits: each window is judged on its own — one over 100% is held to 100, a bad one does not drop the other', () => {
+  const { readings, bad } = lim.parseSamples([
+    reading(10, 140, 25),
+    reading(5, 'x', 30),
+    reading(4, 40, -1),
+  ].join('\n'));
+  assert.equal(bad, 0);
+  assert.deepEqual(readings.map((r) => [r.weekPct, r.fiveHourPct]), [[100, 25], [null, 30], [40, null]]);
+  const l = lim.planLimits({ readings, spendMicroUsd: { week: 1000, fiveHour: 1000 }, now: NOW });
+  assert.equal(l.details.week.readings, 2);
+  assert.equal(l.details.week.usedPermille, 400);
+  assert.equal(l.details.fiveHour.readings, 2);
+  assert.equal(l.details.fiveHour.usedPermille, 250);
+  // Over 100% alone: the window reads 100% (1000‰), so C = S.
+  const over = lim.planLimits({ readings: lim.parseSamples(reading(1, 150, 120)).readings, spendMicroUsd: { week: 5000, fiveHour: 700 }, now: NOW });
+  assert.equal(over.weeklyCapacityMicroUsd.value, 5000);
+  assert.equal(over.fiveHourCapacityMicroUsd.value, 700);
 });
 
 test('limits: TC-27 — no file, an empty file, only malformed lines: "not available"; Codex is always "not available"', () => {
@@ -83,59 +119,89 @@ test('limits: TC-27 — no file, an empty file, only malformed lines: "not avail
       'no file': null,
       'an empty file': '',
       'only malformed lines': ['{ not json', '[]', 'null', '{"t":"2026-12-15T11:00:00Z"}', '{"t":"nope","weekPct":4,"fiveHourPct":4}',
-        '{"t":"2026-12-15T11:00:00Z","weekPct":140,"fiveHourPct":4}', '{"t":"2026-12-15T11:00:00Z","weekPct":"40","fiveHourPct":4}'].join('\n'),
+        '{"t":"2026-12-15T11:00:00Z","weekPct":-3,"fiveHourPct":"4"}', '{"t":"2026-12-15T11:00:00Z","weekPct":"40","fiveHourPct":null}'].join('\n'),
     };
     for (const [name, text] of Object.entries(cases)) {
       fs.rmSync(lim.samplesPath(home), { force: true });
       if (text !== null) put(lim.samplesPath(home), text);
-      const got = lim.readLimits({ home, spendMicroUsd: { week: 12000000, fiveHour: 3000000 }, costMicroUsd: 1000, now: NOW });
+      const got = lim.readLimits({ home, spendMicroUsd: { week: 12000000, fiveHour: 3000000 }, now: NOW });
       assert.equal(got.samples.found, text !== null, name);
-      assert.equal(got.limits.week.value, lim.NA, name);
-      assert.equal(got.limits.week.status, 'not-available', name);
-      assert.equal(got.limits.fiveHour.value, lim.NA, name);
-      assert.equal(got.shares.claude.value, lim.NA, name);
-      assert.equal(got.shares.codex.value, lim.NA, name);
+      for (const k of ['weeklyCapacityMicroUsd', 'fiveHourCapacityMicroUsd']) {
+        assert.equal(got.limits[k].value, lim.NA, `${name} ${k}`);
+        assert.equal(got.limits[k].status, 'not-available', `${name} ${k}`);
+      }
+      assert.deepEqual(got.limits.details, { week: null, fiveHour: null }, name);
       assert.equal(got.limits.codex.value, lim.NA, name);
-      assert.equal(got.shares.lowSide, true, name);
+      assert.equal(got.limits.lowSide, true, name);
     }
     assert.equal(lim.parseSamples(cases['only malformed lines']).bad, 7);
     // Readings present: Codex is still "not available".
     put(lim.samplesPath(home), reading(5, 40, 25));
-    const got = lim.readLimits({ home, spendMicroUsd: { week: 12000000, fiveHour: 3000000 }, costMicroUsd: 1000, now: NOW });
-    assert.notEqual(got.shares.claude.value, lim.NA);
-    assert.equal(got.shares.codex.value, lim.NA);
-    assert.equal(got.shares.codex.status, 'not-available');
+    const got = lim.readLimits({ home, spendMicroUsd: { week: 12000000, fiveHour: 3000000 }, now: NOW });
+    assert.equal(got.limits.weeklyCapacityMicroUsd.status, 'derived');
+    assert.equal(got.limits.codex.value, lim.NA);
+    assert.equal(got.limits.codex.status, 'not-available');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test('limits: an expired window, a 0% reading, a missing spend or cost, a folder in the file\'s place: "not available"', () => {
+test('limits: an expired window, a 0% reading, a missing spend, a folder in the file\'s place: "not available"; readLimits uses the clock by default', () => {
   const rs = lim.parseSamples(reading(5, 40, 25)).readings;
   // The 5-hour window reset before now; the week has not.
   const later = Date.parse(FIVE_RESETS) + 1;
   const l = lim.planLimits({ readings: rs, spendMicroUsd: { week: 100, fiveHour: 100 }, now: later });
-  assert.equal(l.fiveHour.value, lim.NA);
-  assert.notEqual(l.week.value, lim.NA);
-  assert.equal(lim.limitShares(10, l).claude.value, lim.NA);
+  assert.equal(l.fiveHourCapacityMicroUsd.value, lim.NA);
+  assert.notEqual(l.weeklyCapacityMicroUsd.value, lim.NA);
   // No resetsAt and the newest reading older than the window.
   const old = lim.parseSamples(JSON.stringify({ t: NOW - 6 * H, weekPct: 5, fiveHourPct: 5 })).readings;
-  assert.equal(lim.planLimits({ readings: old, spendMicroUsd: { week: 1, fiveHour: 1 }, now: NOW }).fiveHour.value, lim.NA);
+  assert.equal(lim.planLimits({ readings: old, spendMicroUsd: { week: 1, fiveHour: 1 }, now: NOW }).fiveHourCapacityMicroUsd.value, lim.NA);
   const zero = lim.parseSamples(reading(5, 0, 0)).readings;
-  assert.equal(lim.planLimits({ readings: zero, spendMicroUsd: { week: 100, fiveHour: 100 }, now: NOW }).week.value, lim.NA);
+  assert.equal(lim.planLimits({ readings: zero, spendMicroUsd: { week: 100, fiveHour: 100 }, now: NOW }).weeklyCapacityMicroUsd.value, lim.NA);
+  // A spend so small the capacity would round to 0.
+  assert.equal(lim.planLimits({ readings: rs, spendMicroUsd: { week: 0, fiveHour: 0 }, now: NOW }).weeklyCapacityMicroUsd.value, lim.NA);
   for (const spend of [undefined, null, 1.5, -1, '100']) {
-    assert.equal(lim.planLimits({ readings: rs, spendMicroUsd: { week: spend, fiveHour: spend }, now: NOW }).week.value, lim.NA, String(spend));
+    assert.equal(lim.planLimits({ readings: rs, spendMicroUsd: { week: spend, fiveHour: spend }, now: NOW }).weeklyCapacityMicroUsd.value, lim.NA, String(spend));
   }
-  const ok = lim.planLimits({ readings: rs, spendMicroUsd: { week: 100, fiveHour: 100 }, now: NOW });
-  for (const cost of [null, 1.5, -2]) assert.equal(lim.limitShares(cost, ok).claude.value, lim.NA, String(cost));
-  assert.equal(lim.limitShares(10, null).claude.value, lim.NA);
-  assert.equal(lim.planLimits().week.value, lim.NA);
+  assert.equal(lim.planLimits().weeklyCapacityMicroUsd.value, lim.NA);
+  // Without `now`, the clock decides: these windows ended in 2020, so they never count.
+  const ended = lim.parseSamples(JSON.stringify({ t: '2020-01-01T00:00:00Z', weekPct: 40, fiveHourPct: 25, weekResetsAt: '2020-01-05T00:00:00Z', fiveHourResetsAt: '2020-01-01T03:00:00Z' })).readings;
+  const byClock = lim.planLimits({ readings: ended, spendMicroUsd: { week: 100, fiveHour: 100 } });
+  assert.equal(byClock.weeklyCapacityMicroUsd.value, lim.NA);
+  assert.equal(byClock.fiveHourCapacityMicroUsd.value, lim.NA);
   const home = tmp();
   try {
+    put(lim.samplesPath(home), `${JSON.stringify({ t: '2020-01-01T00:00:00Z', weekPct: 40, fiveHourPct: 25, weekResetsAt: '2020-01-05T00:00:00Z', fiveHourResetsAt: '2020-01-01T03:00:00Z' })}\n`);
+    assert.equal(lim.readLimits({ home, spendMicroUsd: { week: 100, fiveHour: 100 } }).limits.weeklyCapacityMicroUsd.value, lim.NA);
+    fs.rmSync(lim.samplesPath(home));
     fs.mkdirSync(lim.samplesPath(home), { recursive: true });
     assert.deepEqual(lim.readSamples(home), { found: false, readings: [], bad: 0 });
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
   assert.equal(lim.toMs(''), null);
   assert.equal(lim.toMs(-5), null);
   assert.equal(lim.toMs({}), null);
+});
+
+test('limits: only the end of a big samples file is read (a cut first line is not counted as bad)', () => {
+  const home = tmp();
+  try {
+    // About 2 MB of old readings, then the five newest.
+    const filler = JSON.stringify({ t: '2026-01-01T00:00:00Z', weekPct: 99, fiveHourPct: 99, weekResetsAt: '2026-01-05T00:00:00Z', fiveHourResetsAt: '2026-01-01T03:00:00Z', pad: 'x'.repeat(100) });
+    const lines = Array.from({ length: 2000000 / filler.length }, () => filler);
+    lines.push(reading(50, 38, 20), reading(40, 39, 22), reading(30, 40, 25), reading(20, 41, 27), reading(10, 42, 30));
+    put(lim.samplesPath(home), `${lines.join('\n')}\n`);
+    assert.ok(fs.statSync(lim.samplesPath(home)).size > 1900000);
+    const t0 = process.hrtime.bigint();
+    const s = lim.readSamples(home);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(s.readings.length * filler.length < lim.TAIL_BYTES + 1000, `read ${s.readings.length} readings`);
+    assert.ok(s.readings.length < lines.length);
+    assert.equal(s.bad, 0);
+    assert.ok(ms < 1000, `${ms} ms`);
+    const l = lim.planLimits({ readings: s.readings, spendMicroUsd: { week: 12000000, fiveHour: 3000000 }, now: NOW });
+    assert.equal(l.weeklyCapacityMicroUsd.value, 30000000);
+    // A small file is read whole.
+    put(lim.samplesPath(home), `${reading(5, 40, 25)}\n`);
+    assert.equal(lim.readSamples(home).readings.length, 1);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 // ---- T02: the calibration (TC-24, TC-25, and the measures of TC-23) ------------------------------------------
