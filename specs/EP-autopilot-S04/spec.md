@@ -15,23 +15,27 @@ run would use. Where a number cannot be known, the plan must say "not available"
   - `parseSamples(text)` → `{ readings, bad }`. A reading is a line that parses as an object with a
     time `t` (ISO text or epoch seconds/ms), `weekPct` and `fiveHourPct` (numbers 0–100), and
     optional `weekResetsAt` / `fiveHourResetsAt` (ISO or epoch). Any other line counts as `bad`.
-  - `readSamples(home)` → `{ found, readings, bad }`; no file → `found: false`.
+  - `readSamples(home)` → `{ found, readings, bad }`; no file → `found: false`. Only the last 64 KiB of
+    the file is read (the status line appends all day; `yad guide` and `yad doctor` read it each run).
+  - Each window is judged on its own: a percent over 100 is held to 100; a bad percent drops only its
+    own window's reading.
   - `planLimits({ readings, spendMicroUsd: { week, fiveHour }, now })`. Per window (week, 5 hours),
     on its own:
     - **recent readings** = the readings of the newest window: those that share the newest reading's
       `resetsAt` (or, with no `resetsAt`, those within the window's length of the newest one), then the
       last 5 by time. A window whose `resetsAt` is before `now` has expired: not available.
-    - p = the median (nearest rank) of their percent, as per mille of a percent (whole numbers).
+    - p = the median (nearest rank) of their percent, in tenths of a percent, i.e. per mille.
     - **C = floor(S × 1000 ÷ p‰)**, i.e. S ÷ (p ÷ 100). S is the caller's spend in µ$ (S_7, S_5h).
     - No readings, p = 0, or no whole-number S → `"not available"` for that window.
-    - The answer: `{ week, fiveHour }`, each `{ value: { capMicroUsd, usedPermille, spendMicroUsd,
-      readings }, status: 'derived', source }` or `{ value: 'not available', status: 'not-available',
-      source }`; `codex: { value: 'not available', status: 'not-available', source }` always;
-      `lowSide: true` and a `note` that says the limit leaves out use on other devices and in chat, so
-      the share comes out high.
-  - `limitShares(costMicroUsd, limits)` → `{ claude, codex, lowSide, note }`: `claude.value` is
-    `{ fiveHourPermille, weekPermille }` = ceil(cost × 1000 ÷ C) when both windows are known, else
-    `"not available"`; `codex` is always `"not available"`. S05 freezes these into `inputs.json`.
+    - `now` defaults to the clock, so a window that has ended never counts.
+    - The answer: `weeklyCapacityMicroUsd` and `fiveHourCapacityMicroUsd`, the model's inputs (S02 reads
+      them under these names), each `{ value: <C, µ$>, status: 'derived', source }` or `{ value: 'not
+      available', status: 'not-available', source }`; `details: { week, fiveHour }` (`{ usedPermille,
+      spendMicroUsd, readings }` or null); `codex: { value: 'not available', … }` always; `lowSide:
+      true` and a `note` that says the limit leaves out use on other devices and in chat, so the share
+      comes out high. The plan's share (`limitShare`) is the model's to work out (S02); S05 freezes the
+      capacities into `inputs.json`.
+  - `readLimits({ home, spendMicroUsd, now })` → `{ samples, limits }`.
   - `windowStarts(readings, now)` → `{ weekSince, fiveHourSince }` (epoch ms or null): where S_7 and
     S_5h start (`resetsAt` − 7 days, − 5 hours), for the caller.
 - **R2. `cli/auto/calibrate.mjs`** — `calibrate(root, { sessions, home, env, runner, now, read })`.
@@ -46,10 +50,14 @@ run would use. Where a number cannot be known, the plan must say "not available"
     **build logs** (`readShips`), from every epic.
   - **release tags** (`refs/tags/v*`) of each connected repo checked out next to the Product.
   - **session logs, only when `sessions` is true** (the lock is on, D2): Claude Code
-    `~/.claude/projects/<folder>/*.jsonl` (`message.usage`, deduplicated by message id) for the folders
-    of the Product and its repos (their paths with every non-alphanumeric character as `-`, and their
-    worktrees); Codex `~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/*.jsonl[.zst]`
-    whose `session_meta` `cwd` is in the Product or a repo (`token_count` events). A `.zst` archive is
+    `~/.claude/projects/<folder>/*.jsonl` (`message.usage`, deduplicated by message id) for the
+    Product and its repos: a folder counts only when its name is exactly a place's (the path with every
+    non-alphanumeric character as `-`), a `<place>-wt…` worktree's, or a worktree's that git has
+    registered (`git worktree list`); a line whose `cwd` is not in one of those places, compared as a
+    path, is left out. Codex `~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/*.jsonl[.zst]`
+    whose `session_meta` `cwd` is in one of those places, compared as a path (`token_count` events).
+    Token fields use the model's names: Claude `{input, cacheWrite, cacheRead, output}`, Codex
+    `{input, cachedInput, output, reasoning}`. A `.zst` archive is
     read with `zlib.zstdDecompressSync` where Node has it; otherwise it is skipped and counted.
   - Keys are fixed words (allow-lists of steps and artifacts) or repo names from the registry; no
     branch, login, title, path or log text reaches the output.
@@ -91,7 +99,8 @@ run would use. Where a number cannot be known, the plan must say "not available"
 
 ## Tests (`cli/test-auto-calibrate.mjs`, new; isolated `HOME`; TC-23 to TC-28)
 
-- limits: TC-26's numbers (C_week = 30,000,000 µ$), the 5-hour window, the low-side label, the share;
+- limits: TC-26's numbers (C_week = 30,000,000 µ$), the 5-hour window, the low-side label, the
+  capacities in the shape the model reads; each window on its own; a big file read from its end;
   TC-27: no file, an empty file, only malformed lines → "not available"; Codex always "not available".
 - calibrate: fixture ledger, trust logs, build logs, tags and an injected platform runner → every
   measure; TC-24: names, a path, a prompt and a fake secret in the PR data and the logs appear in neither
