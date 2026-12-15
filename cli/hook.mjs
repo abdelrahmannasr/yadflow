@@ -650,9 +650,11 @@ export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() 
   const token = path.join(home, '.config', 'yadflow', 'autopilot-owner');
   for (const p of [...new Set([...payloadPaths(payload), ...paths])]) {
     const abs = path.resolve(cwd, p.replace(/^~(?=\/|$)/, home));
-    if (path.basename(abs) === STOP_FILE) return { allow: false, message: AUTOPILOT_STOP_EDIT_DENY };
+    // Names compare without case: the default macOS file system (APFS) finds `YAD-AUTOPILOT-STOP` as the stop file.
+    const base = path.basename(abs).toLowerCase();
+    if (base === STOP_FILE) return { allow: false, message: AUTOPILOT_STOP_EDIT_DENY };
     // By name, wherever it is: a link to the token's folder (`/tmp/y` → ~/.config/yadflow) reaches it under another path.
-    if (abs === token || isAutopilotTokenPath(p) || path.basename(abs) === 'autopilot-owner') return { allow: false, message: AUTOPILOT_EDIT_DENY };
+    if (abs.toLowerCase() === token.toLowerCase() || isAutopilotTokenPath(p) || base === 'autopilot-owner') return { allow: false, message: AUTOPILOT_EDIT_DENY };
     // A shell profile or an env file that gains a YAD_AUTOPILOT=… line turns the env part on for later commands.
     if (SHELL_PROFILES.has(path.basename(abs))) {
       let was = null;
@@ -750,10 +752,10 @@ export async function runAgentGuardHook({ format = null } = {}) {
 // EP-autopilot-S07 (R9, architecture D3): whether this hook judges a command inside an Autopilot run — the lock
 // on and YAD_AUTOPILOT_RUN set in the hook's OWN environment (what the runner gave the agent's session), with the
 // Product found from the project folder. Never read from the command line, so `env -u YAD_AUTOPILOT_RUN …` changes
-// nothing. Worked out only for a line that names `unkill`, the one rule it decides here, so every other command
-// costs nothing more.
+// nothing. Decided on the environment, never on the text (`yad un""kill` is `yad unkill`): with no marker it is no
+// run and costs nothing; only with the marker set are the Product and the lock read. `command` is kept for callers.
 export function guardRunFor(command, root, env = process.env, home = os.homedir()) {
-  if (typeof command !== 'string' || !/unkill/.test(command)) return false;
+  if (typeof env?.YAD_AUTOPILOT_RUN !== 'string' || env.YAD_AUTOPILOT_RUN === '') return false;
   let product = root;
   try { product = findProduct(root)?.root ?? root; } catch { /* the folder itself */ }
   return inRun(product, env, home);

@@ -399,6 +399,7 @@ test('guard: a write or delete of the stop file and `yad auto stop --clear` are 
       assert.equal(refused('yad unkill'), inRunNow, `${where}: yad unkill`);
       assert.equal(refused('yad unkill --json'), inRunNow, `${where}: yad unkill --json`);
       assert.equal(refused('cd ../product && npx yadflow unkill'), inRunNow, `${where}: through npx`);
+      for (const line of ['yad un""kill', 'yad un\\kill', "yad 'un'kill --json"]) assert.equal(refused(line), inRunNow, `${where}: ${line}`);
       // Never refused for the stop file: reading it, naming it in text, stopping.
       for (const line of ['cat .git/yad-autopilot-stop', 'test -e "$(git rev-parse --git-common-dir)/yad-autopilot-stop"', 'ls -la .git',
         'grep -rn yad-autopilot-stop cli', 'git commit -m "docs: the stop file is .git/yad-autopilot-stop"', 'F=.git/yad-autopilot-stop; cat "$F"',
@@ -440,18 +441,31 @@ test('hook: the run state comes from the hook\'s own environment and the Product
     // What the command line says never counts: the marker or the lock set (or unset) there change nothing.
     assert.equal(guardRunFor('env -u YAD_AUTOPILOT_RUN yad unkill', s.root, run, s.home), true);
     assert.equal(guardRunFor('YAD_AUTOPILOT_RUN=x yad unkill', s.root, { YAD_AUTOPILOT: '1' }, s.home), false);
-    // A line that does not name unkill is not worked out at all.
-    assert.equal(guardRunFor('npm test', s.root, run, s.home), false);
-    assert.equal(guardRunFor(undefined, s.root, run, s.home), false);
+    // Decided on the environment, never on the text: a spelling that hides the word is still in a run.
+    for (const line of ['yad un""kill', 'yad un\\kill', "yad 'un'kill", 'npm test', undefined]) {
+      assert.equal(guardRunFor(line, s.root, run, s.home), true, String(line));
+      assert.equal(guardRunFor(line, s.root, { YAD_AUTOPILOT: '1' }, s.home), false, `${line}: no marker`);
+    }
   } finally { s.done(); }
 });
 
 test('hook: the guard worker refuses `yad unkill` only when told it is in a run; the stop file is refused either way', async () => {
   assert.equal((await judgeInWorker('yad unkill', null)).verdict.allow, true, 'classic: unchanged');
   assert.equal((await judgeInWorker('yad unkill', null, { inRun: true })).verdict.allow, false, 'in a run');
+  assert.equal((await judgeInWorker('yad un""kill', null, { inRun: true })).verdict.allow, false, 'a hidden spelling, in a run');
   assert.equal((await judgeInWorker('yad unkill', null, { inRun: 'yes' })).verdict.allow, true, 'only `true` is a run');
   assert.equal((await judgeInWorker('rm .git/yad-autopilot-stop', null)).verdict.allow, false);
   assert.equal((await judgeInWorker('yad auto stop --clear', null)).verdict.allow, false);
+});
+
+test('file-edit hook: the stop file and the token are refused in any case (APFS finds them so)', () => {
+  const s = sandbox();
+  try {
+    const v = (file) => autopilotEditVerdict({ tool_name: 'Write', tool_input: { file_path: file, content: '{}' }, cwd: s.root }, [], { home: s.home }).allow;
+    for (const file of ['.git/YAD-AUTOPILOT-STOP', '.git/Yad-Autopilot-Stop', path.join(s.home, '.config', 'yadflow', 'AUTOPILOT-OWNER'), path.join(s.home, '.CONFIG', 'YadFlow', 'Autopilot-Owner'), '/tmp/x/Autopilot-Owner']) {
+      assert.equal(v(file), false, file);
+    }
+  } finally { s.done(); }
 });
 
 test('file-edit hook: a Write or Edit of the stop file is refused, wherever it is; other files pass', () => {
