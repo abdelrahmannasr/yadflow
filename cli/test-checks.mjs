@@ -4987,7 +4987,7 @@ test('no workflow template holds ": " inside a plain one-line value, which makes
   assert.deepEqual(colonInPlainValues('        run: echo "yad-gate-sync: nothing changed"\n'), ['1: run: echo "yad-gate-sync: nothing changed"']);
   assert.deepEqual(colonInPlainValues('      - name: a: b\n'), ['1: - name: a: b']);
   assert.deepEqual(colonInPlainValues('        run: |\n          echo "a: b"\n      - run: >\n          x: y\n'), []);
-  assert.deepEqual(colonInPlainValues('  if: "a: b"\n  name: \'c: d\'\n  key: value   # note: fine\n  product:   # repo:product; old: `hub:`\n'), []);
+  assert.deepEqual(colonInPlainValues('  if: "a: b"\n  name: \'c: d\'\n  key: value   # note: fine\n  product:   # repo:product; old: `x:`\n'), []);
 });
 
 test('build-test-lint gate: all green scripts pass', () => {
