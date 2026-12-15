@@ -7206,7 +7206,7 @@ test('#733 gate-sync (GitHub): the scheduled run looks its fingerprint up, and s
   const gh = fs.readFileSync(GATE_SYNC_GITHUB, 'utf8');
   const job = gh.slice(gh.indexOf('\n  reconcile:\n'));
   // The lookup downloads nothing and reads the key from the listing; the per-PR step and the save follow it.
-  assert.match(job, /\n {6}- uses: actions\/cache\/restore@[0-9a-f]{40} # v[\d.]+\n {8}id: seen\n {8}if: steps\.list\.outputs\.fp != ''\n {8}with:\n {10}path: \/tmp\/yad-gate-sync-seen\n {10}key: yad-gate-sync-seen-\$\{\{ steps\.list\.outputs\.fp \}\}\n {10}lookup-only: true\n/);
+  assert.match(job, /\n {6}- uses: actions\/cache\/restore@[0-9a-f]{40} # v[\d.]+\n {8}id: seen\n {8}if: steps\.list\.outputs\.fp != '' && github\.event_name == 'schedule'\n {8}with:\n {10}path: \/tmp\/yad-gate-sync-seen\n {10}key: yad-gate-sync-seen-\$\{\{ steps\.list\.outputs\.fp \}\}\n {10}lookup-only: true\n/);
   assert.match(job, /- name: Reconcile recently-merged review PRs\n {8}if: steps\.seen\.outputs\.cache-hit != 'true'\n/);
   assert.match(job, /\n {6}- uses: actions\/cache\/save@[0-9a-f]{40} # v[\d.]+\n {8}if: success\(\) && steps\.list\.outputs\.fp != '' && steps\.seen\.outputs\.cache-hit != 'true'\n {8}with:\n {10}path: \/tmp\/yad-gate-sync-seen\n {10}key: yad-gate-sync-seen-\$\{\{ steps\.list\.outputs\.fp \}\}\n/);
   assert.ok(job.indexOf('id: list') < job.indexOf('id: seen') && job.indexOf('id: seen') < job.indexOf('- name: Reconcile recently-merged') && job.indexOf('- name: Reconcile recently-merged') < job.indexOf('actions/cache/save@'), 'list, look up, sync, save');
@@ -7252,6 +7252,23 @@ test('#733 gate-sync (GitHub): the scheduled run looks its fingerprint up, and s
     assert.equal(bad.status, 1);
     assert.equal(bad.seen, false);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// GitHub often starts a scheduled run hours late, so a merge run that failed could leave a merged review
+// unrecorded for most of a day. The reconcile job also runs by hand (workflow_dispatch), and a run by hand
+// is always a full one: the fingerprint lookup that lets a scheduled run skip is for the schedule only.
+test('gate-sync (GitHub): the reconcile job runs by hand too, always in full; the merge job does not', () => {
+  const gh = fs.readFileSync(GATE_SYNC_GITHUB, 'utf8');
+  const on = gh.slice(gh.indexOf('\non:\n'), gh.indexOf('\npermissions:'));
+  assert.match(on, /\n {2}pull_request:\n {4}types: \[closed\]\n/);
+  assert.match(on, /\n {2}schedule:\n {4}- cron: "[^"]+"\n/);
+  assert.match(on, /\n {2}workflow_dispatch:\n/);
+  assert.doesNotMatch(on, /workflow_dispatch:\n {4}inputs:/, 'no inputs: nothing typed by hand reaches the job');
+  const merge = gh.slice(gh.indexOf('\n  mergesync:\n'), gh.indexOf('\n  reconcile:\n'));
+  assert.match(merge, /github\.event_name == 'pull_request' &&/, 'the merge job keeps to merged PRs');
+  const job = gh.slice(gh.indexOf('\n  reconcile:\n'));
+  assert.match(job, /\n {4}if: github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\n/);
+  assert.match(job, /\n {8}id: seen\n {8}if: steps\.list\.outputs\.fp != '' && github\.event_name == 'schedule'\n/, 'only a scheduled run may skip');
 });
 
 // The GitLab job's script block that holds the sweep, as the runner runs it.

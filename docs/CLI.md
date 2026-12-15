@@ -765,6 +765,7 @@ It runs `yad gate ci --merged` in the Product's own CI at **two moments only**:
 | A review PR/MR is **merged** | `yad gate ci --branch <head> --pr <n> --merged` on the default branch: it re-reads the approvals from the platform, advances the step and flips the artifact's `status:`, then commits only the ledger there |
 | A `skip/EP-*` or `unskip/EP-*` request PR/MR is **merged** | the same command: it checks with the platform that the PR/MR is merged, on that branch, into the default branch, and the newest request for the step, then marks the step skipped (or puts it back) and commits only the ledger |
 | Every **15 minutes** (the schedule) | The same advance for any recently merged review that is not yet `done`, and the same apply for any recently merged request — the safety net for a merge run that failed |
+| **By hand**, on GitHub: Actions → yad-gate-sync → Run workflow | The same as the schedule, always in full (it never skips on the fingerprint). GitHub often starts a scheduled run hours late, so use it when a merge run failed and a merged review is still not recorded |
 
 Nothing runs while the review is open: an approval or a change request writes nothing. The platform
 PR/MR holds the review state until the merge. So no manual `yad gate sync` is needed; on a verified
