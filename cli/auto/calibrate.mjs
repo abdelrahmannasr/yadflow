@@ -54,11 +54,27 @@ export const sortKeys = (v) => (Array.isArray(v) ? v.map(sortKeys)
 
 // ---- the places of this project ------------------------------------------------------------------------------
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+const variants = (p) => [...new Set([path.resolve(p), real(p)])];
 // Claude Code's folder name for a working folder: every character but a letter or digit becomes `-`.
 export const folderKey = (p) => p.replace(/[^A-Za-z0-9]/g, '-');
-// A folder is this project's when it is the Product, a repo, or one of their worktrees beside them (`<repo>-wt…`).
-// A folder is named both as given and as its real path (a temp folder on macOS is under a link).
-const ours = (keys, p) => [folderKey(p), folderKey(real(p))].some((k) => keys.some((r) => k === r || k.startsWith(`${r}-`)));
+
+// THIS PROJECT'S PLACES: the Product, its repos, every worktree git has registered for them, and the worktrees kept
+// beside a repo in `<repo>-wt/`. Each as given and as its real path (a temp folder on macOS is under a link).
+export function projectPlaces(bases, runner = run) {
+  const out = new Set(bases.flatMap(variants));
+  for (const b of bases) {
+    const r = runner('git', ['-C', b, 'worktree', 'list', '--porcelain'], {});
+    if (!r.ok) continue;
+    for (const line of String(r.stdout || '').split('\n')) if (line.startsWith('worktree ')) for (const v of variants(line.slice(9).trim())) out.add(v);
+  }
+  return [...out].sort();
+}
+// A Claude Code folder name is this project's when it is a place's key exactly, or a `<place>-wt…` worktree's. Never
+// a mere prefix: `product` does not take `product-landing`.
+export const folderOurs = (places, name) => places.some((p) => { const r = folderKey(p); return name === r || name === `${r}-wt` || name.startsWith(`${r}-wt-`); });
+// A working folder (a log's `cwd`) is this project's when it is a place or inside one, or inside `<place>-wt/`.
+// Paths are compared as paths, so `my.app` and `my-app`, whose folder names Claude Code makes the same, stay apart.
+export const pathOurs = (places, p) => typeof p === 'string' && !!p && variants(p).some((c) => places.some((b) => c === b || c.startsWith(b + path.sep) || c.startsWith(`${b}-wt${path.sep}`)));
 
 function projectRepos(root) {
   const cfg = readJSON(productConfigPath(root), {}) || {};
@@ -255,14 +271,16 @@ const lines = (buf) => String(buf ?? '').split('\n');
 const parse = (line) => { try { const x = JSON.parse(line); return x && typeof x === 'object' ? x : null; } catch { return null; } };
 
 // Claude Code: `{ files, months: {YYYY-MM: totals}, sessions: [totals] }` for this project's folders.
-function claudeLogs(io, home, keys, sinceMs = null, perModel = false) {
+// `places` null: every project's (the plan limit is the account's). Otherwise the folder must be one of this
+// project's, and a line that names its `cwd` must be in one of its places (a folder name can stand for two paths).
+function claudeLogs(io, home, places, sinceMs = null, perModel = false) {
   const base = path.join(home, '.claude', 'projects');
   let dirs;
   try { dirs = io.readDir(base).filter((e) => e.isDirectory?.()).map((e) => e.name).sort(); } catch { return { files: 0, months: {}, sessions: [], models: {} }; }
   const seen = new Set(); const months = {}; const sessions = new Map(); const models = {};
   let n = 0;
   for (const d of dirs) {
-    if (keys && !keys.some((r) => d === r || d.startsWith(`${r}-`))) continue;
+    if (places && !folderOurs(places, d)) continue;
     for (const f of files(io, path.join(base, d), (name) => name.endsWith('.jsonl'))) {
       let text;
       try { text = io.readFile(f); } catch { continue; }
@@ -271,6 +289,7 @@ function claudeLogs(io, home, keys, sinceMs = null, perModel = false) {
         if (!line.includes('"assistant"')) continue;
         const x = parse(line);
         if (x?.type !== 'assistant' || !x.message || typeof x.message !== 'object') continue;
+        if (places && typeof x.cwd === 'string' && !pathOurs(places, x.cwd)) continue;
         const id = x.message.id;
         if (typeof id !== 'string' || seen.has(id)) continue;
         seen.add(id);
@@ -278,10 +297,10 @@ function claudeLogs(io, home, keys, sinceMs = null, perModel = false) {
         if (sinceMs !== null && !(t >= sinceMs)) continue;
         const u = x.message.usage && typeof x.message.usage === 'object' ? x.message.usage : {};
         const add = (o) => {
-          o.input += int(u.input_tokens); o.cache_write += int(u.cache_creation_input_tokens);
-          o.cache_read += int(u.cache_read_input_tokens); o.output += int(u.output_tokens);
+          o.input += int(u.input_tokens); o.cacheWrite += int(u.cache_creation_input_tokens);
+          o.cacheRead += int(u.cache_read_input_tokens); o.output += int(u.output_tokens);
         };
-        const zero = () => ({ input: 0, cache_write: 0, cache_read: 0, output: 0 });
+        const zero = () => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0 });
         if (perModel) {
           const m = typeof x.message.model === 'string' && MODEL.test(x.message.model) ? x.message.model : 'other';
           add(models[m] ||= zero());
@@ -297,10 +316,10 @@ function claudeLogs(io, home, keys, sinceMs = null, perModel = false) {
 }
 
 // Codex: the last `total_token_usage` of each session whose `session_meta` cwd is this project's.
-function codexLogs(io, home, keys, warn) {
+function codexLogs(io, home, places, warn) {
   const want = (name) => name.endsWith('.jsonl') || name.endsWith('.jsonl.zst');
   const all = [...files(io, path.join(home, '.codex', 'sessions'), want), ...files(io, path.join(home, '.codex', 'archived_sessions'), want, 0)];
-  const totals = { input: [], cached: [], output: [], reasoning: [] };
+  const totals = { input: [], cachedInput: [], output: [], reasoning: [] };
   let skipped = 0; let opened = 0;
   for (const f of all) {
     let buf;
@@ -319,8 +338,8 @@ function codexLogs(io, home, keys, warn) {
       const info = x.payload?.type === 'token_count' ? x.payload.info : null;
       if (info?.total_token_usage && typeof info.total_token_usage === 'object') last = info.total_token_usage;
     }
-    if (!last || !cwd || !ours(keys, cwd)) continue;
-    totals.input.push(int(last.input_tokens)); totals.cached.push(int(last.cached_input_tokens));
+    if (!last || !pathOurs(places, cwd)) continue;
+    totals.input.push(int(last.input_tokens)); totals.cachedInput.push(int(last.cached_input_tokens));
     totals.output.push(int(last.output_tokens)); totals.reasoning.push(int(last.reasoning_output_tokens));
   }
   if (skipped) warn('codex-sessions', `${skipped} compressed Codex archive(s) could not be read without a dependency, so they were skipped`);
@@ -362,9 +381,9 @@ export function calibrate(root, { sessions = false, home = os.homedir(), env = p
   // Session logs: never opened unless asked.
   let claude = null; let codex = null;
   if (sessions) {
-    const keys = [...new Set([root, ...repos.map((r) => r.dir).filter(Boolean)].flatMap((p) => [folderKey(path.resolve(p)), folderKey(real(p))]))];
-    claude = claudeLogs(io, home, keys);
-    codex = codexLogs(io, home, keys, warn);
+    const places = projectPlaces([root, ...repos.map((r) => r.dir).filter(Boolean)], runner);
+    claude = claudeLogs(io, home, places);
+    codex = codexLogs(io, home, places, warn);
   }
   const merged = [...(productPrs || []), ...[...prsByRepo.values()].flat()].filter((x) => !x.branch.startsWith('dependabot/'));
   const monthly = claude ? Object.keys(claude.months).sort().map((month) => {
@@ -372,16 +391,16 @@ export function calibrate(root, { sessions = false, home = os.homedir(), env = p
     const n = merged.filter((x) => new Date(x.mergedAt).toISOString().slice(0, 7) === month).length;
     const per = (v) => (n ? Math.floor(v / n) : NA);
     return { month, merged_prs_excluding_dependabot: n, sessions: m.sessions.size,
-      per_merged_pr: { input: per(m.input), cache_write: per(m.cache_write), cache_read: per(m.cache_read), output: per(m.output) } };
+      per_merged_pr: { input: per(m.input), cacheWrite: per(m.cacheWrite), cacheRead: per(m.cacheRead), output: per(m.output) } };
   }) : [];
   const col = (k) => quant((claude?.sessions || []).map((s) => s[k]));
   const tokens = {
     monthly: monthly.length ? monthly : NA,
     claude_sessions: claude?.sessions.length
-      ? { sessions: claude.sessions.length, input_tokens: col('input'), cache_write_tokens: col('cache_write'), cache_read_tokens: col('cache_read'), output_tokens: col('output') } : NA,
+      ? { sessions: claude.sessions.length, input: col('input'), cacheWrite: col('cacheWrite'), cacheRead: col('cacheRead'), output: col('output') } : NA,
     codex_sessions: codex?.totals.input.length
-      ? { sessions: codex.totals.input.length, input_tokens: quant(codex.totals.input), cached_input_tokens: quant(codex.totals.cached),
-        output_tokens: quant(codex.totals.output), reasoning_output_tokens: quant(codex.totals.reasoning) } : NA,
+      ? { sessions: codex.totals.input.length, input: quant(codex.totals.input), cachedInput: quant(codex.totals.cachedInput),
+        output: quant(codex.totals.output), reasoning: quant(codex.totals.reasoning) } : NA,
   };
 
   const sources = [

@@ -270,10 +270,10 @@ function project() {
   // Claude Code: this project's folder (and a worktree of the engine), and another project's that must not count.
   const claude = (folder, file, rows) => put(path.join(home, '.claude', 'projects', folder, file), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
   const said = { type: 'user', cwd: root, message: { role: 'user', content: `${LEAKS.prompt} ${LEAKS.secret} ${LEAKS.path}` } };
-  const msg = (id, t, u, model = 'claude-opus-5-5') => ({ type: 'assistant', timestamp: t, cwd: root, gitBranch: LEAKS.branch, message: { id, model, content: [{ type: 'text', text: LEAKS.secret }], usage: u } });
+  const msg = (id, t, u, model = 'claude-opus-5-5', cwd = root) => ({ type: 'assistant', timestamp: t, cwd, gitBranch: LEAKS.branch, message: { id, model, content: [{ type: 'text', text: LEAKS.secret }], usage: u } });
   const u = { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 50 };
   claude(cal.folderKey(fs.realpathSync(root)), 's1.jsonl', [said, msg('m1', day(20), u), msg('m1', day(20), u), msg('m2', day(20, '11:00'), u)]);
-  claude(`${cal.folderKey(fs.realpathSync(engine))}-wt-S04`, 's2.jsonl', [msg('m3', day(21), { ...u, output_tokens: 200 }, 'claude-fable')]);
+  claude(`${cal.folderKey(fs.realpathSync(engine))}-wt-S04`, 's2.jsonl', [msg('m3', day(21), { ...u, output_tokens: 200 }, 'claude-fable', path.join(`${engine}-wt`, 'S04'))]);
   claude('-Users-someone-else-project', 's3.jsonl', [msg('m9', day(20), { ...u, output_tokens: 999999 })]);
   // Codex: one session in the project, one elsewhere.
   const codex = (rel, cwd, total) => put(path.join(home, '.codex', rel), [
@@ -330,11 +330,15 @@ test('calibrate: every measure from the fixtures — PR times, review gates, dep
     assert.deepEqual(c.reference_class_reported_chore, { epics: 1, stories_per_epic: { n: 1, p10: 2, p50: 2, p90: 2 }, tasks_per_story: { n: 2, p10: 1, p50: 1, p90: 2 } });
     // November: 2 + 3 + 1 merged PRs (the dependabot one left out); this project's three messages, once each.
     assert.deepEqual(c.tokens.monthly, [{ month: '2026-11', merged_prs_excluding_dependabot: 7, sessions: 2,
-      per_merged_pr: { cache_read: Math.floor(3000 / 7), cache_write: Math.floor(300 / 7), input: Math.floor(30 / 7), output: Math.floor(300 / 7) } }]);
+      per_merged_pr: { cacheRead: Math.floor(3000 / 7), cacheWrite: Math.floor(300 / 7), input: Math.floor(30 / 7), output: Math.floor(300 / 7) } }]);
     assert.equal(c.tokens.claude_sessions.sessions, 2);
-    assert.deepEqual(c.tokens.claude_sessions.output_tokens, { n: 2, p10: 100, p50: 100, p90: 200 });
-    assert.deepEqual(c.tokens.codex_sessions, { sessions: 1, input_tokens: { n: 1, p10: 1000, p50: 1000, p90: 1000 }, cached_input_tokens: { n: 1, p10: 800, p50: 800, p90: 800 },
-      output_tokens: { n: 1, p10: 50, p50: 50, p90: 50 }, reasoning_output_tokens: { n: 1, p10: 20, p50: 20, p90: 20 } });
+    // The token fields carry the model's names (S02): Claude {input, cacheWrite, cacheRead, output}; Codex
+    // {input, cachedInput, output, reasoning}.
+    assert.deepEqual(Object.keys(c.tokens.claude_sessions).sort(), ['cacheRead', 'cacheWrite', 'input', 'output', 'sessions']);
+    assert.deepEqual(c.tokens.claude_sessions.output, { n: 2, p10: 100, p50: 100, p90: 200 });
+    assert.deepEqual(c.tokens.claude_sessions.cacheRead, { n: 2, p10: 1000, p50: 1000, p90: 2000 });
+    assert.deepEqual(c.tokens.codex_sessions, { sessions: 1, input: { n: 1, p10: 1000, p50: 1000, p90: 1000 }, cachedInput: { n: 1, p10: 800, p50: 800, p90: 800 },
+      output: { n: 1, p10: 50, p50: 50, p90: 50 }, reasoning: { n: 1, p10: 20, p50: 20, p90: 20 } });
     assert.deepEqual(r.sources, [
       { name: 'platform-prs', read: true, n: 8 }, { name: 'ledger-closings', read: true, n: 4 }, { name: 'trust-logs', read: true, n: 4 },
       { name: 'release-tags', read: true, n: 2 }, { name: 'claude-code-sessions', read: true, n: 2 }, { name: 'codex-sessions', read: true, n: 1 },
@@ -458,7 +462,7 @@ test('calibrate: GitLab merge requests, pages and unreadable answers; a compress
     put(path.join(home, '.codex', 'archived_sessions', 'rollout-broken.jsonl.zst'), 'not zstd at all');
     const z = cal.calibrate(root, { sessions: true, home, env: {}, runner, now: NOW_CAL });
     assert.ok(z.warnings.some((w) => /^codex-sessions: \d compressed Codex archive\(s\) could not be read without a dependency/.test(w)), z.warnings.join('\n'));
-    if (typeof zlib.zstdDecompressSync === 'function') assert.equal(z.calibration.tokens.codex_sessions.input_tokens.p50, 7);
+    if (typeof zlib.zstdDecompressSync === 'function') assert.equal(z.calibration.tokens.codex_sessions.input.p50, 7);
     else assert.equal(z.calibration.tokens.codex_sessions, lim.NA);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
@@ -468,11 +472,11 @@ test('claudeTokensSince: this machine\'s Claude Code tokens per model since a ti
   try {
     // Since 09:00 on the 20th: every project's messages, each once (m1 is in the log twice).
     assert.deepEqual(cal.claudeTokensSince(p.home, Date.parse(day(20, '09:00'))), {
-      'claude-fable': { cache_read: 1000, cache_write: 100, input: 10, output: 200 },
-      'claude-opus-5-5': { cache_read: 3000, cache_write: 300, input: 30, output: 50 + 50 + 999999 },
+      'claude-fable': { cacheRead: 1000, cacheWrite: 100, input: 10, output: 200 },
+      'claude-opus-5-5': { cacheRead: 3000, cacheWrite: 300, input: 30, output: 50 + 50 + 999999 },
     });
     // Since 10:30: m2 and m3 only.
-    assert.deepEqual(cal.claudeTokensSince(p.home, Date.parse(day(20, '10:30')))['claude-opus-5-5'], { cache_read: 1000, cache_write: 100, input: 10, output: 50 });
+    assert.deepEqual(cal.claudeTokensSince(p.home, Date.parse(day(20, '10:30')))['claude-opus-5-5'], { cacheRead: 1000, cacheWrite: 100, input: 10, output: 50 });
     assert.deepEqual(cal.claudeTokensSince(p.home, NaN), {});
     assert.deepEqual(cal.claudeTokensSince(path.join(p.T, 'nobody'), 0), {});
   } finally { p.done(); }
@@ -657,5 +661,53 @@ test('local setup: autopilotSteps is empty with any lock part off, and the usage
         assert.deepEqual(steps.runBuiltinCheck({ builtin: 'usage-samples' }, p.root), { ok: true, why: 'the sampler has 1 reading(s)' });
       }
     } finally { process.env.HOME = was; }
+  } finally { p.done(); }
+});
+
+test('calibrate: folder matching — exact places, `<place>-wt` worktrees and registered worktrees; never a name prefix, never two paths one folder name joins', () => {
+  const p = project();
+  try {
+    const u = { input_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 };
+    const claudeAt = (folder, file, id, cwd) => put(path.join(p.home, '.claude', 'projects', folder, file), `${JSON.stringify({ type: 'assistant', timestamp: day(20), cwd, message: { id, usage: u } })}\n`);
+    const codexAt = (file, cwd) => put(path.join(p.home, '.codex', 'sessions', '2026', '11', '21', file), [
+      { type: 'session_meta', payload: { cwd } }, { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 3, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 } } } },
+    ].map((x) => JSON.stringify(x)).join('\n'));
+    const rootReal = fs.realpathSync(p.root);
+    // Not ours: a sibling whose name starts with the Product's (`product-landing`).
+    const landing = path.join(path.dirname(rootReal), 'product-landing');
+    claudeAt(cal.folderKey(landing), 'x1.jsonl', 'not-1', landing);
+    codexAt('x1.jsonl', landing);
+    // The real join: `<T>/a.b` and `<T>/a-b` share a folder name. Register `a-b` as the engine's worktree; `a.b` is not ours.
+    const ab = path.join(p.T, 'a-b');
+    const adotb = path.join(p.T, 'a.b');
+    fs.mkdirSync(ab, { recursive: true });
+    assert.equal(cal.folderKey(fs.realpathSync(ab)), cal.folderKey(path.join(fs.realpathSync(p.T), 'a.b')));
+    put(path.join(p.home, '.claude', 'projects', cal.folderKey(fs.realpathSync(ab)), 'w1.jsonl'), [
+      { type: 'assistant', timestamp: day(20), cwd: ab, message: { id: 'ours-ab', usage: { ...u, output_tokens: 7 } } },
+      { type: 'assistant', timestamp: day(20), cwd: adotb, message: { id: 'not-adotb', usage: { ...u, output_tokens: 1000 } } },
+    ].map((x) => JSON.stringify(x)).join('\n'));
+    codexAt('w1.jsonl', ab);
+    codexAt('w2.jsonl', adotb);
+    // Ours: a sub folder of the Product, and the engine's `-wt` worktree.
+    codexAt('w3.jsonl', path.join(p.root, 'sub'));
+    codexAt('w4.jsonl', path.join(`${p.engine}-wt`, 'S09'));
+    const runner = (cmd, args) => (cmd === 'git' && args.includes('worktree') && args[1] === p.engine
+      ? { ok: true, stdout: `worktree ${p.engine}\nHEAD 0\nbranch refs/heads/main\n\nworktree ${ab}\nHEAD 0\n`, stderr: '' } : fakeRunner()(cmd, args));
+    const places = cal.projectPlaces([p.root, p.engine], runner);
+    assert.ok(places.includes(fs.realpathSync(ab)));
+    assert.equal(cal.folderOurs(places, cal.folderKey(landing)), false);
+    assert.equal(cal.folderOurs(places, cal.folderKey(rootReal)), true);
+    assert.equal(cal.folderOurs(places, `${cal.folderKey(rootReal)}-wt-S04`), true);
+    assert.equal(cal.folderOurs(places, `${cal.folderKey(rootReal)}-old`), false);
+    assert.equal(cal.pathOurs(places, landing), false);
+    assert.equal(cal.pathOurs(places, adotb), false);
+    assert.equal(cal.pathOurs(places, path.join(ab, 'x')), true);
+    assert.equal(cal.pathOurs(places, null), false);
+    const r = cal.calibrate(p.root, { sessions: true, home: p.home, env: {}, runner, now: NOW_CAL });
+    // Claude: the fixture's two sessions plus `a-b`'s (7 out), never `a.b`'s or the landing's.
+    assert.equal(r.calibration.tokens.claude_sessions.sessions, 3);
+    assert.deepEqual(r.calibration.tokens.claude_sessions.output, { n: 3, p10: 7, p50: 100, p90: 200 });
+    // Codex: the fixture's one, `a-b`, the sub folder and the -wt worktree; not `a.b` or the landing.
+    assert.equal(r.calibration.tokens.codex_sessions.sessions, 4);
   } finally { p.done(); }
 });
