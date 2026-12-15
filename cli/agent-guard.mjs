@@ -1189,6 +1189,7 @@ export function agentGuardDecision(line, depth = 0, ends = undefined, redir = nu
   // EP-autopilot-S01 R7: a redirect into the Autopilot token, however its path is spelled (`>> $HOME/…`, whose
   // target the reader below does not follow because it expands). Only refuses more.
   if (typeof line === 'string' && lockLine(line)) return LOCK_REFUSAL;
+  if (typeof line === 'string' && stopLine(line)) return STOP_REFUSAL;
   if (typeof line === 'string' && line.length > MAX_JUDGED) {
     return { allow: false, message: `yad agent guard: this command is too long to judge (${line.length} characters, more than ${MAX_JUDGED}). Write what it carries to a file with your editor, or run it as separate commands.` };
   }
@@ -1369,14 +1370,52 @@ function lockLine(line) {
   return SETTINGS_FILE.test(line) && /autopilot/.test(line) && SHELL_WRITE.test(line);
 }
 export const isAutopilotTokenPath = (p) => isTokenWord(p);
+// EP-autopilot-S07 (R8): this clone's Autopilot stop file, <git common dir>/yad-autopilot-stop, is the person's to
+// clear, always (lock on or off, in a run or not): a write, move, link or delete of it by a writer program, a
+// redirect into it, an interpreter one-liner that names it, or a variable holding its path handed to a writer.
+// The path may be spelled any way (`.git/…`, `"$(git rev-parse --git-common-dir)/…"`, a glob that matches it).
+// Reading it, and text that only names it (a commit message), pass. `yad auto stop` writes it as the command it
+// is; `yad auto stop --clear` is refused by its human-only class.
+const STOP_NAME = 'yad-autopilot-stop';
+function isStopWord(x) {
+  if (typeof x !== 'string') return false;
+  const last = x.replace(/["']/g, '').replace(/\/+$/, '').split('/').pop();
+  if (last === STOP_NAME) return true;
+  // A glob counts when it could match the name and spells some of it (`yad-*`, `*-stop`), not a bare `*`.
+  if (!/[*?[]/.test(last) || last.replace(/[*?[\]]/g, '').length < 3) return false;
+  const re = new RegExp(`^${last.replace(/[\\^$.+(){}|]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
+  try { return re.test(STOP_NAME); } catch { return true; }
+}
+function stopWrite(words) {
+  const w = stripPrefix(words);
+  if (!w.length || !TOKEN_WRITERS.has(programOf(w[0]))) return false;
+  return w.slice(1).some(isStopWord);
+}
+const STOP_REDIRECT = /(?:>|>>|>\||&>)\s*["']?\S*?yad-autopilot-stop(?=$|[\s;|&)'"])/;
+const STOP_VAR = /(?:^|[\s;&|(])[A-Za-z_]\w*=[^;&|\n]*yad-autopilot-stop/;
+const STOP_WRITER = /(?:^|[\s;&|(])(?:rm|unlink|mv|cp|ln|tee|truncate|touch|install|dd|rsync)\s/;
+const stopLine = (line) => line.includes(STOP_NAME) && (STOP_REDIRECT.test(line) || ONE_LINER.test(line) || (STOP_VAR.test(line) && STOP_WRITER.test(line)));
+const STOP_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot stop is the person\'s to clear, never the agent\'s: writing, moving or removing this clone\'s stop file (<git common dir>/yad-autopilot-stop) and `yad auto stop --clear` are theirs. `yad auto stop` (to stop) is fine. Tell the person what you wanted to run and why; they decide.' };
+// EP-autopilot-S07 (R9, architecture D3): inside an Autopilot run (the lock on and YAD_AUTOPILOT_RUN set in the
+// hook's own environment, worked out by cli/hook.mjs and handed to the worker), an agent may not turn the
+// committed kill switch off. Outside a run `yad unkill` is judged as it always was.
+let guardInRun = false;
+export function setGuardInRun(on) {
+  const was = guardInRun;
+  guardInRun = on === true;
+  return was;
+}
+const UNKILL_REFUSAL = { allow: false, message: 'yad agent guard: inside an Autopilot run, `yad unkill` is the person\'s, never the agent\'s: the kill switch stops the run, and an agent may not turn it off. Tell the person why you wanted it off; they decide.' };
 const LOCK_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot lock is the person\'s to turn on or off, never the agent\'s: setting YAD_AUTOPILOT or YAD_AUTOPILOT_RUN (for a command, exported, or written to a file), changing `autopilot` in .sdlc/product.json, and making, changing or removing ~/.config/yadflow/autopilot-owner, are theirs. Tell the person what you wanted to run and why; they decide. (Only text in a commit message? Write the message to a file with your editor and use `git commit -F <file>`.)' };
 
 // The four refusals for one part's words.
 function partVerdict(part) {
   if (autopilotVar(part) || tokenWrite(part)) return LOCK_REFUSAL;
+  if (stopWrite(part)) return STOP_REFUSAL;
   const args = yadArgs(part);
   if (args) {
     const { words, flags, help } = yadWords(args);
+    if (guardInRun && !help && words[0] === 'unkill') return UNKILL_REFUSAL;
     if (!help && classify(words, flags) === 'human-only') {
       return { allow: false, message: `yad agent guard: \`yad ${words.join(' ')}${flags.includes('manual') ? ' --manual' : ''}\` is the person's to run, never the agent's (an approval, a gate comment or advance or reopen, or a commit past the ledger guard). Ask the person to run it themselves — in Claude Code they type it with \`!\` in front — then confirm by reading (\`yad gate status\` / \`yad guide --json\`).` };
     }
@@ -1940,6 +1979,7 @@ function judgeParts(parts, depth, mode) {
     }
     // A redirect into the Autopilot token (EP-autopilot-S01 R7): `> ~/.config/yadflow/autopilot-owner`.
     if ((parts.writes[n] ?? []).some((wr) => isTokenWord(wr.target))) return LOCK_REFUSAL;
+    if ((parts.writes[n] ?? []).some((wr) => isStopWord(wr.target))) return STOP_REFUSAL;
     // What this part prints or is fed, for a shell later on the line: as written, with the backslashes double
     // quotes keep (#498 review: `echo "\\'; …" | bash`), and with each `$(…)` read for what it prints.
     // `cat` and `tee` print what they read from a pipe or a `<` file too.

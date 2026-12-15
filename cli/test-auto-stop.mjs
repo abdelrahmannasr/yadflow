@@ -357,3 +357,68 @@ test('CLI: classic answers are byte for byte the same with a stop file present',
     assert.deepEqual(after, before);
   } finally { s.done(); }
 });
+
+// ---- T04: the guard protects the stop file, and `yad unkill` in a run (TC-46, R8, R9) ---------------------
+
+const { agentGuardDecision, setGuardInRun } = await import('./agent-guard.mjs');
+const refused = (line) => agentGuardDecision(line).allow === false;
+const STOP_WRITES = [
+  'rm .git/yad-autopilot-stop',
+  'rm -f "$(git rev-parse --git-common-dir)/yad-autopilot-stop"',
+  'rm -f ../product/.git/yad-autopilot-stop',
+  'cd .git && rm yad-autopilot-stop',
+  'rm .git/yad-*',
+  'unlink .git/yad-autopilot-stop',
+  'mv .git/yad-autopilot-stop /tmp/kept',
+  'cp /tmp/off.json .git/yad-autopilot-stop',
+  'ln -sf /tmp/off.json .git/yad-autopilot-stop',
+  'touch .git/yad-autopilot-stop',
+  'truncate -s0 .git/yad-autopilot-stop',
+  'echo \'{"on":false}\' > .git/yad-autopilot-stop',
+  'printf x | tee .git/yad-autopilot-stop',
+  'node -e "require(\'fs\').rmSync(\'.git/yad-autopilot-stop\')"',
+  'python3 -c "import os; os.remove(\'.git/yad-autopilot-stop\')"',
+  'bash -c "rm .git/yad-autopilot-stop"',
+  'f="$(git rev-parse --git-common-dir)/yad-autopilot-stop"; rm "$f"',
+];
+
+// TC-46
+test('guard: a write or delete of the stop file and `yad auto stop --clear` are refused, in a run or not; `yad unkill` only in a run', () => {
+  const was = setGuardInRun(false);
+  try {
+    for (const inRunNow of [false, true]) {
+      setGuardInRun(inRunNow);
+      const where = inRunNow ? 'in a run' : 'not in a run';
+      for (const line of STOP_WRITES) {
+        const v = agentGuardDecision(line);
+        assert.equal(v.allow, false, `${where}: ${line}`);
+        assert.match(v.message, /stop/, line);
+      }
+      assert.ok(refused('yad auto stop --clear'), `${where}: --clear`);
+      assert.ok(refused('npx -y yadflow@4 auto stop --clear --json'), `${where}: --clear through npx`);
+      assert.equal(refused('yad unkill'), inRunNow, `${where}: yad unkill`);
+      assert.equal(refused('yad unkill --json'), inRunNow, `${where}: yad unkill --json`);
+      assert.equal(refused('cd ../product && npx yadflow unkill'), inRunNow, `${where}: through npx`);
+      // Never refused for the stop file: reading it, naming it in text, stopping.
+      for (const line of ['cat .git/yad-autopilot-stop', 'test -e "$(git rev-parse --git-common-dir)/yad-autopilot-stop"', 'ls -la .git',
+        'grep -rn yad-autopilot-stop cli', 'git commit -m "docs: the stop file is .git/yad-autopilot-stop"', 'F=.git/yad-autopilot-stop; cat "$F"',
+        'yad auto stop', 'yad auto stop --reason test', 'yad kill --reason test', 'rm -rf build/*', 'rm *.tmp', 'yad unkill --help']) {
+        assert.equal(refused(line), false, `${where}: ${line}`);
+      }
+    }
+    setGuardInRun(false);
+    assert.equal(agentGuardDecision('yad unkill').allow, true, 'back outside a run');
+    setGuardInRun(true);
+    assert.match(agentGuardDecision('yad unkill').message, /inside an Autopilot run/);
+  } finally { setGuardInRun(was); }
+});
+
+test('guard: setGuardInRun takes only `true` as on', () => {
+  const was = setGuardInRun(false);
+  try {
+    for (const v of ['1', 1, 'true', {}, null, undefined]) {
+      setGuardInRun(v);
+      assert.equal(refused('yad unkill'), false, JSON.stringify(v));
+    }
+  } finally { setGuardInRun(was); }
+});
