@@ -27,7 +27,10 @@
 #   #163). These jobs run an EXACT version resolved from the repo (see the resolver in each job), so a
 #   Product sitting on a pre-#163 yadflow keeps that behaviour until someone upgrades it — if the resolved
 #   pin is older than 4.6.0 (which fixed a second cause, #362), run `yad update` or disable the schedule.
-#   On GitHub a scheduled workflow runs automatically once committed (no setup).
+#   On GitHub a scheduled workflow runs automatically once committed (no setup). GitHub often starts a
+#   scheduled run late, hours late on a quiet repo, so the same job also runs by hand: Actions →
+#   yad-gate-sync → Run workflow (workflow_dispatch). A run by hand is always a full one: it never skips
+#   on the fingerprint below.
 #
 # A trunk that is not GitHub's default branch (#232): a team whose trunk (the branch named in the
 # Product's .sdlc/product.json) is another branch sets a repository variable YAD_TRUNK to it — in the
@@ -51,6 +54,8 @@ on:
     types: [closed]
   schedule:
     - cron: "*/15 * * * *"
+  # Run the reconcile job by hand, when a merge run failed and the schedule is late.
+  workflow_dispatch:
 
 # Read-only by default. Each job below asks for the write access it needs, so a job added later
 # does not inherit a token that can push.
@@ -168,7 +173,7 @@ jobs:
     # Safety net: recover any merged review PR whose merge-time run failed transiently (the `closed`
     # event never re-fires). Idempotent — `yad gate ci` never re-advances a step that is already `done`,
     # and a re-sync of one writes nothing unless its approvals actually changed.
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -270,7 +275,7 @@ jobs:
       # an entry a PR's run wrote never counts. A wrong hit could only skip one run, never run anything.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: seen
-        if: steps.list.outputs.fp != ''
+        if: steps.list.outputs.fp != '' && github.event_name == 'schedule'
         with:
           path: /tmp/yad-gate-sync-seen
           key: yad-gate-sync-seen-${{ steps.list.outputs.fp }}
