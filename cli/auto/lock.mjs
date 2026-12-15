@@ -9,7 +9,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { productConfigPath } from '../manifest.mjs';
-import { readJSON } from '../lib.mjs';
+import { readJSON, run } from '../lib.mjs';
+import { killSwitchOn, loadAutomation } from '../epic-state.mjs';
 
 // The token's path under a home folder, as the contract names it.
 export const TOKEN_PARTS = Object.freeze(['.config', 'yadflow', 'autopilot-owner']);
@@ -35,3 +36,67 @@ export function lockState(root, env = process.env, home = os.homedir()) {
 
 // The parts that are off, in LOCK_PARTS order.
 export const partsOff = (state) => LOCK_PARTS.filter((p) => !state[p]);
+
+// True inside an Autopilot run: the lock on and the run marker set, both read from the caller's OWN environment
+// (contract: "The run marker"; architecture D3). The guard applies the run-only rules (`yad unkill`) on this.
+export const inRun = (root, env = process.env, home = os.homedir()) =>
+  typeof env?.YAD_AUTOPILOT_RUN === 'string' && env.YAD_AUTOPILOT_RUN !== '' && lockState(root, env, home).on;
+
+// EP-autopilot-S07: the stop switch (contract: `yad auto stop`, "While stopped"; architecture flow 3, D1, D9).
+// The stop file is per project clone: `<git common dir>/yad-autopilot-stop`, the folder that holds
+// yad-activity.jsonl, so every worktree of the clone sees it at once and other clones do not. Its place has NO
+// override (D9): git is asked with the variables that would point it at another repo removed. Classic code never
+// reads it (`killSwitchOn` is unchanged); only Autopilot's own commands call the readers below.
+export const STOP_FILE = 'yad-autopilot-stop';
+const GIT_PLACE_VARS = ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM'];
+function gitEnv() {
+  const env = { ...process.env };
+  for (const k of GIT_PLACE_VARS) delete env[k];
+  return env;
+}
+
+// The stop file's absolute path for the clone `root` is in, or null when it is in no git repo.
+export function stopFilePath(root) {
+  if (!root) return null;
+  const r = run('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { env: gitEnv() });
+  return r.ok && r.stdout && path.isAbsolute(r.stdout) ? path.join(r.stdout, STOP_FILE) : null;
+}
+
+const UNREADABLE = 'the stop file could not be read';
+const strOr = (v) => (typeof v === 'string' && v.trim() ? v : null);
+// The stop file's record: null when there is none or it says `on: false`; else { reason, date }. Anything there
+// that is not a plain file holding a JSON object with a boolean `on` reads as ON: of the two ways to be wrong
+// about a safety switch, stopped is the one nobody gets hurt by (the rule `killSwitchOn` follows).
+function readStopFile(p) {
+  let st;
+  try { st = fs.lstatSync(p); } catch { return null; }
+  if (!st.isFile()) return { reason: UNREADABLE, date: null };
+  let o;
+  try { o = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return { reason: UNREADABLE, date: null }; }
+  if (!o || typeof o !== 'object' || Array.isArray(o) || typeof o.on !== 'boolean') return { reason: UNREADABLE, date: null };
+  return o.on ? { reason: strOr(o.reason), date: strOr(o.date) } : null;
+}
+
+// Whether Autopilot is stopped here, and by what: this clone's stop file first, then the committed kill switch
+// (.sdlc/automation.json, read as classic reads it). → { stopped, source: 'file'|'kill'|null, reason, date, path }.
+export function stopState(root) {
+  const p = stopFilePath(root);
+  const file = p ? readStopFile(p) : null;
+  if (file) return { stopped: true, source: 'file', reason: file.reason, date: file.date, path: p };
+  const automation = root ? loadAutomation(root) : null;
+  if (killSwitchOn(automation)) {
+    const kill = automation.kill?.on === true ? automation.kill : null;
+    return { stopped: true, source: 'kill', reason: strOr(kill?.reason) ?? (automation.error ? `.sdlc/automation.json ${automation.error}` : null), date: strOr(kill?.date), path: p };
+  }
+  return { stopped: false, source: null, reason: null, date: null, path: p };
+}
+
+// The one check every Autopilot act makes before it acts (choose, notices, and the runner's push, PR and merge).
+export const autopilotStopped = (root) => stopState(root).stopped;
+
+// The terminal line while stopped (ui-design, the terminal table), or null when not stopped.
+export function stoppedLine(state) {
+  if (!state?.stopped) return null;
+  const why = `${state.source === 'kill' ? 'the committed kill switch: ' : ''}${state.reason ?? 'no reason given'}${state.date ? `, ${state.date}` : ''}`;
+  return `! Autopilot is stopped on this clone (${why}). Classic can still be chosen.`;
+}
