@@ -411,3 +411,103 @@ test('claudeTokensSince: this machine\'s Claude Code tokens per model since a ti
     assert.deepEqual(cal.claudeTokensSince(path.join(p.T, 'nobody'), 0), {});
   } finally { p.done(); }
 });
+
+// ---- T03: `yad auto calibrate` through the CLI (TC-23) ----------------------------------------------------------
+
+const { spawnSync, execFileSync } = await import('node:child_process');
+const YAD = new URL('../bin/yad.mjs', import.meta.url).pathname;
+const { tokenPath } = await import('./auto/lock.mjs');
+const { runAuto } = await import('./auto.mjs');
+
+// PATH holds only node, git, `which` (yad asks it where gh is) and a fake `gh` that answers from the fixtures.
+function fakeBin(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.symlinkSync(process.execPath, path.join(dir, 'node'));
+  for (const tool of ['git', 'which']) fs.symlinkSync(execFileSync('which', [tool], { encoding: 'utf8' }).trim(), path.join(dir, tool));
+  put(path.join(dir, 'engine-prs.json'), JSON.stringify(ENGINE_PRS));
+  put(path.join(dir, 'product-prs.json'), JSON.stringify(PRODUCT_PRS));
+  put(path.join(dir, 'gh'), `#!/bin/sh
+case "$1" in
+  auth) exit 0 ;;
+  pr) for a in "$@"; do case "$a" in
+        */orchard-engine) /bin/cat '${path.join(dir, 'engine-prs.json')}'; exit 0 ;;
+        */orchard-product) /bin/cat '${path.join(dir, 'product-prs.json')}'; exit 0 ;;
+      esac; done; exit 1 ;;
+esac
+exit 1
+`);
+  fs.chmodSync(path.join(dir, 'gh'), 0o755);
+  return dir;
+}
+function yadIn(p, args, env = {}) {
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^YAD_AUTOPILOT|^YAD_PLATFORM_READ$/.test(k)));
+  const r = spawnSync(process.execPath, [YAD, ...args], { cwd: p.root, encoding: 'utf8', env: { ...clean, HOME: p.home, USERPROFILE: p.home, NO_COLOR: '1', ...env } });
+  return { status: r.status, out: r.stdout, err: r.stderr };
+}
+const lockOn = (p) => {
+  const f = path.join(p.root, '.sdlc', 'product.json');
+  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), autopilot: true }));
+  put(tokenPath(p.home), '');
+};
+
+test('yad auto calibrate: TC-23 — lock on, fixture PRs, ledger, tags and session logs: calibration.json and the answer', { skip: process.platform === 'win32' && 'the fake gh is a shell script' }, () => {
+  const p = project();
+  try {
+    lockOn(p);
+    execFileSync('git', ['init', '-q', p.root]);
+    // The engine: a real repo with two release tags at known times.
+    fs.rmSync(p.engine, { recursive: true, force: true });
+    execFileSync('git', ['init', '-q', '-b', 'main', p.engine]);
+    const at = (d) => ({ ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: d, GIT_COMMITTER_DATE: d, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' });
+    for (const [tag, d] of [['v1.0.0', day(20, '13:00')], ['v1.1.0', day(21, '13:00')]]) {
+      execFileSync('git', ['-C', p.engine, 'commit', '-q', '--allow-empty', '--no-gpg-sign', '-m', tag], { env: at(d) });
+      execFileSync('git', ['-C', p.engine, 'tag', tag], { env: at(d) });
+    }
+    const bin = fakeBin(path.join(p.T, 'bin'));
+    const r = yadIn(p, ['auto', 'calibrate', '--json'], { YAD_AUTOPILOT: '1', PATH: bin });
+    assert.equal(r.status, 0, r.err + r.out);
+    const a = JSON.parse(r.out);
+    assert.equal(a.ok, true);
+    assert.equal(a.command, 'auto calibrate');
+    assert.equal(a.calibrationVersion, 1);
+    assert.equal(a.path, 'autopilot/calibration.json');
+    assert.equal(a.sessionLogs, 'read');
+    assert.deepEqual(a.sources.map((s) => s.name), cal.SOURCE_NAMES);
+    for (const s of a.sources) { assert.equal(s.read, true, s.name); assert.ok(Number.isSafeInteger(s.n) && s.n > 0, s.name); assert.deepEqual(Object.keys(s).sort(), ['n', 'name', 'read']); }
+    const file = JSON.parse(fs.readFileSync(path.join(p.root, 'autopilot', 'calibration.json'), 'utf8'));
+    assert.equal(file.calibrationVersion, 1);
+    assert.ok(Number.isFinite(Date.parse(file.createdAt)));
+    assert.deepEqual(file.build_task_prs.engine.pr_open_to_merge_min, { n: 3, p10: 10, p50: 60, p90: 120 });
+    assert.deepEqual(file.deploy.merge_to_release_min, { n: 3, p10: 60, p50: 120, p90: 170 });
+    assert.equal(file.deploy.releases, 2);
+    assert.deepEqual(file.sources, a.sources);
+    // Aggregates only, in the file and the answer (TC-24 through the CLI).
+    for (const [what, s] of Object.entries(LEAKS)) assert.equal(`${r.out}${JSON.stringify(file)}`.includes(s), false, what);
+    // In text too.
+    const t = yadIn(p, ['auto', 'calibrate'], { YAD_AUTOPILOT: '1', PATH: bin });
+    assert.equal(t.status, 0, t.err);
+    assert.match(t.out, /calibration v1 written to autopilot\/calibration\.json/);
+    assert.match(t.out, /session logs: read/);
+  } finally { p.done(); }
+});
+
+test('yad auto calibrate: with a lock part off it refuses YAD-AUTO-LOCKED and writes nothing', () => {
+  const p = project();
+  try {
+    lockOn(p);
+    const r = yadIn(p, ['auto', 'calibrate', '--json'], {});
+    const a = JSON.parse(r.out);
+    assert.equal(a.code, 'YAD-AUTO-LOCKED');
+    assert.deepEqual(a.lock, { flag: true, env: false, token: true });
+    assert.equal(fs.existsSync(path.join(p.root, 'autopilot')), false);
+    // In process: the warnings of a source not read are in the answer.
+    const out = [];
+    const orig = console.log;
+    console.log = (s) => out.push(s);
+    try { runAuto(p.root, 'calibrate', { json: true, env: { YAD_AUTOPILOT: '1', YAD_PLATFORM_READ: '0' }, home: p.home }); } finally { console.log = orig; }
+    const got = JSON.parse(out.join('\n'));
+    assert.equal(got.ok, true);
+    assert.ok(got.warnings.includes('platform-prs: the PRs of engine not read (off)'), got.warnings.join('\n'));
+    assert.equal(got.sources[0].read, false);
+  } finally { p.done(); }
+});
