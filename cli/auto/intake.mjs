@@ -193,16 +193,27 @@ function epicItems(ctx, g, _goal, root) {
   let files = [];
   try { files = fs.readdirSync(storiesDir).filter((f) => f.endsWith('.md')).sort(); } catch { /* no stories folder: no stories */ }
   const epicType = EPIC_TO_ITEM[workItemType(readFrontmatter(path.join(dir, 'epic.md')))] ?? null;
-  const items = [];
+  // The stories still to build. A story whose id cannot be used is kept for the checks below: whether it is
+  // retired is read by its id, so it is never left out on a guess.
+  const stories = [];
   for (const f of files) {
     const fm = readFrontmatter(path.join(storiesDir, f));
     const id = typeof fm.id === 'string' && fm.id ? fm.id : f.slice(0, -3);
-    if (!SAFE_ID.test(id)) return sourceRefusal(`the story file ${said(f)} of ${g.epic} has an id yadflow cannot use`);
-    if (fm.status === 'shipped' || storyRetired(dir, id)) continue;
-    const repos = declaredRepos(fm);
-    if (!repos.length) return repoRefusal(id, null);
-    const away = repos.find((r) => !sourceOf(ctx, r));
-    if (away) return repoRefusal(id, away);
+    const safe = SAFE_ID.test(id);
+    if (fm.status === 'shipped' || (safe && storyRetired(dir, id))) continue;
+    stories.push({ f, fm, id, safe, repos: declaredRepos(fm) });
+  }
+  // The refusal order of the whole intake: every story's repos first (YAD-AUTO-REPO), then the ids (SOURCE).
+  for (const st of stories) {
+    const ref = st.safe ? st.id : `the story file ${st.f}`;
+    if (!st.repos.length) return repoRefusal(ref, null);
+    const away = st.repos.find((r) => !sourceOf(ctx, r));
+    if (away) return repoRefusal(ref, away);
+  }
+  const bad = stories.find((st) => !st.safe);
+  if (bad) return sourceRefusal(`the story file ${said(bad.f)} of ${g.epic} has an id yadflow cannot use`);
+  const items = [];
+  for (const { fm, id, repos } of stories) {
     const type = ITEM_TYPES.includes(fm.type) ? fm.type : epicType;
     const p = String(fm.priority ?? '').trim().toUpperCase();
     const priority = PRIORITIES.includes(p) ? p : null;

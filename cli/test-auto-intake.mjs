@@ -491,6 +491,22 @@ test('epic: refusals — no epic, nothing left to build, a story in a repo that 
   } finally { s.done(); }
 });
 
+test('epic: every story\'s repos are checked before any id, whatever the file order', () => {
+  const s = product();
+  try {
+    const dir = writeEpic(s.root, 'EP-order', [{ priority: 'P1' }, { priority: 'P1', repos: ['web'] }]);
+    // The first file has an id yadflow cannot use; the second names a repo that is not connected.
+    fs.writeFileSync(path.join(dir, 'stories', 'EP-order-S01.md'), '---\nid: "bad id; rm -rf"\nrepos: [app]\n---\n');
+    const r = A.readGoal(s.root, 'epic:EP-order', { env: s.env, runner: world().runner });
+    assert.equal(r.code, 'YAD-AUTO-REPO');
+    assert.equal(r.ref, 'EP-order-S02');
+    assert.equal(r.repo, 'web');
+    // With the repo connected, the bad id is what is left: SOURCE.
+    fs.writeFileSync(path.join(dir, 'stories', 'EP-order-S02.md'), '---\nid: EP-order-S02\nrepos: [app]\npriority: P1\n---\n');
+    assert.equal(A.readGoal(s.root, 'epic:EP-order', { env: s.env, runner: world().runner }).code, 'YAD-AUTO-SOURCE');
+  } finally { s.done(); }
+});
+
 test('phase: refusals — no roadmap, no such phase (a parked one too), an unpublished feature, an item in a repo that is not connected', () => {
   const s = product();
   try {
