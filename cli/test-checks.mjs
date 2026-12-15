@@ -4955,6 +4955,41 @@ test('#703: no GitHub workflow template puts a ${{ }} value inside a run: script
   assert.deepEqual(runScriptExpressions('      - run: bash "$YAD_CHECKS/x.sh" "origin/$YAD_BASE"\n        env: { YAD_BASE: "${{ github.base_ref }}" }\n        with: { a: "${{ env.A }}" }\n'), []);
 });
 
+// A plain (unquoted) one-line YAML value may not hold ': ': YAML reads it as a nested key, and GitHub or GitLab
+// refuses the whole file, so the workflow never runs (4.16.0 shipped one in yad-gate-sync.yml: no review gate
+// advanced on merge). Block scalars (| or >) and their indented lines are text, so they are skipped.
+function colonInPlainValues(text) {
+  const found = [];
+  let blockIndent = -1;
+  text.split('\n').forEach((line, i) => {
+    const indent = line.length - line.trimStart().length;
+    if (blockIndent >= 0) {
+      if (line.trim() === '' || indent > blockIndent) return;
+      blockIndent = -1;
+    }
+    if (/^\s*#/.test(line)) return;
+    const m = /^(\s*(?:- )?)([A-Za-z0-9_.${}-]+|"[^"]*"|'[^']*'):\s+(.*)$/.exec(line);
+    if (!m) return;
+    const value = m[3].replace(/(^|\s+)#.*$/, '');
+    if (/^[|>][-+0-9]*$/.test(value)) { blockIndent = indent + (m[1].includes('- ') ? 2 : 0); return; }
+    if (/^["'[{&*!]/.test(value)) return;
+    if (/:\s/.test(value)) found.push(`${i + 1}: ${line.trim()}`);
+  });
+  return found;
+}
+
+test('no workflow template holds ": " inside a plain one-line value, which makes the platform refuse the file', () => {
+  const dirs = fs.readdirSync(path.join(ROOT, 'skills')).flatMap((s) => ['github', 'gitlab'].map((p) => `skills/${s}/templates/${p}`)).filter((d) => fs.existsSync(path.join(ROOT, d)));
+  const files = dirs.flatMap((d) => fs.readdirSync(path.join(ROOT, d)).filter((f) => /\.ya?ml$/.test(f)).map((f) => `${d}/${f}`));
+  assert.ok(files.length >= 12, 'found the GitHub and GitLab templates');
+  for (const f of files) assert.deepEqual(colonInPlainValues(fs.readFileSync(path.join(ROOT, f), 'utf8')), [], f);
+  // The finder itself: it catches the 4.16.0 line, and passes quoted values, block scalars and comments.
+  assert.deepEqual(colonInPlainValues('        run: echo "yad-gate-sync: nothing changed"\n'), ['1: run: echo "yad-gate-sync: nothing changed"']);
+  assert.deepEqual(colonInPlainValues('      - name: a: b\n'), ['1: - name: a: b']);
+  assert.deepEqual(colonInPlainValues('        run: |\n          echo "a: b"\n      - run: >\n          x: y\n'), []);
+  assert.deepEqual(colonInPlainValues('  if: "a: b"\n  name: \'c: d\'\n  key: value   # note: fine\n  product:   # repo:product; old: `hub:`\n'), []);
+});
+
 test('build-test-lint gate: all green scripts pass', () => {
   const T = scaffoldRepo();
   commit(T, 'chore: wire scripts', {

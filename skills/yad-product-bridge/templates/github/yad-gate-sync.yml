@@ -277,7 +277,8 @@ jobs:
           lookup-only: true
       - name: Nothing changed since the last full run
         if: steps.seen.outputs.cache-hit == 'true'
-        run: echo "yad-gate-sync: nothing changed since the last full run this hour — skipped the per-PR sync."
+        run: |
+          echo "yad-gate-sync: nothing changed since the last full run this hour — skipped the per-PR sync."
       - name: Reconcile recently-merged review PRs
         if: steps.seen.outputs.cache-hit != 'true'
         run: |
