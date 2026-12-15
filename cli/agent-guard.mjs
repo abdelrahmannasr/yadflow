@@ -1359,7 +1359,7 @@ const SETS_VAR = /YAD_AUTOPILOT(?:_RUN)?=/;
 const WRITES_FILE = /(?:^|[^<>&|0-9])(?:>|>>|>\|)\s*\S|\btee\b|\bsed\s+(?:-[^\s]*\s+)*-i|\bperl\s+(?:-[^\s]*\s+)*-[^\s]*i/;
 const ONE_LINER = /\b(?:node|python3?|perl|ruby|deno|bun|osascript)\b[^;&|]*\s-(?:e|c|-eval|p)\b/;
 // The Product settings under both of their names (PROJECT_FILES), as one pattern.
-const SETTINGS_NAMES = [PROJECT_FILES.productConfig, PROJECT_FILES.productConfigLegacy].map((f) => f.replace(/\./g, '\\.')).join('|');
+const SETTINGS_NAMES = [PROJECT_FILES.productConfig, PROJECT_FILES.productConfigLegacy].map((f) => f.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|');
 const SETTINGS_FILE = new RegExp(`(?:${SETTINGS_NAMES})`);
 const SHELL_WRITE = new RegExp(String.raw`\bsed\s+(?:-[^\s]*\s+)*-i|\bperl\s+(?:-[^\s]*\s+)*-[^\s]*i|(?:^|[^<>&|0-9])(?:>|>>|>\|)\s*\S*(?:${SETTINGS_NAMES})|\b(?:mv|cp|install|tee|dd|rsync)\b[^;&|]*(?:${SETTINGS_NAMES})`);
 function lockLine(line) {
