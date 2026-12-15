@@ -711,3 +711,30 @@ test('calibrate: folder matching — exact places, `<place>-wt` worktrees and re
     assert.equal(r.calibration.tokens.codex_sessions.sessions, 4);
   } finally { p.done(); }
 });
+
+test('local setup: with the lock on, autopilot-sampler shows even when the Product has no committed local-setup file; lock off, that answer is as before', () => {
+  const p = project();
+  try {
+    execFileSync('git', ['init', '-q', p.root]);
+    put(tokenPath(p.home), '');
+    // Lock off (no flag): the same answer as a Product with no file always gave.
+    const off = yadIn(p, ['local-setup', 'list', '--json'], { YAD_AUTOPILOT: '1' });
+    const a = JSON.parse(off.out);
+    assert.equal(a.exists, false);
+    assert.deepEqual(a.steps, []);
+    assert.match(a.hint, /yad update/);
+    assert.doesNotMatch(off.out, /autopilot|sampler/i);
+    const offText = yadIn(p, ['local-setup', 'list'], { YAD_AUTOPILOT: '1' });
+    assert.match(`${offText.out}${offText.err}`, /has no \.sdlc\/local-setup\.json yet/);
+    // Lock on.
+    lockOn(p);
+    const on = JSON.parse(yadIn(p, ['local-setup', 'list', '--json'], { YAD_AUTOPILOT: '1' }).out);
+    assert.equal(on.ok, true);
+    assert.equal(on.exists, false);
+    assert.deepEqual(on.steps.map((s) => [s.id, s.person, s.state]), [['autopilot-sampler', true, 'pending']]);
+    const text = yadIn(p, ['local-setup', 'list'], { YAD_AUTOPILOT: '1' });
+    assert.match(text.out, /Add the Autopilot usage sampler/);
+    assert.doesNotMatch(`${text.out}${text.err}`, /not committed yet/);
+    assert.equal(fs.existsSync(path.join(p.root, '.sdlc', 'local-setup.json')), false);
+  } finally { p.done(); }
+});
