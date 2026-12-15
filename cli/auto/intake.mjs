@@ -28,7 +28,7 @@ import { repoSources } from '../standup.mjs';
 import { prTarget } from '../pr-list.mjs';
 import { detectPlatform, hostFromGitUrl, plainHost } from '../platform.mjs';
 import { repoPathFromGitUrl } from '../protection.mjs';
-import { ITEM_TYPES, PRIORITIES, labelRules, pick, pickType, platformMessage, readMilestoneItems } from '../issues.mjs';
+import { ITEM_TYPES, MAX_ITEMS, PRIORITIES, labelRules, pick, pickType, platformMessage, readMilestoneItems } from '../issues.mjs';
 import { parseRef, readItem } from '../issues-write.mjs';
 import { declaredRepos, epicRoot, FOUNDATION_EPIC, readFrontmatter, storyRetired, workItemType } from '../epic-state.mjs';
 import { readRecord, roadmapRows } from '../foundation-publish.mjs';
@@ -105,6 +105,13 @@ const tooLarge = (items) => {
     { items: items.length, split });
 };
 
+// A milestone too big to read whole (more than MAX_ITEMS open items) is too large, not a failed read. Its
+// priorities were not all read, so no split can be proposed: the owner splits the milestone itself.
+const tooLargeUnread = (goal) => refusal('YAD-AUTO-TOO-LARGE',
+  `${said(goal)} has more than ${MAX_ITEMS} items, which is more than ${MAX_GOAL_ITEMS}. No split is proposed: yadflow reads at most ${MAX_ITEMS} items of one milestone.`,
+  'split the milestone into smaller ones, or plan an issues: or items: group of at most 25 refs',
+  { items: null, split: [] });
+
 // ---- the Product's repos ----------------------------------------------------------------------------
 
 function context(root, env, runner) {
@@ -170,6 +177,7 @@ function milestoneItems(ctx, g, goal) {
   const t = targetOf(ctx, s);
   if (!t.ok) return sourceRefusal(`${said(s.label)}: ${t.why}`);
   const got = readMilestoneItems(t, g.milestone, { runner: ctx.runner });
+  if (!got.ok && got.tooLarge) return tooLargeUnread(goal);
   if (!got.ok) return sourceRefusal(got.why, got.message);
   return { ok: true, items: got.items.map((it) => ({ ...fromLabels(refOf(s.label, it.number), s.label, it.labels, ctx.rules), order: [s.label, it.number] })) };
 }

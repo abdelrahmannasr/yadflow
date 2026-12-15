@@ -294,6 +294,20 @@ test('splitByPriority: a part over 25 is cut into parts of 25, so every part can
   assert.deepEqual(split[1].refs.slice(0, 2), ['app#1', 'app#2']);
 });
 
+test('a milestone too big to read whole is too large, not a failed read, and proposes no split', () => {
+  const s = product();
+  try {
+    const n = I.MAX_ITEMS + 1;
+    const w = world({ gh: { 'acme/app': { issues: many(n), milestones: [{ number: 1, title: 'huge', issues: range(n) }] } }, gl: { 'acme/svc': { issues: many(n), milestones: [{ id: 2, iid: 1, title: 'huge', issues: range(n) }] } } });
+    for (const goal of ['gh-milestone:app/huge', 'gl-milestone:svc/huge']) {
+      const r = A.readGoal(s.root, goal, { env: s.env, runner: w.runner });
+      assert.equal(r.code, 'YAD-AUTO-TOO-LARGE', goal);
+      assert.deepEqual([r.items, r.split], [null, []], goal);
+      assert.equal(A.intakeLine(r), `✗ ${goal} has more than 1000 items, which is more than 25. No split is proposed: yadflow reads at most 1000 items of one milestone.`);
+    }
+  } finally { s.done(); }
+});
+
 // TC-19
 test('an item in a repo that is not connected is refused by name before anything is read; nothing is written', () => {
   const s = product();
