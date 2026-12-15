@@ -4,7 +4,7 @@
 // rules). A test runs `scripts/agent-guide.mjs --check`, and fails when the skill and the rules disagree.
 import fs from 'node:fs';
 import { applyMarkedBlock } from './marked-block.mjs';
-import { CLASSES, ASK, COMMAND_CLASS, RULES, NEVER, HUMAN_ONLY_ACTS, humanOnlyCommands } from './agent-rules.mjs';
+import { CLASSES, ASK, RULES, NEVER, HUMAN_ONLY_ACTS, humanOnlyCommands, visibleCommands } from './agent-rules.mjs';
 
 export const GUIDE_SECTIONS = ['human-only', 'classes', 'never', 'rules'];
 const begin = (name) => `<!-- generated: ${name} — from cli/agent-rules.mjs by scripts/agent-guide.mjs; do not edit by hand -->`;
@@ -24,7 +24,7 @@ const ASK_WORDS = {
 // `<command> --<flag>` for each flag that raises a command to it.
 function commandsOf(cls) {
   const out = [];
-  for (const [key, e] of Object.entries(COMMAND_CLASS)) {
+  for (const [key, e] of visibleCommands()) {
     // A command whose flags raise it says which, so `yad dial` reads as "not with --to".
     const raised = Object.entries(e.flags ?? {}).filter(([, c]) => c !== cls).map(([f]) => `\`--${f}\``);
     if (e.class === cls) out.push(raised.length ? `\`yad ${key}\` (not with ${raised.join(', ')})` : `\`yad ${key}\``);

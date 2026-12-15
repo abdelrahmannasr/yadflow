@@ -161,3 +161,38 @@ test('yad auto: its codes are not in the public catalog (docs/CLI.md, yad doctor
   assert.deepEqual(Object.keys(AUTO_CODES).sort(), ['YAD-AUTO-LOCKED', 'YAD-AUTO-NO-PLAN', 'YAD-AUTO-NOT-BUILT', 'YAD-AUTO-PREFLIGHT', 'YAD-AUTO-REPO', 'YAD-AUTO-SOURCE', 'YAD-AUTO-STOPPED', 'YAD-AUTO-TOO-LARGE']);
   assert.doesNotMatch(fs.readFileSync(new URL('../docs/CLI.md', import.meta.url), 'utf8'), /YAD-AUTO-|yad auto\b/);
 });
+
+// ---- T04: hidden classes (TC-08, part of TC-06) ---------------------------------------------------------
+
+const rules = await import('./agent-rules.mjs');
+const guide = await import('./agent-guide.mjs');
+
+test('yad auto: every action has a hidden class; choose and stop --clear are the person\'s', () => {
+  const keys = Object.keys(rules.COMMAND_CLASS).filter((k) => k === 'auto' || k.startsWith('auto '));
+  assert.deepEqual(keys.sort(), AUTO_ACTIONS.map((a) => `auto ${a}`).sort());
+  for (const k of keys) assert.equal(rules.COMMAND_CLASS[k].hidden, true, k);
+  assert.equal(rules.classify(['auto', 'choose']), 'human-only');
+  assert.equal(rules.classify(['auto', 'stop'], ['clear']), 'human-only');
+  assert.equal(rules.classify(['auto', 'stop']), 'local-write');
+  assert.equal(rules.classify(['auto', 'status']), 'read');
+  assert.equal(rules.classify(['auto', 'plan']), 'local-write');
+  assert.equal(rules.classify(['auto', 'calibrate']), 'local-write');
+});
+
+test('yad auto: no list for people or agents names it — the human-only list, AGENTS.md, the guide skill, the allow list', () => {
+  const texts = {
+    humanOnlyCommands: rules.humanOnlyCommands().join('\n'),
+    agentsBlock: rules.agentsBlock().join('\n'),
+    pointerBlock: rules.pointerBlock().join('\n'),
+    readAllowList: rules.readAllowList().join('\n'),
+    guideSections: JSON.stringify(guide.guideSections()),
+  };
+  for (const [name, text] of Object.entries(texts)) {
+    assert.ok(text.length > 0, name);
+    assert.doesNotMatch(text, /\byad auto\b|\bauto (plan|choose|status|calibrate|stop)\b|autopilot/i, name);
+  }
+  // The allow list is the one the last release wrote: nothing new to ship.
+  assert.deepEqual(rules.readAllowList(), rules.SHIPPED_ALLOW_LISTS.at(-1));
+  assert.ok(rules.visibleCommands().every(([, e]) => !e.hidden));
+  assert.equal(rules.visibleCommands().length, Object.keys(rules.COMMAND_CLASS).length - AUTO_ACTIONS.length);
+});
