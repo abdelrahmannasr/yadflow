@@ -1,3 +1,15 @@
+# [4.17.0](https://github.com/abdelrahmannasr/yadflow/compare/v4.16.0...v4.17.0) (2026-12-15)
+
+
+### Bug Fixes
+
+* **gate-sync:** quote the skip step's echo so GitHub can read the workflow ([#805](https://github.com/abdelrahmannasr/yadflow/issues/805)) ([b47c3a7](https://github.com/abdelrahmannasr/yadflow/commit/b47c3a76034cb23df1dd0904c8a253c95db11aaf))
+
+
+### Features
+
+* **verified-commits:** accept GitLab's squash commit when GitLab's record and a redone merge prove it ([#791](https://github.com/abdelrahmannasr/yadflow/issues/791)) ([0fcb365](https://github.com/abdelrahmannasr/yadflow/commit/0fcb365b0b469f31ed8f9c35add4a9f4b7497178)), closes [#753](https://github.com/abdelrahmannasr/yadflow/issues/753) [#753](https://github.com/abdelrahmannasr/yadflow/issues/753) [#753](https://github.com/abdelrahmannasr/yadflow/issues/753) [#753](https://github.com/abdelrahmannasr/yadflow/issues/753) [#753](https://github.com/abdelrahmannasr/yadflow/issues/753)
+
 # [4.16.0](https://github.com/abdelrahmannasr/yadflow/compare/v4.15.0...v4.16.0) (2026-12-10)
 
 
