@@ -18,6 +18,7 @@ import { prTarget } from './pr-list.mjs';
 import { repoSources, whoseAccount } from './standup.mjs';
 import { api, httpStatus, shown, whyFailed, PAGE, TIMEOUT } from './protection.mjs';
 import { esc } from './usage.mjs';
+import { redactTokens } from './secret-text.mjs';
 import { writeOrSave } from './reports-dir.mjs';
 import { allLinks, combinedStage, epicStage, itemKey } from './issue-links.mjs';
 
@@ -182,6 +183,99 @@ export function listTrackerItems(target, { closedSinceMs, runner = run, env = pr
   const items = nodes.map(toItem).filter((i) => i.state === 'open' || (i.closed && Date.parse(i.closed) >= Date.parse(since.slice(0, 10))));
   const why = open.why || (closed.ok ? closed.why : `the closed items were not read: ${closed.why}`) || null;
   return { ...t, ok: true, items, partial: !!(open.partial || closed.partial || !closed.ok), ...(why ? { why } : {}) };
+}
+
+// ---- one milestone, all or nothing (EP-autopilot-S03) ----------------------------------------------
+// The open items of one milestone, for a goal that names it (`yad auto plan gh-milestone:…|gl-milestone:…`).
+// Unlike the backlog read above, a page that fails is never a partial list: a plan made from part of a
+// milestone looks complete and is not. So any failed page, any answer yad cannot read, a milestone that is
+// not there, or more than MAX_ITEMS is `{ ok:false, why, message }` (`message`: the platform's own words,
+// or null). Only the number, the state and the label names are asked for (GitHub) or kept (GitLab): an
+// item's title and text are never read into what this returns.
+// `milestone`: a number (GitHub's milestone number, GitLab's iid: the number in its web address) or a title.
+
+// The platform's own words for a failed call: one line, control characters out, tokens redacted, short.
+export function platformMessage(r) {
+  const err = `${r?.stderr || ''}`.trim();
+  let text = err || `${r?.stdout || ''}`.trim();
+  if (!err) { try { const body = JSON.parse(r?.stdout || ''); if (typeof body?.message === 'string') text = body.message; } catch { /* not a JSON body */ } }
+  const line = forTerminal(redactTokens(text)).replace(/\s+/g, ' ').trim();
+  return line ? line.slice(0, 200) : null;
+}
+
+function milestoneCall(t, runner, args, what) {
+  const r = runner(t.cli, ['api', '--hostname', t.host, ...args], { timeout: TIMEOUT });
+  const opts = { platform: t.platform, host: t.host, what, plural: true };
+  if (!r.ok) return { ok: false, why: whyFailed({ ok: false, status: httpStatus(r) }, opts), message: platformMessage(r) };
+  try { return { ok: true, body: JSON.parse(r.stdout) }; } catch { return { ok: false, why: whyFailed({ unreadable: true }, opts), message: null }; }
+}
+
+const GH_MILESTONE_FIND = `query($owner:String!,$name:String!,$q:String!){repository(owner:$owner,name:$name){milestones(first:${PAGE},query:$q){nodes{number title}}}}`;
+const GH_MILESTONE_ITEMS = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){milestone(number:$number){issues(first:${PAGE},after:$cursor,states:[OPEN]){pageInfo{hasNextPage endCursor} nodes{number labels(first:100){nodes{name}}}}}}}`;
+const unreadable = (t, what) => ({ ok: false, why: whyFailed({ unreadable: true }, { platform: t.platform, host: t.host, what }), message: null });
+const tooMany = (what) => ({ ok: false, why: `${what} has more than ${MAX_ITEMS} open items`, message: null });
+
+function ghMilestoneItems(t, milestone, runner) {
+  const [owner, name, ...rest] = t.repo.split('/');
+  if (!name || rest.length) return { ok: false, why: `${shown(t.repo)} is not an owner/name GitHub repo path`, message: null };
+  const what = `the milestone ${shown(milestone)} of ${shown(t.repo)}`;
+  const base = ['graphql', '-f', `owner=${owner}`, '-f', `name=${name}`];
+  let number = /^\d{1,10}$/.test(milestone) ? Number(milestone) : null;
+  if (number === null) {
+    const res = milestoneCall(t, runner, [...base, '-f', `query=${GH_MILESTONE_FIND}`, '-f', `q=${milestone}`], what);
+    if (!res.ok) return res;
+    const nodes = res.body?.data?.repository?.milestones?.nodes;
+    if (!Array.isArray(nodes)) return unreadable(t, what);
+    number = nodes.find((m) => m?.title === milestone && Number.isInteger(m.number))?.number ?? null;
+    if (number === null) return { ok: false, why: `${shown(t.repo)} has no milestone called ${shown(milestone)}`, message: null };
+  }
+  const items = [];
+  let cursor = null;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const args = [...base, '-f', `query=${GH_MILESTONE_ITEMS}`, '-F', `number=${number}`];
+    if (cursor) args.push('-f', `cursor=${cursor}`);
+    const res = milestoneCall(t, runner, args, what);
+    if (!res.ok) return res;
+    const repo = res.body?.data?.repository;
+    if (repo && repo.milestone === null) return { ok: false, why: `${shown(t.repo)} has no milestone number ${number}`, message: null };
+    const issues = repo?.milestone?.issues;
+    if (!Array.isArray(issues?.nodes)) return unreadable(t, what);
+    for (const n of issues.nodes) if (Number.isInteger(n?.number)) items.push({ number: n.number, labels: (n.labels?.nodes || []).map((l) => clean(l?.name)).filter(Boolean) });
+    if (!issues.pageInfo?.hasNextPage) return { ok: true, items };
+    cursor = issues.pageInfo.endCursor;
+    if (!cursor) return unreadable(t, what);
+  }
+  return tooMany(what);
+}
+
+function glMilestoneItems(t, milestone, runner) {
+  const project = `projects/${encodeURIComponent(t.repo)}`;
+  const what = `the milestone ${shown(milestone)} of ${shown(t.repo)}`;
+  const byIid = /^\d{1,10}$/.test(milestone);
+  const found = milestoneCall(t, runner, [`${project}/milestones?${byIid ? `iids[]=${milestone}` : `title=${encodeURIComponent(milestone)}`}`], what);
+  if (!found.ok) return found;
+  if (!Array.isArray(found.body)) return unreadable(t, what);
+  const m = found.body.find((x) => Number.isInteger(x?.id) && (byIid ? x.iid === Number(milestone) : x.title === milestone));
+  if (!m) return { ok: false, why: `${shown(t.repo)} has no milestone ${byIid ? 'number ' : 'called '}${shown(milestone)}`, message: null };
+  const items = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const res = milestoneCall(t, runner, [`${project}/milestones/${m.id}/issues?per_page=${PAGE}&page=${page}`], what);
+    if (!res.ok) return res;
+    if (!Array.isArray(res.body)) return unreadable(t, what);
+    for (const n of res.body) {
+      if (!Number.isInteger(n?.iid) || n.state !== 'opened') continue;
+      // A confidential item's labels drive nothing, as everywhere else in yad.
+      items.push({ number: n.iid, labels: n.confidential === true || !Array.isArray(n.labels) ? [] : n.labels.map(clean).filter(Boolean) });
+    }
+    if (res.body.length < PAGE) return { ok: true, items };
+  }
+  return tooMany(what);
+}
+
+export function readMilestoneItems(t, milestone, { runner = run } = {}) {
+  const title = String(milestone ?? '').trim();
+  if (!title) return { ok: false, why: 'no milestone was named', message: null };
+  return t.platform === 'github' ? ghMilestoneItems(t, title, runner) : glMilestoneItems(t, title, runner);
 }
 
 // ---- the model -------------------------------------------------------------------------------------
