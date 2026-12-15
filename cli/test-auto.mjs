@@ -196,3 +196,54 @@ test('yad auto: no list for people or agents names it — the human-only list, A
   assert.ok(rules.visibleCommands().every(([, e]) => !e.hidden));
   assert.equal(rules.visibleCommands().length, Object.keys(rules.COMMAND_CLASS).length - AUTO_ACTIONS.length);
 });
+
+// ---- T03: the CLI and the help (TC-02 through the CLI, TC-06) -------------------------------------------
+
+const { spawnSync, execFileSync } = await import('node:child_process');
+const YAD = new URL('../bin/yad.mjs', import.meta.url).pathname;
+// `yad …` in the Product, with the sandbox's home and nothing of this machine's YAD_* settings.
+function yad(s, args, env = {}) {
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^YAD_AUTOPILOT/.test(k)));
+  const r = spawnSync(process.execPath, [YAD, ...args], { cwd: s.root, encoding: 'utf8', env: { ...clean, HOME: s.home, USERPROFILE: s.home, NO_COLOR: '1', ...env } });
+  return { status: r.status, out: r.stdout, err: r.stderr };
+}
+const gitInit = (dir) => execFileSync('git', ['init', '-q', dir]);
+
+test('yad auto through the CLI: locked, it refuses in text and in JSON and names no action', () => {
+  const s = sandbox({ flag: true });
+  try {
+    gitInit(s.root);
+    const j = yad(s, ['auto', 'plan', 'issues:engine#1', '--json']);
+    assert.equal(j.status, 1);
+    const a = JSON.parse(j.out);
+    assert.equal(a.code, 'YAD-AUTO-LOCKED');
+    assert.equal(a.command, 'auto plan');
+    assert.deepEqual(a.lock, { flag: true, env: false, token: false });
+    const t = yad(s, ['auto', 'choose', 'G-x', '--track', 'classic']);
+    assert.equal(t.status, 1);
+    assert.match(t.out + t.err, /Autopilot is locked: env, token off\./);
+  } finally { s.done(); }
+});
+
+test('yad help: no Autopilot line with any lock part off; one section with all three on', () => {
+  const s = sandbox({ flag: true });
+  try {
+    gitInit(s.root);
+    const off = yad(s, ['--help']);
+    assert.equal(off.status, 0);
+    assert.doesNotMatch(off.out, /yad auto|Autopilot/);
+    makeToken(s.home);
+    // Two parts on is still off.
+    assert.doesNotMatch(yad(s, ['--help']).out, /yad auto|Autopilot/);
+    assert.doesNotMatch(yad(s, ['--help', '--json']).out, /yad auto|Autopilot/);
+    const on = yad(s, ['--help'], { YAD_AUTOPILOT: '1' });
+    assert.match(on.out, /\nAutopilot \(hidden: shown because the lock is on in this Product\)\n/);
+    for (const a of AUTO_ACTIONS) assert.match(on.out, new RegExp(`yad auto ${a}\\b`), a);
+    // With the lock off the help is exactly the text without the section.
+    assert.equal(on.out.slice(0, on.out.indexOf('\n\nAutopilot')), off.out.replace(/\n$/, ''));
+  } finally { s.done(); }
+});
+
+test('docs/CLI.md and the help with the lock off name no yad auto command', () => {
+  assert.doesNotMatch(fs.readFileSync(new URL('../docs/CLI.md', import.meta.url), 'utf8'), /yad auto\b|autopilot/i);
+});

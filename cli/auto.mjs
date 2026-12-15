@@ -31,6 +31,16 @@ const PART_HOW = Object.freeze({
   token: 'the file ~/.config/yadflow/autopilot-owner (you make it)',
 });
 
+// The help section, shown only with the lock on (bin/yad.mjs). `c` is the CLI's colour helper.
+export const autoHelpText = (c) => `${c.bold('Autopilot')} ${c.dim('(hidden: shown because the lock is on in this Product)')}
+  yad auto plan <goal> [--id <goal-id>] [--html] [--accept-override <ref>…]
+                                       Plan a goal on both tracks: inputs, plan and report
+  yad auto choose <goal-id> --track autopilot|classic [--scenario <id>]
+                                       Record your choice (yours to run, never an agent's)
+  yad auto status <goal-id>            The plan, the choice, the lock and any run log
+  yad auto calibrate                   Build the calibration from this project's history
+  yad auto stop [--reason <text>]      Stop Autopilot on this clone (--clear: yours to run)`;
+
 // A refusal with the contract's fields: the envelope's `error`, `code` and `hint`, plus `message` (the same
 // text as `error`) and any extra keys.
 function refuseAuto(code, message, hint, extra = {}, json = false) {
