@@ -29,7 +29,7 @@ const hook = await import(HOOK);
 const act = await import('./brain-activity.mjs');
 const { viewModel, startBrainServer, snapshotHTML } = await import('./brain-view.mjs');
 const { composeBrain, buildRepoGraph, writeBrain, GRAPHIFY_VERSION } = await import('./brain.mjs');
-const { COMMAND_CLASS } = await import('./agent-rules.mjs');
+const { visibleCommands } = await import('./agent-rules.mjs');
 const plan = await import('./plan.mjs');
 const { ACTIVITY_ADAPTERS, activityAdapters, REPO_ACTIVITY_DEST } = await import('./manifest.mjs');
 const { activityChecks } = await import('./doctor.mjs');
@@ -127,7 +127,8 @@ test('a path through a link that leaves the repo is dropped; a line is at most 4
 });
 
 test('the hook knows every yad command, and only yad\'s', () => {
-  assert.deepEqual([...hook.YAD_COMMANDS].sort(), Object.keys(COMMAND_CLASS).sort(),
+  // The hidden commands (EP-autopilot) stay out: the hook ships into every code repo, so its list must not name them.
+  assert.deepEqual([...hook.YAD_COMMANDS].sort(), visibleCommands().map(([key]) => key).sort(),
     'move YAD_COMMANDS in skills/yad-checks/templates/hooks/yad-activity.mjs with COMMAND_CLASS');
 });
 
