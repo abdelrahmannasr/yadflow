@@ -91,3 +91,73 @@ test('tokenPath: ~/.config/yadflow/autopilot-owner under the home given', () => 
   assert.equal(tokenPath('/h'), path.join('/h', '.config', 'yadflow', 'autopilot-owner'));
   assert.equal(tokenPath(), path.join(os.homedir(), '.config', 'yadflow', 'autopilot-owner'));
 });
+
+// ---- T02: the command and its codes (TC-02) ------------------------------------------------------------
+
+const { runAuto, AUTO_CODES, AUTO_ACTIONS } = await import('./auto.mjs');
+const { CODES } = await import('./errors.mjs');
+const lib = await import('./lib.mjs');
+
+// One runAuto call as a --json run: its answer, parsed, and the exit code it set.
+function answer(fn) {
+  const out = [];
+  const log = console.log;
+  const before = process.exitCode;
+  process.exitCode = 0;
+  console.log = (s) => out.push(s);
+  lib.beginJSON('auto');
+  try { fn(); } finally { console.log = log; lib.endJSON(); }
+  const exit = process.exitCode;
+  process.exitCode = before;
+  return { ...JSON.parse(out.join('\n')), exit };
+}
+
+test('yad auto: with any lock part off, every action but stop refuses YAD-AUTO-LOCKED, naming the parts off', () => {
+  const s = sandbox({ flag: true });
+  try {
+    for (const action of ['plan', 'choose', 'status', 'calibrate', 'nonsense', undefined]) {
+      const a = answer(() => runAuto(s.root, action, { json: true, env: {}, home: s.home }));
+      assert.equal(a.ok, false, String(action));
+      assert.equal(a.exit, 1);
+      assert.equal(a.code, 'YAD-AUTO-LOCKED');
+      assert.equal(a.message, 'Autopilot is locked: env, token off.');
+      assert.equal(a.error, a.message);
+      assert.match(a.hint, /YAD_AUTOPILOT=1/);
+      assert.match(a.hint, /autopilot-owner/);
+      assert.doesNotMatch(a.hint, /product\.json/, 'the flag is on: not named');
+      assert.deepEqual(a.lock, { flag: true, env: false, token: false });
+      // The refusal names no action: a locked project learns nothing about the track's commands.
+      for (const name of AUTO_ACTIONS) assert.doesNotMatch(`${a.message} ${a.hint}`, new RegExp(`\\b${name}\\b`), name);
+    }
+  } finally { s.done(); }
+});
+
+test('yad auto: with the lock on, an action not built yet says which story builds it; stop works whatever the lock says', () => {
+  const s = sandbox({ flag: true });
+  try {
+    makeToken(s.home);
+    const on = { YAD_AUTOPILOT: '1' };
+    const want = { plan: 'S05', choose: 'S05', status: 'S05', calibrate: 'S04', stop: 'S07' };
+    for (const [action, story] of Object.entries(want)) {
+      const a = answer(() => runAuto(s.root, action, { json: true, env: on, home: s.home }));
+      assert.equal(a.code, 'YAD-AUTO-NOT-BUILT', action);
+      assert.match(a.message, new RegExp(`EP-autopilot-${story}`));
+    }
+    // stop is not refused by the lock.
+    const off = answer(() => runAuto(s.root, 'stop', { json: true, env: {}, home: s.home }));
+    assert.equal(off.code, 'YAD-AUTO-NOT-BUILT');
+    // An unknown action, lock on: the known ones are listed.
+    const bad = answer(() => runAuto(s.root, 'nonsense', { json: true, env: on, home: s.home }));
+    assert.equal(bad.ok, false);
+    for (const name of AUTO_ACTIONS) assert.match(bad.hint, new RegExp(name));
+  } finally { s.done(); }
+});
+
+test('yad auto: its codes are not in the public catalog (docs/CLI.md, yad doctor)', () => {
+  for (const code of Object.keys(AUTO_CODES)) {
+    assert.match(code, /^YAD-AUTO-[A-Z-]+$/);
+    assert.equal(Object.hasOwn(CODES, code), false, code);
+  }
+  assert.deepEqual(Object.keys(AUTO_CODES).sort(), ['YAD-AUTO-LOCKED', 'YAD-AUTO-NO-PLAN', 'YAD-AUTO-NOT-BUILT', 'YAD-AUTO-PREFLIGHT', 'YAD-AUTO-REPO', 'YAD-AUTO-SOURCE', 'YAD-AUTO-STOPPED', 'YAD-AUTO-TOO-LARGE']);
+  assert.doesNotMatch(fs.readFileSync(new URL('../docs/CLI.md', import.meta.url), 'utf8'), /YAD-AUTO-|yad auto\b/);
+});
