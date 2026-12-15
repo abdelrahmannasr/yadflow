@@ -19,14 +19,19 @@
 //
 // Nothing here prints, writes a file or sets the exit code: S05 prints the answer (`intakeLine` gives a
 // refusal's terminal line) and writes the decision record.
+import fs from 'node:fs';
+import path from 'node:path';
 import { run, readJSON, forTerminal } from '../lib.mjs';
 import { productConfigPath } from '../manifest.mjs';
 import { productIdentity } from '../members.mjs';
 import { repoSources } from '../standup.mjs';
 import { prTarget } from '../pr-list.mjs';
-import { detectPlatform } from '../platform.mjs';
-import { labelRules, pick, pickType, platformMessage, readMilestoneItems } from '../issues.mjs';
+import { detectPlatform, hostFromGitUrl, plainHost } from '../platform.mjs';
+import { repoPathFromGitUrl } from '../protection.mjs';
+import { ITEM_TYPES, PRIORITIES, labelRules, pick, pickType, platformMessage, readMilestoneItems } from '../issues.mjs';
 import { parseRef, readItem } from '../issues-write.mjs';
+import { declaredRepos, epicRoot, FOUNDATION_EPIC, readFrontmatter, storyRetired, workItemType } from '../epic-state.mjs';
+import { readRecord, roadmapRows } from '../foundation-publish.mjs';
 
 export const MAX_GOAL_ITEMS = 25;
 export const GOAL_FORMS = Object.freeze(['gh-milestone', 'gl-milestone', 'epic', 'phase', 'issues', 'items']);
@@ -38,6 +43,10 @@ const PLATFORM_NAME = { github: 'GitHub', gitlab: 'GitLab' };
 // Short and printable: a name the owner typed, or one read from a file, before it goes in a message.
 const said = (v) => { const s = forTerminal(String(v ?? '')).replace(/\s+/g, ' ').trim(); return s.length > 100 ? `${s.slice(0, 99)}…` : s; };
 const foldSpace = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+// A story id that is safe to print and to use as a ref.
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+// An epic's type, as an item type: the inverse `yad epic new --issue` uses. A chore has no item type.
+const EPIC_TO_ITEM = Object.freeze({ defect: 'bug', hotfix: 'bug', feature: 'feature', change: 'enhancement' });
 
 // ---- the goal forms ---------------------------------------------------------------------------------
 
@@ -165,6 +174,66 @@ function milestoneItems(ctx, g, goal) {
   return { ok: true, items: got.items.map((it) => ({ ...fromLabels(refOf(s.label, it.number), s.label, it.labels, ctx.rules), order: [s.label, it.number] })) };
 }
 
+// `epic:<EP-id>` — the epic's stories that are still to build (not shipped, not retired), read from the
+// Product with no platform call. A story is an item in each repo it names (`<story-id>@<repo>` when it names
+// more than one). Its type is its own `type:` when that is an item type, else the epic's; its priority is its
+// own `priority:`, else none.
+function epicItems(ctx, g, _goal, root) {
+  const dir = epicRoot(root, g.epic);
+  if (!fs.existsSync(path.join(dir, 'epic.md'))) return sourceRefusal(`this Product has no epic ${g.epic}`);
+  const storiesDir = path.join(dir, 'stories');
+  let files = [];
+  try { files = fs.readdirSync(storiesDir).filter((f) => f.endsWith('.md')).sort(); } catch { /* no stories folder: no stories */ }
+  const epicType = EPIC_TO_ITEM[workItemType(readFrontmatter(path.join(dir, 'epic.md')))] ?? null;
+  const items = [];
+  for (const f of files) {
+    const fm = readFrontmatter(path.join(storiesDir, f));
+    const id = typeof fm.id === 'string' && fm.id ? fm.id : f.slice(0, -3);
+    if (!SAFE_ID.test(id)) return sourceRefusal(`the story file ${said(f)} of ${g.epic} has an id yadflow cannot use`);
+    if (fm.status === 'shipped' || storyRetired(dir, id)) continue;
+    const repos = declaredRepos(fm);
+    if (!repos.length) return repoRefusal(id, null);
+    const away = repos.find((r) => !sourceOf(ctx, r));
+    if (away) return repoRefusal(id, away);
+    const type = ITEM_TYPES.includes(fm.type) ? fm.type : epicType;
+    const p = String(fm.priority ?? '').trim().toUpperCase();
+    const priority = PRIORITIES.includes(p) ? p : null;
+    for (const r of repos) items.push({ ref: repos.length > 1 ? `${id}@${r}` : id, repo: r, type, priority, unclear: !type || !priority, order: [id, r] });
+  }
+  if (!items.length) return sourceRefusal(`${g.epic} has no story left to build (none written, or every one shipped or retired)`);
+  return { ok: true, items };
+}
+
+// The connected repo a published roadmap item lives in: the same host and repo path.
+const sameRepo = (s, e) => String(plainHost(hostFromGitUrl(s.gitUrl || '')) ?? '').toLowerCase() === String(e.host).toLowerCase()
+  && String(repoPathFromGitUrl(s.gitUrl || '') ?? '').toLowerCase() === String(e.repo).toLowerCase();
+
+// `phase:<heading>` — the features under that phase heading of the approved roadmap, then the items
+// `yad foundation publish` opened for them (foundation/.sdlc/roadmap-items.json), each read for its labels.
+// A feature with no published item is a refusal: a goal is never planned from part of its phase.
+function phaseItems(ctx, g, _goal, root) {
+  let text;
+  try { text = fs.readFileSync(path.join(epicRoot(root, FOUNDATION_EPIC), 'roadmap.md'), 'utf8'); } catch { return sourceRefusal('foundation/roadmap.md cannot be read'); }
+  const want = g.phase.toLowerCase();
+  const rows = roadmapRows(text).filter((r) => foldSpace(r.phase).toLowerCase() === want);
+  if (!rows.length) return sourceRefusal(`the roadmap has no phase called "${said(g.phase)}" (a parked phase is never planned)`);
+  let record;
+  try { record = readRecord(root); } catch { return sourceRefusal('foundation/.sdlc/roadmap-items.json cannot be read'); }
+  const named = [];
+  const unpublished = [];
+  for (const row of rows) {
+    const entries = record.filter((e) => e.epicId === row.epicId);
+    if (!entries.length) unpublished.push(row.epicId);
+    for (const e of entries) {
+      const s = ctx.sources.find((x) => sameRepo(x, e));
+      if (!s) return repoRefusal(`${e.repo}#${e.number}`, e.repo);
+      named.push({ label: s.label, number: e.number });
+    }
+  }
+  if (unpublished.length) return sourceRefusal(`${unpublished.join(', ')} in that phase ${unpublished.length > 1 ? 'have' : 'has'} no published roadmap item yet (\`yad foundation publish\` opens them)`);
+  return platformItems(ctx, named, 'phase');
+}
+
 // ---- the goal ---------------------------------------------------------------------------------------
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -174,6 +243,8 @@ const byOrder = (a, b) => cmp(a.order[0], b.order[0]) || (typeof a.order[1] === 
 const READERS = {
   'gh-milestone': (ctx, g, goal) => milestoneItems(ctx, g, goal),
   'gl-milestone': (ctx, g, goal) => milestoneItems(ctx, g, goal),
+  epic: epicItems,
+  phase: phaseItems,
   issues: (ctx, g) => platformItems(ctx, g.refs, 'issues'),
   items: (ctx, g) => platformItems(ctx, g.refs, 'items'),
 };
