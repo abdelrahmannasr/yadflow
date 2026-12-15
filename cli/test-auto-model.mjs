@@ -1,0 +1,271 @@
+// EP-autopilot-S02: the pure planning model (cli/auto/model.mjs). TC-09 to TC-16.
+// The model reads no file and no environment; the fixtures are the Product's worked example, copied.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+
+const MODEL = new URL('./auto/model.mjs', import.meta.url);
+const M = await import(MODEL);
+const { plan, stableStringify, breakdown, sha256, inputsSha, isNotAvailable, NA, FORMULA_VERSION } = M;
+
+const fixture = (name) => JSON.parse(fs.readFileSync(new URL(`./fixtures/autopilot/${name}`, import.meta.url), 'utf8'));
+const inputs = () => fixture('inputs.json');
+const hex = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
+const byId = (p, id) => p.scenarios.find((s) => s.id === id);
+const named = (p, track) => ['fastest', 'cheapest', 'balanced'].map((n) => byId(p, p.tracks[track][n]));
+const item = (n, type = 'bug', priority = null, repo = 'engine') => ({ ref: `${repo}#${n}`, repo, type, priority });
+
+// Walks every value; calls fn(value, path) on each leaf.
+function walk(x, fn, at = '') {
+  if (Array.isArray(x)) x.forEach((v, i) => walk(v, fn, `${at}[${i}]`));
+  else if (x && typeof x === 'object') for (const k of Object.keys(x)) walk(x[k], fn, `${at}.${k}`);
+  else fn(x, at);
+}
+
+// TC-11
+test('hand check: one issue, one task, classic, one agent takes 3,790 minutes, all on one chain', () => {
+  const inp = inputs();
+  inp.goal.items = inp.goal.items.slice(0, 1);
+  inp.sizing.tasksPerStory.value = { a: 1, m: 1, b: 1 };
+  const p = plan(inp, { calibrationVersion: 1 });
+  const s = byId(p, 'classic/classic-today/k1');
+  assert.equal(s.timeMin, 3790);
+  assert.equal(p.tracks.classic.fastest, 'classic/classic-today/k1');
+  // 25 + 6 + 25 + 4 + 177 + 146 + 3407, every activity critical
+  assert.deepEqual(s.timeline.map((a) => a.finish - a.start).sort((x, y) => x - y), [4, 6, 25, 25, 146, 177, 3407]);
+  assert.ok(s.timeline.every((a) => a.critical === true));
+  assert.equal(Math.max(...s.timeline.map((a) => a.finish)), 3790);
+});
+
+// TC-12
+test('purity: the model imports nothing and calls no clock, randomness, locale, process or float maths', () => {
+  const src = fs.readFileSync(MODEL, 'utf8');
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1'); // comments out
+  assert.doesNotMatch(code, /^\s*import\b|\bimport\s*\(|\brequire\s*\(/m, 'no import');
+  for (const bad of [/\bDate\b/, /Math\.random/, /\bperformance\b/, /\bprocess\b/, /\bIntl\b/, /Math\.(exp|log|pow)\b/, /\blocaleCompare\b/, /\*\*/, /\bglobalThis\b/]) {
+    assert.doesNotMatch(code, bad, String(bad));
+  }
+});
+
+test('purity: every number in the plan is a whole number, and nothing is null', () => {
+  walk(plan(inputs(), { calibrationVersion: 1 }), (v, at) => {
+    assert.notEqual(v, null, at);
+    if (typeof v === 'number') assert.ok(Number.isSafeInteger(v), `${at} = ${v}`);
+  });
+});
+
+test('purity: plan() does not change its inputs', () => {
+  const inp = inputs();
+  const before = stableStringify(inp);
+  plan(inp, { calibrationVersion: 1 });
+  assert.equal(stableStringify(inp), before);
+});
+
+// TC-13
+test('ties: options equal on every objective go to the smaller id, in any input order', () => {
+  const inp = inputs();
+  inp.goal.items = inp.goal.items.slice(0, 3);
+  const twin = { ...inp.policies[1], id: 'P0-twin' }; // the same tiers as P2-tiered, so the same numbers
+  const a = JSON.parse(JSON.stringify(inp)); a.policies = [inp.policies[1], twin, inp.policies[0], inp.policies[2]];
+  const b = JSON.parse(JSON.stringify(inp)); b.policies = [inp.policies[2], inp.policies[0], twin, inp.policies[1]];
+  b.goal.items = inp.goal.items.slice().reverse();
+  const pa = plan(a), pb = plan(b);
+  assert.deepEqual(pa.tracks, pb.tracks);
+  assert.deepEqual(pa.scenarios, pb.scenarios);
+  const t = byId(pa, 'autopilot/P0-twin/k6'), u = byId(pa, 'autopilot/P2-tiered/k6');
+  assert.deepEqual({ ...t, id: 0, policy: 0, timeline: 0 }, { ...u, id: 0, policy: 0, timeline: 0 });
+  assert.ok(!Object.values(pa.tracks.autopilot).includes('autopilot/P2-tiered/k6'), 'the twin with the larger id never wins');
+});
+
+test('ties: items sort by priority, then number, then ref; P0 first and none last', () => {
+  const w = breakdown({ goal: { repo: 'engine', items: [item(9, 'bug'), item(3, 'bug', 'P1'), item(3, 'bug', null, 'docs'), item(2, 'bug', 'P0'), item(5, 'bug', 'P1')] } });
+  assert.deepEqual(w.epics.flatMap((e) => e.stories.map((s) => s.ref)), ['engine#2', 'engine#3', 'engine#5', 'docs#3', 'engine#9']);
+});
+
+// TC-14
+test('sizing table v1: 12 items → 3 epics of at most 5 stories, 2 tasks each; all bugs take the chore route', () => {
+  const inp = { goal: { repo: 'engine', items: Array.from({ length: 12 }, (_, i) => item(100 + i)) }, sizing: {} };
+  const w = breakdown(inp);
+  assert.deepEqual(w.epics.map((e) => e.stories.length), [5, 5, 2]);
+  assert.deepEqual(w.epics.map((e) => e.id), ['E1', 'E2', 'E3']);
+  assert.ok(w.epics.every((e) => e.stories.every((s) => s.tasks === 2 && s.repo === 'engine')));
+  assert.equal(w.tasksPerStory, 2);
+  assert.equal(w.route, 'chore');
+  assert.equal(w.epics[2].stories[1].id, 'E3-S2');
+});
+
+test('sizing table v1: bugs, enhancements, tech debt and untyped items stay chore; a feature takes analysis-first', () => {
+  const mixed = [item(1, 'bug'), item(2, 'enhancement'), item(3, 'tech-debt'), item(4, undefined)];
+  assert.equal(breakdown({ goal: { items: mixed } }).route, 'chore');
+  assert.equal(breakdown({ goal: { items: [...mixed, item(5, 'feature')] } }).route, 'analysis-first');
+  const inp = inputs();
+  inp.goal.items = [item(1, 'feature')];
+  inp.durations.classicGateWait.value = { analysis: { a: 1, m: 2, b: 3 }, epic: { a: 1, m: 2, b: 3 }, architecture: { a: 1, m: 2, b: 3 },
+    'ui-design': { a: 1, m: 2, b: 3 }, stories: { a: 1, m: 2, b: 3 } };
+  const p = plan(inp);
+  const shape = named(p, 'classic')[0].timeline.filter((a) => a.id.startsWith('E1.')).map((a) => a.id);
+  assert.deepEqual(shape, ['E1.analysis', 'E1.analysis-review', 'E1.architecture', 'E1.architecture-review', 'E1.epic', 'E1.epic-review',
+    'E1.stories', 'E1.stories-review', 'E1.ui-design', 'E1.ui-design-review']);
+  assert.equal(typeof named(p, 'classic')[0].timeMin, 'number');
+  delete inp.durations.classicGateWait.value.architecture; // no measured wait for that gate
+  assert.equal(named(plan(inp), 'classic')[0].timeMin, NA);
+});
+
+test('sizing: calibrated sizing values are used; not available falls back to the table', () => {
+  const inp = { goal: { items: Array.from({ length: 7 }, (_, i) => item(i + 1)) },
+    sizing: { maxStoriesPerEpic: { value: 3, status: 'measured' }, tasksPerStory: { value: { a: 3, m: 3, b: 3 }, status: 'measured' } } };
+  assert.deepEqual(breakdown(inp).epics.map((e) => e.stories.length), [3, 3, 1]);
+  assert.equal(breakdown(inp).tasksPerStory, 3);
+  inp.sizing = { maxStoriesPerEpic: { value: NA, status: 'not-available' }, tasksPerStory: { status: 'not-available' } };
+  assert.deepEqual(breakdown(inp).epics.map((e) => e.stories.length), [5, 2]);
+  assert.equal(breakdown(inp).tasksPerStory, 2);
+});
+
+// TC-15
+test('not available: an unknown review token count makes the Codex pool and what it feeds read "not available"', () => {
+  const inp = inputs();
+  inp.tokens.review = { value: NA, status: 'not-available', source: 'no Codex sessions' };
+  const p = plan(inp);
+  for (const s of p.scenarios.filter((x) => x.track === 'autopilot')) {
+    const p2 = s.policy !== 'P1-frontier'; // P1 reviews with Opus, so its unknown review tokens are the Claude pool's
+    assert.equal(p2 ? s.costMicroUsd.openai : s.costMicroUsd.claude, NA, s.id);
+    assert.equal(typeof (p2 ? s.costMicroUsd.claude : s.costMicroUsd.openai), 'number', s.id);
+    assert.equal(s.costMicroUsd.total, NA, s.id);
+    assert.equal(s.hardStopAt.costMicroUsd, NA, s.id);
+    assert.equal(typeof s.timeMin, 'number', s.id);
+  }
+  for (const s of p.scenarios.filter((x) => x.track === 'classic')) assert.equal(typeof s.costMicroUsd.total, 'number', 'classic reads no review tokens');
+  assert.ok(p.tracks.autopilot.fastest && p.tracks.autopilot.cheapest && p.tracks.autopilot.balanced, 'still three picks');
+});
+
+test('not available: each input group feeds only its own fields, as "not available", never a number', () => {
+  const cases = [
+    ['durations.taskWork', (i) => { i.durations.taskWork = { value: NA, status: NA }; },
+      (s) => [s.timeMin, s.timeP90Min, s.hardStopAt.timeMin], (s) => [s.costMicroUsd.total]],
+    ['rates.stopPerTask', (i) => { i.rates.stopPerTask.status = 'not-available'; },
+      (s) => (s.track === 'autopilot' ? [s.timeMin, s.ownerActionsPermille] : []), (s) => (s.track === 'classic' ? [s.timeMin, s.ownerActionsPermille] : [s.costMicroUsd.total])],
+    ['rates.sameVendorReviewPenaltyPermille', (i) => { delete i.rates.sameVendorReviewPenaltyPermille; },
+      (s) => (s.policy === 'P1-frontier' ? [s.riskScore] : []), (s) => (s.policy === 'P1-frontier' ? [s.timeMin] : [s.riskScore])],
+    ['zTable', (i) => { i.zTable.status = 'not-available'; }, (s) => [s.timeP90Min], (s) => [s.timeMin]],
+    ['ceilingPermille', (i) => { i.ceilingPermille.value = NA; }, (s) => [s.hardStopAt.timeMin, s.hardStopAt.costMicroUsd], (s) => [s.timeMin]],
+    ['prices.sonnet', (i) => { i.prices.sonnet.status = 'not-available'; },
+      (s) => (s.policy === 'P1-frontier' || s.track === 'classic' ? [] : [s.costMicroUsd.claude, s.costMicroUsd.total]), (s) => [s.timeMin]],
+    ['rates.rework.implement', (i) => { i.rates.rework.implement.status = 'not-available'; },
+      (s) => [s.timeMin, s.costMicroUsd.claude, s.riskScore], (s) => [s.unreviewedMerges]],
+  ];
+  for (const [name, change, gone, kept] of cases) {
+    const inp = inputs();
+    change(inp);
+    const p = plan(inp);
+    for (const s of p.scenarios) {
+      for (const v of gone(s)) assert.equal(v, NA, `${name}: ${s.id}`);
+      for (const v of kept(s)) assert.equal(typeof v, 'number', `${name}: ${s.id} keeps its number`);
+    }
+    for (const t of ['autopilot', 'classic']) assert.equal(Object.keys(p.tracks[t]).sort().join(), 'balanced,cheapest,fastest,pareto', name);
+    walk(p, (v, at) => assert.ok(v !== null && !Number.isNaN(v), `${name}: ${at}`));
+  }
+});
+
+test('not available: a timeline with unknown times keeps its ids and kinds but no numbers', () => {
+  const inp = inputs();
+  inp.durations.deployWait.status = 'not-available';
+  for (const s of named(plan(inp), 'classic')) {
+    assert.ok(s.timeline.length > 0);
+    assert.ok(s.timeline.every((a) => a.start === NA && a.finish === NA && a.critical === NA && a.kind && a.id));
+  }
+});
+
+test('limitShare: "not available" without both capacities; per mille of each with them', () => {
+  const p0 = plan(inputs());
+  assert.ok(p0.scenarios.every((s) => s.limitShare === NA), 'the worked example has no capacity');
+  const inp = inputs();
+  inp.resources.weeklyCapacityMicroUsd = { value: 1_000_000_000, status: 'derived', source: 'sampler' };
+  assert.ok(plan(inp).scenarios.every((s) => s.limitShare === NA), 'one capacity alone is not enough');
+  inp.resources.fiveHourCapacityMicroUsd = { value: 100_000_000, status: 'derived', source: 'sampler' };
+  const p = plan(inp);
+  const s = byId(p, 'classic/classic-today/k1');
+  assert.equal(s.limitShare.weekPermille, Math.floor(1000 * s.costMicroUsd.claude / 1_000_000_000));
+  assert.ok(Number.isSafeInteger(s.limitShare.fiveHourPermille) && s.limitShare.fiveHourPermille > 0);
+  const k3 = byId(p, 'classic/classic-today/k3');
+  assert.ok(k3.limitShare.fiveHourPermille >= s.limitShare.fiveHourPermille, 'more agents at once spend more in a window');
+});
+
+test('isNotAvailable: missing, the word, or the status (both spellings)', () => {
+  for (const f of [undefined, null, NA, { status: 'not-available', value: 3 }, { status: NA }, { status: 'measured', value: NA }, { status: 'measured' }]) {
+    assert.equal(isNotAvailable(f), true, JSON.stringify(f));
+  }
+  for (const f of [0, 5, { a: 1 }, { status: 'measured', value: 0 }, { status: 'measured-proxy', value: { a: 1 } }]) assert.equal(isNotAvailable(f), false, JSON.stringify(f));
+});
+
+test('structure: lanesPerRepo is required; kMax falls back to lanes × repos touched', () => {
+  const inp = inputs();
+  inp.resources.lanesPerRepo.status = 'not-available';
+  assert.throws(() => plan(inp), /lanesPerRepo is required/);
+  const j = inputs();
+  j.goal.items = j.goal.items.slice(0, 2);
+  delete j.resources.kMax;
+  assert.equal(plan(j).scenarios.filter((s) => s.track === 'classic').length, 6, '3 lanes × (product, engine)');
+});
+
+// TC-16
+test('schema: scenarios and timelines have the contract fields and forms', () => {
+  const p = plan(inputs(), { calibrationVersion: 1 });
+  assert.equal(p.formulaVersion, FORMULA_VERSION);
+  assert.equal(p.formulaVersion, 'autopilot-model/1');
+  assert.equal(p.calibrationVersion, 1);
+  assert.match(p.inputsSha, /^[0-9a-f]{64}$/);
+  assert.deepEqual(p.scenarios.map((s) => s.id), p.scenarios.map((s) => s.id).slice().sort());
+  const fields = ['agents', 'costMicroUsd', 'hardStopAt', 'id', 'limitShare', 'ownerActionsPermille', 'policy', 'riskScore', 'timeMin', 'timeP90Min', 'track', 'unreviewedMerges'];
+  const kinds = ['author', 'work', 'agent-gate', 'agent-review', 'human-gate', 'human-review', 'owner-stop', 'owner-deploy'];
+  for (const s of p.scenarios) {
+    assert.match(s.id, /^(autopilot|classic)\/[^/]+\/k\d+$/);
+    assert.equal(s.id, `${s.track}/${s.policy}/k${s.agents}`);
+    assert.deepEqual(Object.keys(s).filter((k) => k !== 'timeline').sort(), fields, s.id);
+    assert.deepEqual(Object.keys(s.costMicroUsd).sort(), ['claude', 'openai', 'total']);
+    assert.equal(s.costMicroUsd.total, s.costMicroUsd.claude + s.costMicroUsd.openai);
+    assert.deepEqual(Object.keys(s.hardStopAt).sort(), ['costMicroUsd', 'timeMin']);
+    assert.ok(s.limitShare === NA || Object.keys(s.limitShare).sort().join() === 'fiveHourPermille,weekPermille');
+  }
+  for (const track of ['autopilot', 'classic']) {
+    const t = p.tracks[track];
+    const ids = new Set(Object.values(t).filter((x) => typeof x === 'string'));
+    for (const n of ['fastest', 'cheapest', 'balanced']) {
+      const s = byId(p, t[n]);
+      assert.equal(s.track, track, `${track} ${n}`);
+      assert.ok(t.pareto.includes(s.id), `${n} is on the Pareto set`);
+      assert.ok(Array.isArray(s.timeline) && s.timeline.length > 0);
+      assert.deepEqual(s.timeline.map((a) => a.id), s.timeline.map((a) => a.id).slice().sort(), 'sorted by id');
+      for (const a of s.timeline) {
+        assert.deepEqual(Object.keys(a).sort(), ['critical', 'finish', 'id', 'kind', 'start']);
+        assert.ok(kinds.includes(a.kind), a.kind);
+        assert.ok(a.finish >= a.start && a.start >= 0, a.id);
+        assert.equal(typeof a.critical, 'boolean');
+        assert.match(a.id, /^(E\d+-S\d+\.T\d+\.(work|review|stop)|E\d+\.[a-z-]+|Z\.deploy)$/, a.id);
+      }
+    }
+    for (const s of p.scenarios.filter((x) => x.track === track && !ids.has(x.id))) assert.equal(s.timeline, undefined, `${s.id} carries no timeline`);
+  }
+});
+
+test('calibrationVersion: the calibration argument wins, then the inputs, then "not available"', () => {
+  const inp = inputs();
+  assert.equal(plan(inp, { calibrationVersion: 4 }).calibrationVersion, 4);
+  assert.equal(plan(inp).calibrationVersion, 1);
+  delete inp.calibrationVersion;
+  assert.equal(plan(inp, null).calibrationVersion, NA);
+});
+
+test('stableStringify: sorted keys at every level, two-space indent, one final newline', () => {
+  assert.equal(stableStringify({ b: [{ z: 1, a: 2 }], a: 'x' }), '{\n  "a": "x",\n  "b": [\n    {\n      "a": 2,\n      "z": 1\n    }\n  ]\n}\n');
+  const p = plan(inputs());
+  assert.equal(stableStringify(p), stableStringify(JSON.parse(stableStringify(p))));
+});
+
+test('sha256: the pure hash equals node:crypto, for ASCII, multi-byte text and block edges', () => {
+  const samples = ['', 'abc', 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'a'.repeat(1000), '× ‰ µ$ — “quoted” 😀', '\ud800 lone'];
+  for (const s of samples) assert.equal(sha256(s), hex(s), JSON.stringify(s).slice(0, 30));
+  const inp = inputs();
+  assert.equal(inputsSha(inp), hex(stableStringify(inp)));
+  assert.equal(plan(inp).inputsSha, hex(stableStringify(inp)));
+});
