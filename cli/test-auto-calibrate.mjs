@@ -511,3 +511,85 @@ test('yad auto calibrate: with a lock part off it refuses YAD-AUTO-LOCKED and wr
     assert.equal(got.sources[0].read, false);
   } finally { p.done(); }
 });
+
+// ---- T04: the sampler step (TC-28) ---------------------------------------------------------------------------
+
+const steps = await import('./local-setup-steps.mjs');
+
+test('local setup: TC-28 — autopilot-sampler appears only with the lock on, as a person step with the one status-line line; nothing edits Claude Code\'s settings', () => {
+  const p = project();
+  try {
+    const git = (...a) => execFileSync('git', ['-C', p.root, ...a], { env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }, encoding: 'utf8' });
+    execFileSync('git', ['init', '-q', p.root]);
+    const doc = { schemaVersion: 10, localSetupVersion: 1, catalogueVersion: 2, yadflow: [], team: [] };
+    put(path.join(p.root, '.sdlc', 'local-setup.json'), `${JSON.stringify(doc, null, 2)}\n`);
+    put(path.join(p.root, 'LOCAL-SETUP.md'), '# Local setup\n');
+    git('add', '-A'); git('commit', '-q', '--no-gpg-sign', '-m', 'start');
+    const settings = path.join(p.home, '.claude', 'settings.json');
+    put(settings, '{"statusLine":{"type":"command","command":"~/bin/my-status.sh"}}\n');
+    const before = fs.readFileSync(settings, 'utf8');
+    const list = (env) => JSON.parse(yadIn(p, ['local-setup', 'list', '--json'], env).out);
+
+    // Lock off (each part off in turn): no step, and no word of Autopilot.
+    put(tokenPath(p.home), '');
+    for (const env of [{}, { YAD_AUTOPILOT: '1' }]) {
+      const a = list(env);
+      assert.equal(a.ok, true);
+      assert.deepEqual(a.steps, []);
+      assert.doesNotMatch(JSON.stringify(a), /autopilot|sampler/i);
+    }
+    // Lock on.
+    lockOn(p);
+    const a = list({ YAD_AUTOPILOT: '1' });
+    assert.equal(a.steps.length, 1);
+    const s = a.steps[0];
+    assert.equal(s.id, 'autopilot-sampler');
+    assert.equal(s.person, true);
+    assert.equal(s.when, 'optional');
+    assert.equal(s.source, 'yadflow');
+    assert.equal(s.vetted, true);
+    assert.equal(s.known, true);
+    assert.equal(s.state, 'pending');
+    assert.deepEqual(s.commands, [steps.SAMPLER_LINE]);
+    // The one line appends the contract's five fields to the samples file, and touches nothing else.
+    for (const f of ['t:', 'fiveHourPct:', 'weekPct:', 'fiveHourResetsAt:', 'weekResetsAt:', 'rate_limits.five_hour.used_percentage', 'rate_limits.seven_day.used_percentage', '>> "$HOME/.config/yadflow/usage-samples.jsonl"']) assert.ok(s.commands[0].includes(f), f);
+    assert.equal(s.commands[0].split('\n').length, 1);
+    assert.doesNotMatch(s.commands[0], /settings\.json|\.claude/);
+    assert.match(s.impact, /never change Claude Code's settings/);
+    // `done` refuses until the file holds a reading; then it records it.
+    const no = JSON.parse(yadIn(p, ['local-setup', 'done', 'autopilot-sampler', '--json'], { YAD_AUTOPILOT: '1' }).out);
+    assert.equal(no.ok, false);
+    assert.match(no.error, /no samples file yet/);
+    put(path.join(p.home, '.config', 'yadflow', 'usage-samples.jsonl'), `${JSON.stringify({ t: '2026-12-15T10:00:00Z', fiveHourPct: 22, weekPct: 38, fiveHourResetsAt: 1765800000, weekResetsAt: 1766000000 })}\n`);
+    const yes = JSON.parse(yadIn(p, ['local-setup', 'done', 'autopilot-sampler', '--json'], { YAD_AUTOPILOT: '1' }).out);
+    assert.equal(yes.ok, true, JSON.stringify(yes));
+    assert.equal(list({ YAD_AUTOPILOT: '1' }).steps[0].state, 'ok');
+    // The committed file, LOCAL-SETUP.md and Claude Code's settings are as they were.
+    assert.equal(git('status', '--porcelain', '--', '.sdlc/local-setup.json', 'LOCAL-SETUP.md'), '');
+    assert.equal(fs.readFileSync(settings, 'utf8'), before);
+    // The step is never one the committed file is written with.
+    assert.equal(steps.yadflowSteps(p.root).some((x) => x.id === 'autopilot-sampler'), false);
+  } finally { p.done(); }
+});
+
+test('local setup: autopilotSteps is empty with any lock part off, and the usage-samples check reads the file', () => {
+  const p = project();
+  try {
+    assert.deepEqual(steps.autopilotSteps(p.root, { env: { YAD_AUTOPILOT: '1' }, home: p.home }), []);
+    lockOn(p);
+    assert.deepEqual(steps.autopilotSteps(p.root, { env: {}, home: p.home }), []);
+    assert.equal(steps.autopilotSteps(p.root, { env: { YAD_AUTOPILOT: '1' }, home: p.home })[0].id, 'autopilot-sampler');
+    // The check reads the samples file in the person's home (HOME is the test's own here, and put back).
+    const was = process.env.HOME;
+    process.env.HOME = p.home;
+    try {
+      if (os.homedir() === p.home) {
+        assert.deepEqual(steps.runBuiltinCheck({ builtin: 'usage-samples' }, p.root), { ok: false, why: 'no samples file yet' });
+        put(path.join(p.home, '.config', 'yadflow', 'usage-samples.jsonl'), '{ broken\n');
+        assert.deepEqual(steps.runBuiltinCheck({ builtin: 'usage-samples' }, p.root), { ok: false, why: 'the samples file holds no reading yet' });
+        put(path.join(p.home, '.config', 'yadflow', 'usage-samples.jsonl'), reading(1, 1, 1));
+        assert.deepEqual(steps.runBuiltinCheck({ builtin: 'usage-samples' }, p.root), { ok: true, why: 'the sampler has 1 reading(s)' });
+      }
+    } finally { process.env.HOME = was; }
+  } finally { p.done(); }
+});

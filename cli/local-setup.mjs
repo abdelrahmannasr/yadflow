@@ -18,7 +18,7 @@ import { markedBlockAction } from './plan.mjs';
 import { productConfigPath, SCHEMA_VERSION, VERSION } from './manifest.mjs';
 import {
   LOCAL_SETUP_CATALOGUE_VERSION, LOCAL_SETUP_VERSION, LOCAL_SETUP_FILE, LOCAL_SETUP_DOC, STEP_ID, WHEN, BUILTIN_CHECKS,
-  yadflowSteps, cliMinimum, fileCliMin, stepHash, runBuiltinCheck, localSetupPath,
+  yadflowSteps, cliMinimum, fileCliMin, stepHash, runBuiltinCheck, localSetupPath, autopilotSteps,
 } from './local-setup-steps.mjs';
 import { detectInstalled } from './detect.mjs';
 import { readLocalSetupRecord, answerFor, writeLocalSetupAnswers } from './local-setup-record.mjs';
@@ -346,13 +346,17 @@ export function localSetupActions(root) {
 // `noProgram` (yad guide, doctor): never start gh or glab, nor reach the network. The checks run are local (git
 // config, files, \`which\`); `platform-login` (gh or glab, which may reach the network) is judged by the record,
 // like a step with no check. `noChecks` (done, skip): run none; the caller checks what it needs.
-export const NO_PROGRAM_CHECKS = Object.freeze(['cli-version', 'ledger-hook', 'commit-signing', 'tool']);
+export const NO_PROGRAM_CHECKS = Object.freeze(['cli-version', 'ledger-hook', 'commit-signing', 'tool', 'usage-samples']);
 export function localSetupState(root, { items = null, noProgram = false, noChecks = false } = {}) {
   const read = readCommittedLocalSetup(root);
   const record = readLocalSetupRecord(root);
   const base = { committed: read.committed, record: { path: record.path, error: record.error } };
   if (!read.doc) return { ...base, exists: read.error !== null, error: read.error, steps: [], problems: [] };
   const { steps, problems } = readSteps(read.doc, { ours: oursFor(read.doc, root) });
+  // This machine's own steps (EP-autopilot-S04: none unless the Autopilot lock is on), never in the file.
+  for (const s of autopilotSteps(root)) {
+    if (!steps.some((x) => x.id === s.id)) steps.push({ ...s, known: true, otherRelease: false, hash: stepHash(s) });
+  }
   // The file says which catalogue wrote it, and whoever writes the file can say anything: the reason is only a
   // possibility, and never softens "not vetted".
   const unknown = steps.filter((s) => s.source === 'yadflow' && !s.known);
