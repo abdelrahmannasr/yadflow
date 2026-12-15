@@ -422,3 +422,51 @@ test('guard: setGuardInRun takes only `true` as on', () => {
     }
   } finally { setGuardInRun(was); }
 });
+
+// ---- T05: the hook hands the run state to the guard, and the file-edit hook protects the stop file (R9, R10) --
+
+const { guardRunFor, judgeInWorker, autopilotEditVerdict, AUTOPILOT_STOP_EDIT_DENY } = await import('./hook.mjs');
+
+test('hook: the run state comes from the hook\'s own environment and the Product found from the project folder', () => {
+  const s = sandbox({ flag: true });
+  try {
+    makeToken(s.home);
+    const run = { YAD_AUTOPILOT: '1', YAD_AUTOPILOT_RUN: 'G-x/r1' };
+    assert.equal(guardRunFor('yad unkill', s.root, run, s.home), true);
+    const sub = path.join(s.root, 'epics', 'EP-x');
+    fs.mkdirSync(sub, { recursive: true });
+    assert.equal(guardRunFor('yad unkill', sub, run, s.home), true, 'from a folder inside the Product');
+    assert.equal(guardRunFor('yad unkill', s.root, { YAD_AUTOPILOT: '1' }, s.home), false, 'no marker: not a run');
+    // What the command line says never counts: the marker or the lock set (or unset) there change nothing.
+    assert.equal(guardRunFor('env -u YAD_AUTOPILOT_RUN yad unkill', s.root, run, s.home), true);
+    assert.equal(guardRunFor('YAD_AUTOPILOT_RUN=x yad unkill', s.root, { YAD_AUTOPILOT: '1' }, s.home), false);
+    // A line that does not name unkill is not worked out at all.
+    assert.equal(guardRunFor('npm test', s.root, run, s.home), false);
+    assert.equal(guardRunFor(undefined, s.root, run, s.home), false);
+  } finally { s.done(); }
+});
+
+test('hook: the guard worker refuses `yad unkill` only when told it is in a run; the stop file is refused either way', async () => {
+  assert.equal((await judgeInWorker('yad unkill', null)).verdict.allow, true, 'classic: unchanged');
+  assert.equal((await judgeInWorker('yad unkill', null, { inRun: true })).verdict.allow, false, 'in a run');
+  assert.equal((await judgeInWorker('yad unkill', null, { inRun: 'yes' })).verdict.allow, true, 'only `true` is a run');
+  assert.equal((await judgeInWorker('rm .git/yad-autopilot-stop', null)).verdict.allow, false);
+  assert.equal((await judgeInWorker('yad auto stop --clear', null)).verdict.allow, false);
+});
+
+test('file-edit hook: a Write or Edit of the stop file is refused, wherever it is; other files pass', () => {
+  const s = sandbox();
+  try {
+    const v = (file, tool_name = 'Write', input = { content: '{"on":false}' }) => autopilotEditVerdict({ tool_name, tool_input: { file_path: file, ...input }, cwd: s.root }, [], { home: s.home });
+    for (const file of [s.stop, '.git/yad-autopilot-stop', path.join(s.T, 'anywhere', 'yad-autopilot-stop')]) {
+      const r = v(file);
+      assert.equal(r.allow, false, file);
+      assert.equal(r.message, AUTOPILOT_STOP_EDIT_DENY);
+      assert.equal(v(file, 'Edit', { old_string: 'true', new_string: 'false' }).allow, false, `Edit ${file}`);
+      assert.equal(v(file, 'MultiEdit', { edits: [{ old_string: 'true', new_string: 'false' }] }).allow, false, `MultiEdit ${file}`);
+    }
+    assert.equal(autopilotEditVerdict({ tool_name: 'Write', tool_input: { file_path: 'notes.md', content: 'x' }, cwd: s.root }, [s.stop], { home: s.home }).allow, false, 'a --path naming it');
+    assert.equal(v(path.join(s.root, 'notes.md')).allow, true);
+    assert.equal(v(path.join(s.root, 'yad-autopilot-stop.md')).allow, true, 'a file that only starts with the name');
+  } finally { s.done(); }
+});

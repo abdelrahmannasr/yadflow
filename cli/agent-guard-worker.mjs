@@ -3,9 +3,11 @@
 // worker, not the hook, and the hook refuses the line. A crashed hook exits with a code the harness reads as
 // "no answer", and the command runs.
 import { parentPort, workerData } from 'node:worker_threads';
-import { agentGuardDecision, agentGuardPreapproval } from './agent-guard.mjs';
+import { agentGuardDecision, agentGuardPreapproval, setGuardInRun } from './agent-guard.mjs';
 
-const { command, preapproval } = workerData;
+const { command, preapproval, inRun } = workerData;
+// EP-autopilot-S07: inside an Autopilot run (worked out by the hook from its own environment), the run-only rules.
+setGuardInRun(inRun === true);
 // The verdict first: pre-approval (E167) reads the same line again, under the same limits, and when it runs out
 // of time the verdict stands, only not pre-approved.
 const verdict = agentGuardDecision(command);

@@ -33,6 +33,8 @@ import { note, readJSON, run } from './lib.mjs';
 import { isVerifiedLedger, mirrorDrift, productConfigPath, HOOK_PROJECT_DIR_ENVS, PROJECT_FILES } from './manifest.mjs';
 import { DISCOVERY_EPIC, FOUNDATION_DIR, FOUNDATION_EPIC } from './epic-state.mjs';
 import { payloadCommand, isCursorPayload, JUDGE_BUDGET_MS, isAutopilotTokenPath } from './agent-guard.mjs';
+import { inRun, STOP_FILE } from './auto/lock.mjs';
+import { findProduct } from './find-product.mjs';
 
 // The CI-owned files, exactly as `templates/checks/ledger-guard.sh` lists them. NOT `contract-lock.json`
 // (artifact-side: the architect commits it with the architecture) and NOT `change.json` — both are a
@@ -640,11 +642,15 @@ function textAfter(input, before) {
   if (typeof input?.old_string === 'string') return one(before ?? '', input);
   return null;
 }
+// EP-autopilot-S07 (R10): this clone's stop file (<git common dir>/yad-autopilot-stop) is the person's to clear, so
+// an agent's file edit of a file by that name is refused wherever it is.
+export const AUTOPILOT_STOP_EDIT_DENY = 'yad ledger guard: the Autopilot stop is the person\'s to clear, never the agent\'s: the stop file (<git common dir>/yad-autopilot-stop) is changed only by `yad auto stop`, and cleared only by the person (`yad auto stop --clear`). Tell the person what you wanted to change and why; they decide.';
 export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() } = {}) {
   const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
   const token = path.join(home, '.config', 'yadflow', 'autopilot-owner');
   for (const p of [...new Set([...payloadPaths(payload), ...paths])]) {
     const abs = path.resolve(cwd, p.replace(/^~(?=\/|$)/, home));
+    if (path.basename(abs) === STOP_FILE) return { allow: false, message: AUTOPILOT_STOP_EDIT_DENY };
     // By name, wherever it is: a link to the token's folder (`/tmp/y` → ~/.config/yadflow) reaches it under another path.
     if (abs === token || isAutopilotTokenPath(p) || path.basename(abs) === 'autopilot-owner') return { allow: false, message: AUTOPILOT_EDIT_DENY };
     // A shell profile or an env file that gains a YAD_AUTOPILOT=… line turns the env part on for later commands.
@@ -726,7 +732,7 @@ export async function runAgentGuardHook({ format = null } = {}) {
   // No command to judge (no payload, or none in it) fails open without a worker, as before.
   const command = payloadCommand(payload);
   const skip = process.env.YAD_HOOK_DISABLE || typeof command !== 'string' || !command.trim();
-  const { verdict, pre } = skip ? { verdict: { allow: true }, pre: null } : await judgeInWorker(command, preapproval);
+  const { verdict, pre } = skip ? { verdict: { allow: true }, pre: null } : await judgeInWorker(command, preapproval, { inRun: guardRunFor(command, root) });
   if (cursor) {
     process.stdout.write(`${verdict.allow ? CURSOR_ALLOW : cursorDeny(verdict.message)}\n`);
     if (!verdict.allow) console.error(verdict.message);
@@ -741,6 +747,18 @@ export async function runAgentGuardHook({ format = null } = {}) {
   return 2;
 }
 
+// EP-autopilot-S07 (R9, architecture D3): whether this hook judges a command inside an Autopilot run — the lock
+// on and YAD_AUTOPILOT_RUN set in the hook's OWN environment (what the runner gave the agent's session), with the
+// Product found from the project folder. Never read from the command line, so `env -u YAD_AUTOPILOT_RUN …` changes
+// nothing. Worked out only for a line that names `unkill`, the one rule it decides here, so every other command
+// costs nothing more.
+export function guardRunFor(command, root, env = process.env, home = os.homedir()) {
+  if (typeof command !== 'string' || !/unkill/.test(command)) return false;
+  let product = root;
+  try { product = findProduct(root)?.root ?? root; } catch { /* the folder itself */ }
+  return inRun(product, env, home);
+}
+
 // The worker's limits: well above what the longest ordinary line takes (about 400 MB, under a second), and a
 // wall clock past two of the guard's own 5 s budgets (pre-approval judges the line again), with slack. Past it
 // with a verdict given, the verdict stands, not pre-approved; with none, the line is refused.
@@ -748,7 +766,7 @@ export const GUARD_HEAP_MB = 1024;
 export const GUARD_WALL_MS = 2 * JUDGE_BUDGET_MS + 2000;
 const NOT_JUDGED = (why) => ({ allow: false, message: `yad agent guard: this command could not be judged (${why}). Run it as separate commands, shorter, or ask the person to run it.` });
 // The verdict (and pre-approval) for `command`, judged in a worker; a refusal when the worker does not answer.
-export function judgeInWorker(command, preapproval, { heapMb = GUARD_HEAP_MB, wallMs = GUARD_WALL_MS } = {}) {
+export function judgeInWorker(command, preapproval, { heapMb = GUARD_HEAP_MB, wallMs = GUARD_WALL_MS, inRun: inside = false } = {}) {
   return new Promise((resolve) => {
     let done = false;
     let worker = null;
@@ -764,7 +782,7 @@ export function judgeInWorker(command, preapproval, { heapMb = GUARD_HEAP_MB, wa
       resolve(answer);
     };
     try {
-      worker = new Worker(new URL('./agent-guard-worker.mjs', import.meta.url), { workerData: { command, preapproval }, resourceLimits: { maxOldGenerationSizeMb: heapMb } });
+      worker = new Worker(new URL('./agent-guard-worker.mjs', import.meta.url), { workerData: { command, preapproval, inRun: inside === true }, resourceLimits: { maxOldGenerationSizeMb: heapMb } });
     } catch (e) {
       finish({ verdict: NOT_JUDGED(e?.message ?? String(e)), pre: null });
       return;
