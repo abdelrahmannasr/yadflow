@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { productConfigPath } from '../manifest.mjs';
-import { readJSON, run } from '../lib.mjs';
+import { readJSON, readPlainFile, run } from '../lib.mjs';
 import { killSwitchOn, loadAutomation } from '../epic-state.mjs';
 
 // The token's path under a home folder, as the contract names it.
@@ -72,7 +72,7 @@ function readStopFile(p) {
   try { st = fs.lstatSync(p); } catch { return null; }
   if (!st.isFile()) return { reason: UNREADABLE, date: null };
   let o;
-  try { o = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return { reason: UNREADABLE, date: null }; }
+  try { o = JSON.parse(readPlainFile(p, { within: path.dirname(p) })); } catch { return { reason: UNREADABLE, date: null }; }
   if (!o || typeof o !== 'object' || Array.isArray(o) || typeof o.on !== 'boolean') return { reason: UNREADABLE, date: null };
   return o.on ? { reason: strOr(o.reason), date: strOr(o.date) } : null;
 }

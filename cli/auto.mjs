@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { refuse, emitJSON, log, c, writeFileAtomic } from './lib.mjs';
+import { refuse, emitJSON, log, c, writeFileAtomic, removeFile, removeDir } from './lib.mjs';
 import { lockState, partsOff, stopFilePath, stopState, stoppedLine } from './auto/lock.mjs';
 
 export const AUTO_CODES = Object.freeze({
@@ -65,7 +65,12 @@ export function refuseStopped(state, json = false) {
 function runStop(root, { reason = null, clear = false, today, json }) {
   const p = stopFilePath(root);
   if (!p) return refuse('yad auto stop: this folder is not in a git clone, so there is no place for the stop file', 'run it from the Product\'s clone (the stop file lives in its git common dir)', { code: null, json });
-  if (clear) fs.rmSync(p, { force: true, recursive: true });
+  if (clear) {
+    let dir = false;
+    try { dir = fs.lstatSync(p).isDirectory(); } catch { /* nothing there: nothing to remove */ }
+    if (dir) removeDir(p, { within: path.dirname(p) });
+    else removeFile(p, { within: path.dirname(p) });
+  }
   else {
     const why = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
     writeFileAtomic(p, `${JSON.stringify({ on: true, reason: why, date: today ?? new Date().toISOString().slice(0, 10) })}\n`, { within: path.dirname(p) });

@@ -470,3 +470,18 @@ test('file-edit hook: a Write or Edit of the stop file is refused, wherever it i
     assert.equal(v(path.join(s.root, 'yad-autopilot-stop.md')).allow, true, 'a file that only starts with the name');
   } finally { s.done(); }
 });
+
+test('runAuto stop --clear: a folder or a link at the stop file is removed (the link only, never what it points at)', () => {
+  const s = sandbox({ flag: true });
+  try {
+    makeToken(s.home);
+    fs.mkdirSync(s.stop);
+    assert.equal(answer(() => runAuto(s.root, 'stop', { json: true, env: on, home: s.home, clear: true })).stopped, false);
+    assert.equal(fs.existsSync(s.stop), false);
+    const target = path.join(s.T, 'kept');
+    fs.writeFileSync(target, JSON.stringify({ on: true }));
+    fs.symlinkSync(target, s.stop);
+    assert.equal(answer(() => runAuto(s.root, 'stop', { json: true, env: on, home: s.home, clear: true })).stopped, false);
+    assert.equal(fs.existsSync(target), true);
+  } finally { s.done(); }
+});
