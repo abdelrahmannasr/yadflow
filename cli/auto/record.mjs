@@ -7,7 +7,7 @@
 // form of S02's model (sorted keys, two spaces, one final newline), so a file's sha256 is the plan's own hash.
 import fs from 'node:fs';
 import path from 'node:path';
-import { readPlainFile, refuseLinkedWrite, writeFileAtomic } from '../lib.mjs';
+import { readPlainFile, refuseLinkedWrite, removeFile, writeFileAtomic } from '../lib.mjs';
 import { maskTrigger } from './stops.mjs';
 import { stableStringify, sha256 } from './model.mjs';
 
@@ -159,14 +159,14 @@ export function withRunLogLock(root, goalId, fn, { waitMs = LOCK_WAIT_MS, staleM
       if (e?.code !== 'EEXIST') throw e;
       let age;
       try { age = Date.now() - fs.lstatSync(lock).mtimeMs; } catch { continue; }
-      if (age > staleMs) { try { fs.unlinkSync(lock); } catch { /* another process took it first */ } continue; }
+      if (age > staleMs) { try { removeFile(lock, { within: root }); } catch { /* another process took it first */ } continue; }
       if (Date.now() > until) throw new Error(`record: the run log of ${goalId} is locked by another process (${lock})`, { cause: e });
       sleep(5);
     }
   }
   try { return fn(); } finally {
     fs.closeSync(fd);
-    try { fs.unlinkSync(lock); } catch { /* gone already */ }
+    try { removeFile(lock, { within: root }); } catch { /* gone already */ }
   }
 }
 
