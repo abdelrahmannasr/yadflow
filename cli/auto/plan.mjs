@@ -11,7 +11,7 @@ import { actorName } from '../platform.mjs';
 import { plan as runModel, stableStringify, sha256, NA } from './model.mjs';
 import { readGoal, intakeLine } from './intake.mjs';
 import { buildInputs, readPlanLimits, checkProposals, unknownAccepts } from './inputs.mjs';
-import { goalIdOk, recordDir, pagePath, writePlanRecord, writeDecision, readPlanRecord } from './record.mjs';
+import { goalIdOk, recordDir, pagePath, writePlanRecord, writeDecision, readPlanRecord, readRunLog } from './record.mjs';
 import { CALIBRATION_FILE } from './calibrate.mjs';
 import path from 'node:path';
 
@@ -180,5 +180,32 @@ export function runChoose(root, goalId, { track, scenario, json = false, env = p
   if (json) { emitJSON({ ok: true, ...answer }); return answer; }
   log(`${c.green('✓')} chose ${track} for ${goalId}: ${chosen} (plan ${rec.planSha.slice(0, 12)})`);
   log(c.dim(`  decision: ${file} — commit it with the plan`));
+  return answer;
+}
+
+// `yad auto status <goal-id>` (read). `lock` is lockState(root) and `stopped` stopState(root).stopped, from the
+// caller. `actuals` stays null: no run exists in this epic (the runner, in the next one, writes them). `checks`: the
+// W/S rule ids of the run log's warning and stop records, sorted, each once.
+export function runStatus(root, goalId, { lock, stopped = false, json = false } = {}) {
+  if (typeof goalId !== 'string' || !goalId) return refuse('yad auto status: name the goal id', 'usage: yad auto status <goal-id>', { code: null, json });
+  const rec = goalIdOk(goalId) ? readPlanRecord(root, goalId) : null;
+  if (!rec) {
+    return refuse(`${forTerminal(goalId)} has no plan yet`, `plan it first: yad auto plan <goal> --id ${goalIdOk(goalId) ? goalId : 'G-<name>'}`,
+      { code: 'YAD-AUTO-NO-PLAN', json, message: `${forTerminal(goalId)} has no plan yet`, goalId: forTerminal(goalId) });
+  }
+  const RULE = /^[WS][1-9]$/;
+  const checks = [...new Set(readRunLog(root, goalId).filter((r) => (r.type === 'warning' || r.type === 'stop') && RULE.test(r.rule)).map((r) => r.rule))].sort();
+  const answer = {
+    goalId, planSha: rec.planSha, decision: rec.decision, stopped: !!stopped,
+    lock: { flag: !!lock?.flag, env: !!lock?.env, token: !!lock?.token }, actuals: null, checks,
+  };
+  const warnings = [];
+  if (rec.decision && rec.decision.planSha !== rec.planSha) warnings.push(`the recorded choice was for another plan (${String(rec.decision.planSha).slice(0, 12)}): choose again`);
+  if (json) { emitJSON({ ok: true, ...answer, warnings }); return answer; }
+  log(`${c.bold(goalId)}  plan ${rec.planSha.slice(0, 12)}`);
+  log(`  choice: ${rec.decision ? `${rec.decision.track} · ${rec.decision.scenario} (${rec.decision.choseBy ?? 'unknown'}, ${rec.decision.date})` : 'none yet'}`);
+  log(`  stopped: ${answer.stopped ? 'yes' : 'no'} · lock: ${['flag', 'env', 'token'].map((k) => `${k} ${answer.lock[k] ? 'on' : 'off'}`).join(', ')}`);
+  log(`  actuals: none yet · checks: ${checks.length ? checks.join(', ') : 'none fired'}`);
+  for (const w of warnings) warn(w);
   return answer;
 }

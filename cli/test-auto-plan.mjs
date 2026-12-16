@@ -697,3 +697,34 @@ test('gates: pr-title (Product profile) and ledger-guard (verified ledger) pass 
     fs.rmSync(changed, { force: true });
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
+
+// ---- T10: status (TC-35) ----------------------------------------------------------------------------------------
+
+test('runStatus: planSha, the decision, stopped, lock, actuals null and the fired checks; no plan → YAD-AUTO-NO-PLAN', () => {
+  const s = product();
+  try {
+    const lock = { flag: true, env: true, token: true, on: true };
+    const status = (o = {}) => answer(() => P.runStatus(s.root, o.goal ?? 'G-engine-nine', { lock, json: true, ...o }));
+    assert.equal(status().code, 'YAD-AUTO-NO-PLAN');
+    assert.equal(status({ goal: '../x' }).code, 'YAD-AUTO-NO-PLAN');
+    assert.equal(status({ goal: '' }).code, null);
+    const plan = planIt(s);
+    let a = status();
+    assert.deepEqual((({ goalId, planSha, decision, stopped, lock: l, actuals, checks }) => ({ goalId, planSha, decision, stopped, lock: l, actuals, checks }))(a),
+      { goalId: 'G-engine-nine', planSha: plan.planSha, decision: null, stopped: false, lock: { flag: true, env: true, token: true }, actuals: null, checks: [] });
+    answer(() => P.runChoose(s.root, 'G-engine-nine', { track: 'classic', json: true, env: s.env, now: NOW }));
+    a = status({ stopped: true });
+    assert.equal(a.decision.track, 'classic');
+    assert.equal(a.decision.planSha, plan.planSha);
+    assert.equal(a.stopped, true);
+    assert.deepEqual(a.warnings, []);
+    // The run log's warnings and stops, each rule once, sorted; other records and bad rule ids are not checks.
+    fs.writeFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'run-log.jsonl'), [
+      { type: 'warning', rule: 'W2' }, { type: 'stop', rule: 'S6' }, { type: 'warning', rule: 'W2' }, { type: 'notice', rule: 'W1' }, { type: 'stop', rule: 'X9' }, { type: 'warning', rule: 'W1' },
+    ].map((r) => JSON.stringify(r)).join('\n'));
+    assert.deepEqual(status().checks, ['S6', 'W1', 'W2']);
+    // A re-plan that changes the plan: the old choice is said.
+    planIt(s, 'issues:engine#730');
+    assert.ok(status().warnings.some((w) => /another plan/.test(w)));
+  } finally { s.done(); }
+});

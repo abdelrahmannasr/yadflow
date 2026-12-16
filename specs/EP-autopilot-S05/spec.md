@@ -211,9 +211,16 @@ are in the engine's test data.
 
 **Done when:** R8 and R10 hold, and TC-34 and TC-36 pass.
 
-## T10 — status, and the stop switch (after S07 is on main)
+## T10 — status
 
-**Files:** `cli/auto/plan.mjs`, `cli/auto.mjs`, `cli/test-auto-plan.mjs`
+**Files:** `cli/auto/plan.mjs`, `cli/test-auto-plan.mjs`, `specs/EP-autopilot-S05/spec.md`
 
-**Done when:** R7 and the stopped parts of R5 and R6 hold, and TC-35 and TC-45 pass.
+**Done when:** R7 holds through `runStatus`, and TC-35 passes.
+
+## T11 — route status, and the stop switch (after S07 is on main)
+
+**Files:** `cli/auto.mjs`, `cli/test-auto.mjs`, `cli/test-auto-plan.mjs`
+
+**Done when:** `yad auto status` is routed, the stopped parts of R5 and R6 hold (and `calibrate` answers
+`stopped`), S01's tests pass, and TC-45 passes.
 <!-- /yad:tasks -->
