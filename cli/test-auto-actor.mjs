@@ -264,3 +264,159 @@ test('TC-61: commit-message checks the order of Task, Contract-Change and Co-Aut
     fs.rmSync(misordered, { recursive: true, force: true });
   }
 });
+
+// ---- T05 / TC-59: gate-sync copies the actor from a merged Autopilot PR ---------------------------------------
+
+const { gateCi } = await import('./gate.mjs');
+const { artifactHash } = await import('./epic-state.mjs');
+
+// A solo Product on GitHub with one epic whose epic review is open on `review/EP-ap/epic`, and the CI checkout
+// on the default branch. `autopilot` is the settings' flag (the lock's committed part).
+function ciProduct({ autopilot = true } = {}) {
+  const T = tmp('yad-actor-ci-');
+  const origin = path.join(T, 'origin.git');
+  fs.mkdirSync(origin);
+  git(origin, 'init', '-q', '--bare', '-b', 'main');
+  const author = path.join(T, 'author');
+  git(T, 'clone', '-q', origin, author);
+  git(author, 'config', 'user.email', 'a@b.c');
+  git(author, 'config', 'user.name', 'al');
+  git(author, 'config', 'commit.gpgsign', 'false');
+  write(author, {
+    '.sdlc/product.json': JSON.stringify({ platform: 'github', default_branch: 'main', solo: true, roster: [{ login: 'al', name: 'alice', role: 'owner' }], ...(autopilot ? { autopilot: true } : {}) }),
+    '.sdlc/repos.json': JSON.stringify({ repos: [] }),
+    'epics/EP-ap/epic.md': '---\nid: EP-ap\nowner: alice\nstatus: draft\n---\n# EP-ap\n',
+    'epics/EP-ap/.sdlc/state.json': JSON.stringify({ epicId: 'EP-ap', currentStep: 'epic-review', steps: [
+      { id: 'epic', type: 'author', artifact: 'epic.md', status: 'done', risk_tags: [] },
+      { id: 'epic-review', type: 'review+approve', artifact: 'epic.md', status: 'in_review', risk_tags: [] },
+      { id: 'stories', type: 'author', artifact: 'stories/', status: 'blocked', risk_tags: [] },
+    ] }),
+    'epics/EP-ap/.sdlc/approvals.json': '[]',
+    'epics/EP-ap/.sdlc/comments.json': '[]',
+  });
+  git(author, 'add', '-A');
+  git(author, 'commit', '-q', '-m', 'seed');
+  git(author, 'push', '-q', 'origin', 'main');
+  const ci = path.join(T, 'ci');
+  git(T, 'clone', '-q', origin, ci);
+  git(ci, 'config', 'user.email', 'yad-gate-sync@noreply');
+  git(ci, 'config', 'user.name', 'yad-gate-sync');
+  git(ci, 'config', 'commit.gpgsign', 'false');
+  return { T, ci };
+}
+const merged = () => ({ ok: true, state: 'MERGED', merged: true, headOid: 'abc', reviews: [], threads: [], mergedAt: '2026-12-16T09:00:00Z', mergedBy: 'al', mergeCommit: 'f00dfeed' });
+const marker = (body) => `Agent review.\n\n<!-- yad-autopilot: ${JSON.stringify(body)} -->\n`;
+const VALID = { run: ACTOR.run, actor: ACTOR };
+// Run `yad gate ci --branch review/EP-ap/epic --pr 7 --merged` with the platform faked.
+async function ciMerge(ci, autopilot) {
+  const asked = [];
+  const { out } = await quiet(() => gateCi(ci, {
+    branch: 'review/EP-ap/epic', pr: 7, merged: true, push: false, today: '2026-12-16',
+    reader: merged, branchOf: () => ({ ok: false, reason: 'not asked in tests' }),
+    contentAt: ({ epicDir, artifact }) => ({ ok: true, hash: artifactHash(epicDir, artifact) }),
+    autopilot: (...a) => { asked.push(a); return autopilot(...a); },
+  }));
+  const state = JSON.parse(fs.readFileSync(path.join(ci, 'epics/EP-ap/.sdlc/state.json'), 'utf8'));
+  return { out, asked, closed: state.steps.find((s) => s.id === 'epic-review').closed, author: state.steps.find((s) => s.id === 'epic').closed };
+}
+
+test('TC-59: a merged PR with the autopilot label and a valid marker gives the step\'s closed record the actor', async () => {
+  const { T, ci } = ciProduct();
+  const before = process.exitCode;
+  try {
+    const r = await ciMerge(ci, () => ({ ok: true, labels: ['risk:low', 'autopilot'], comments: ['LGTM', marker(VALID)] }));
+    assert.equal(r.asked.length, 1);
+    assert.deepEqual(r.asked[0].slice(0, 2), ['github', 7]);
+    assert.equal(r.closed.via, 'merge');
+    assert.deepEqual(r.closed.actor, ACTOR);
+    assert.equal(Object.keys(r.closed).at(-1), 'actor');
+    assert.equal(r.author?.actor, undefined, 'the author step closed by the merge keeps no actor');
+    assert.doesNotMatch(r.out, /no actor copied/);
+    assert.equal(process.exitCode, before);
+  } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-59: a PR with no label and no marker is handled exactly as today', async () => {
+  const flagOn = ciProduct();
+  const flagOff = ciProduct({ autopilot: false });
+  const before = process.exitCode;
+  try {
+    const none = await ciMerge(flagOn.ci, () => ({ ok: true, labels: [], comments: ['LGTM'] }));
+    const classic = await ciMerge(flagOff.ci, () => { throw new Error('the platform is not asked with Autopilot off'); });
+    assert.equal(classic.asked.length, 0, 'with the flag off the platform is not asked');
+    assert.equal(none.closed.actor, undefined);
+    assert.deepEqual(none.closed, classic.closed, 'the same closing as a classic Product');
+    assert.equal(none.out, classic.out, 'the same output');
+    assert.equal(fs.readFileSync(path.join(flagOn.ci, 'epics/EP-ap/.sdlc/state.json'), 'utf8'), fs.readFileSync(path.join(flagOff.ci, 'epics/EP-ap/.sdlc/state.json'), 'utf8'));
+    assert.equal(process.exitCode, before);
+  } finally {
+    process.exitCode = before;
+    fs.rmSync(flagOn.T, { recursive: true, force: true });
+    fs.rmSync(flagOff.T, { recursive: true, force: true });
+  }
+});
+
+test('TC-59: a malformed marker is ignored with a warning, never copied in part', async () => {
+  const cases = [
+    ['not JSON', ['<!-- yad-autopilot: {"run": "R1", -->']],
+    ['a JSON object', ['<!-- yad-autopilot: ["R1"] -->']],
+    ['exactly "run" and "actor"', [marker({ ...VALID, extra: true })]],
+    ['a run id', [marker({ run: '', actor: ACTOR })]],
+    ['a whole actor block', [marker({ run: ACTOR.run, actor: { kind: 'agent', track: 'autopilot', run: ACTOR.run } })]],
+    ['the marker\'s run', [marker({ run: 'R-other', actor: ACTOR })]],
+    ['say different things', [marker(VALID), marker({ run: ACTOR.run, actor: { ...ACTOR, model: 'gpt-6' } })]],
+  ];
+  const before = process.exitCode;
+  for (const [why, comments] of cases) {
+    const { T, ci } = ciProduct();
+    try {
+      const r = await ciMerge(ci, () => ({ ok: true, labels: ['autopilot'], comments }));
+      assert.equal(r.closed.via, 'merge', why);
+      assert.equal(r.closed.actor, undefined, why);
+      assert.match(r.out, new RegExp(`epic-review: PR #7 — .*${why.replace(/[()"]/g, '.')}.*; recorded as a person's act, no actor copied`), why);
+      assert.equal(process.exitCode, before, why);
+    } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+  }
+});
+
+test('TC-59: the label without a marker, a marker without the label, or a failed read: a warning, nothing copied', async () => {
+  const cases = [
+    [() => ({ ok: true, labels: ['autopilot'], comments: [] }), /the autopilot label but no yad-autopilot marker comment/],
+    [() => ({ ok: true, labels: [], comments: [marker(VALID)] }), /a yad-autopilot marker comment but not the autopilot label/],
+    [() => ({ ok: false, reason: 'gh: not logged in' }), /its labels and comments could not be read \(gh: not logged in\)/],
+    [() => { throw new Error('boom'); }, /could not be read \(boom\)/],
+  ];
+  const before = process.exitCode;
+  for (const [answer, says] of cases) {
+    const { T, ci } = ciProduct();
+    try {
+      const r = await ciMerge(ci, answer);
+      assert.equal(r.closed.via, 'merge');
+      assert.equal(r.closed.actor, undefined);
+      assert.match(r.out, says);
+      assert.equal(process.exitCode, before);
+    } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+  }
+});
+
+test('TC-59: autopilotFacts reads labels and comments from gh and glab, and never throws', () => {
+  const calls = [];
+  const runner = (answers) => (cmd, args) => { calls.push([cmd, ...args]); return answers.shift(); };
+  const gh = A.autopilotFacts('github', 7, { runner: runner([{ ok: true, stdout: JSON.stringify({ labels: [{ name: 'autopilot' }, {}], comments: [{ body: 'x' }, { body: 7 }] }) }]) });
+  assert.deepEqual(gh, { ok: true, labels: ['autopilot'], comments: ['x'] });
+  assert.deepEqual(calls.at(-1), ['gh', 'pr', 'view', '7', '--json', 'labels,comments']);
+  const gl = A.autopilotFacts('gitlab', 3, { runner: runner([{ ok: true, stdout: JSON.stringify({ labels: ['autopilot', 5] }) }, { ok: true, stdout: JSON.stringify([{ body: 'a' }, { body: 'sys', system: true }, null]) }]) });
+  assert.deepEqual(gl, { ok: true, labels: ['autopilot'], comments: ['a'] });
+  assert.deepEqual(calls.slice(-2).map((c) => c[2]), ['projects/:id/merge_requests/3', 'projects/:id/merge_requests/3/notes?per_page=100']);
+  assert.deepEqual(A.autopilotFacts('github', 7, { runner: runner([{ ok: false, stderr: 'denied' }]) }), { ok: false, reason: 'denied' });
+  assert.deepEqual(A.autopilotFacts('github', 7, { runner: runner([{ ok: true, stdout: '{' }]) }), { ok: false, reason: 'unreadable gh pr view response' });
+  assert.deepEqual(A.autopilotFacts('gitlab', 3, { runner: runner([{ ok: true, stdout: '{}' }, { ok: false }]) }), { ok: false, reason: 'glab api notes failed' });
+  assert.deepEqual(A.autopilotFacts('gitlab', 3, { runner: runner([{ ok: false, stderr: 'no' }]) }), { ok: false, reason: 'no' });
+  assert.equal(A.autopilotFacts('bitbucket', 1, { runner: runner([]) }).ok, false);
+});
+
+test('TC-59: prActor reads the label case-insensitively and takes one marker said twice', () => {
+  assert.deepEqual(A.prActor({ labels: ['AutoPilot'], comments: [marker(VALID), `again ${marker(VALID)}`] }), { actor: ACTOR });
+  assert.deepEqual(A.prActor({}), { actor: null });
+  assert.deepEqual(A.prActor(null), { actor: null });
+});
