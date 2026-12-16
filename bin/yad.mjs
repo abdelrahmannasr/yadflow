@@ -1560,7 +1560,9 @@ async function main() {
     }
     case 'auto': {
       // EP-autopilot: hidden. Every action but `stop` refuses while the lock is off (cli/auto.mjs).
-      result = commands.runAuto(o.dir, o._[1], { json: !!o.json, reason: o.reason ?? null, clear: !!o.clear, today });
+      // EP-autopilot-S05: the third word is the goal (`plan`) or the goal id (`choose`, `status`).
+      result = commands.runAuto(o.dir, o._[1], { json: !!o.json, reason: o.reason ?? null, clear: !!o.clear, today,
+        arg: o._[2], id: o.id, html: !!o.html, accept: o['accept-override'] ?? [], track: o.track, scenario: o.scenario });
       break;
     }
     case 'reports': {
