@@ -657,3 +657,41 @@ test('TC-55: the file-edit hook refuses an agent\'s edit of autopilot/<goal-id>/
     } finally { console.error = err; process.exitCode = code; }
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
+
+// ---- T08: `status` reads the table -----------------------------------------------------------------------
+
+test('TC-51: status lists the fired W and S ids in checks, from the run log, and writes nothing', async () => {
+  const { runStatus } = await import('./auto/plan.mjs');
+  const T = tmp();
+  const was = console.log;
+  try {
+    goalWithPlan(T, 'G-x', [{ usage: { costMicroUsd: 2_000_000 }, elapsedMin: 100 }]);
+    console.log = () => {};
+    const before = runStatus(T, 'G-x', { lock: { flag: true, env: true, token: true } });
+    assert.deepEqual(before.checks, []);
+    N.checkUsage(T, 'G-x', { readings: [{ fiveHourPct: 85 }], now: NOW, ...fakes().send });
+    R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-9', rule: 'S1', trigger: 'git push --force', costSoFar: 0, timeSoFar: 0 }, { now: NOW });
+    // A line that is no rule of the table is not listed.
+    fs.appendFileSync(path.join(T, 'autopilot', 'G-x', 'run-log.jsonl'), `${JSON.stringify({ type: 'warning', rule: 'W9' })}\n${JSON.stringify({ type: 'summary', rule: 'Σ1' })}\n`);
+    const file = path.join(T, 'autopilot', 'G-x', 'run-log.jsonl');
+    const text = fs.readFileSync(file, 'utf8');
+    const after = runStatus(T, 'G-x', { lock: { flag: true, env: true, token: true } });
+    assert.deepEqual(after.checks, ['S1', 'S6', 'W1', 'W2', 'W3']);
+    assert.equal(fs.readFileSync(file, 'utf8'), text, 'status is a read');
+  } finally { console.log = was; fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-48: the guard, the diff check, the preflight, the notices and status read this one table', () => {
+  const src = (f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
+  assert.match(src('./agent-guard.mjs'), /from '\.\/auto\/stops\.mjs'/);
+  for (const f of ['./auto/preflight.mjs', './auto/notify.mjs', './auto/plan.mjs']) assert.match(src(f), /from '\.\/stops\.mjs'/, f);
+  // No other module spells a rule id pattern of its own.
+  for (const f of ['./agent-guard.mjs', './auto/preflight.mjs', './auto/notify.mjs', './auto/plan.mjs', './hook.mjs']) assert.doesNotMatch(src(f), /\[WS\]\[1-9\]/, f);
+});
+
+test('R14: classic is unchanged — no new command, help or rule block names the stop rules', () => {
+  const src = fs.readFileSync(new URL('./agent-rules.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /auto\/(?:stops|preflight|notify)\.mjs/);
+  const bin = fs.readFileSync(new URL('../bin/yad.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(bin, /stops\.mjs|preflight\.mjs|notify\.mjs/);
+});
