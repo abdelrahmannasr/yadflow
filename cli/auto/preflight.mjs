@@ -17,10 +17,12 @@ import { PRECONDITIONS, preconditionRule } from './stops.mjs';
 export const P0_REPO = 'engine';
 
 // The open P0 bugs of the engine repo, from the issue read: { read, refs, why }. Refs only, never titles.
-export function readP0(root, { repo = P0_REPO, runner, env } = {}) {
-  const r = buildIssues(root, { ...(runner ? { runner } : {}), ...(env ? { env } : {}) });
+export function readP0(root, { repo = P0_REPO, runner, env, build = buildIssues } = {}) {
+  const r = build(root, { ...(runner ? { runner } : {}), ...(env ? { env } : {}) });
   const seen = r.repos.find((x) => x.label === repo);
   if (!seen || !seen.read) return { read: false, refs: [], why: seen ? seen.why : `${repo} is not a registered repo` };
+  // A partial read could miss an open P0: it counts as not read.
+  if (seen.partial) return { read: false, refs: [], why: 'not every item was read' };
   const refs = r.items.filter((i) => i.repo === repo && i.state === 'open' && i.priority === 'P0' && i.type === 'bug').map((i) => i.ref).sort();
   return { read: true, refs, why: null };
 }

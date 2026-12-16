@@ -695,3 +695,33 @@ test('R14: classic is unchanged — no new command, help or rule block names the
   const bin = fs.readFileSync(new URL('../bin/yad.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(bin, /stops\.mjs|preflight\.mjs|notify\.mjs/);
 });
+
+// ---- T09: the review's follow-ups ------------------------------------------------------------------------
+
+test('S2: HEAD on a deploy branch, a command aimed at another repo, and an unknown repo are judged on the safe side', () => {
+  const rel = { repo: 'engine', branch: 'release', pushed: true, defaultBranch: 'main' };
+  assert.deepEqual(ids(S.commandStops(view('git push -u origin HEAD'), rel)), ['S2']);
+  assert.deepEqual(ids(S.commandStops(view('git push origin @'), rel)), ['S2']);
+  assert.deepEqual(ids(S.commandStops(view('git push origin HEAD'), { ...rel, branch: 'feat/x' })), []);
+  const feat = { repo: 'engine', branch: 'feat/x', pushed: true, defaultBranch: 'main' };
+  // `gh … --repo` names another repo: every repo's deploy branches count, so a merge (into main) stops.
+  assert.deepEqual(ids(S.commandStops(view('gh pr merge 3 --repo o/yadflow-site'), feat)), ['S2']);
+  assert.deepEqual(ids(S.commandStops(view('gh pr merge 3'), { ...feat, repo: null })), ['S2']);
+  const v = { words: ['git', '-C', '../site', 'push', 'origin', 'main'], git: ['push', 'origin', 'main'], yad: null, forcePush: false };
+  assert.deepEqual(ids(S.commandStops(v, feat)), ['S2']);
+  assert.deepEqual(ids(S.commandStops(view('git push origin main'), feat)), []);
+});
+
+test('readP0: open engine P0 bugs by ref; a partial or failed read counts as not read', () => {
+  const items = [
+    { ref: 'engine#7', repo: 'engine', state: 'open', priority: 'P0', type: 'bug' },
+    { ref: 'engine#3', repo: 'engine', state: 'open', priority: 'P0', type: 'bug' },
+    { ref: 'engine#4', repo: 'engine', state: 'closed', priority: 'P0', type: 'bug' },
+    { ref: 'engine#5', repo: 'engine', state: 'open', priority: 'P1', type: 'bug' },
+    { ref: 'site#1', repo: 'yadflow-site', state: 'open', priority: 'P0', type: 'bug' },
+  ];
+  const build = (partial, read = true) => () => ({ repos: [{ label: 'engine', read, partial, why: read ? null : 'no login' }], items });
+  assert.deepEqual(P.readP0('/x', { build: build(false) }), { read: true, refs: ['engine#3', 'engine#7'], why: null });
+  assert.deepEqual(P.readP0('/x', { build: build(true) }), { read: false, refs: [], why: 'not every item was read' });
+  assert.deepEqual(P.readP0('/x', { build: build(false, false) }), { read: false, refs: [], why: 'no login' });
+});

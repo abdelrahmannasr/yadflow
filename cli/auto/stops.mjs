@@ -96,23 +96,33 @@ function s1(input) {
 function s2(input) {
   if (input.kind !== 'command') return null;
   const { view, ctx = {} } = input;
-  const deploy = DEPLOY_BRANCHES[ctx.repo] ?? [];
+  const w = view.words ?? [];
+  const prog = lastPart(w[0] ?? '');
+  // A command aimed at another repo (`git -C <dir>`, `gh … --repo`), or a repo the hook could not name, is judged
+  // against every repo's deploy branches: the safe side.
+  const elsewhere = (prog === 'git' && w.slice(1).some((x) => x === '-C' || x.startsWith('--git-dir') || x.startsWith('--work-tree')))
+    || ((prog === 'gh' || prog === 'glab') && w.some((x) => x === '-R' || x === '--repo' || x.startsWith('--repo=')));
+  const known = !elsewhere && typeof ctx.repo === 'string' && ctx.repo;
+  const deploy = known ? (DEPLOY_BRANCHES[ctx.repo] ?? []) : [...new Set(Object.values(DEPLOY_BRANCHES).flat())];
   if (!deploy.length) return null;
+  const where = known ? ctx.repo : 'a deploy repo';
   const g = view.git;
   if (g && g[0] === 'push') {
     const refs = pushArgs(g).slice(1);
-    const dst = (r) => { const x = r.replace(/^\+/, ''); const d = x.includes(':') ? x.split(':').pop() : x; return d.replace(/^refs\/heads\//, ''); };
-    if (refs.some((r) => deploy.includes(dst(r)))) return fired(`a push to ${ctx.repo} ${refs.map(dst).find((d) => deploy.includes(d))}`);
-    if (!refs.length && deploy.includes(ctx.branch)) return fired(`a push to ${ctx.repo} ${ctx.branch}`);
+    const dst = (r) => {
+      const x = r.replace(/^\+/, '');
+      const d = (x.includes(':') ? x.split(':').pop() : x).replace(/^refs\/heads\//, '');
+      return d === 'HEAD' || d === '@' ? (ctx.branch ?? d) : d;
+    };
+    if (refs.some((r) => deploy.includes(dst(r)))) return fired(`a push to ${where} ${refs.map(dst).find((d) => deploy.includes(d))}`);
+    if (!refs.length && deploy.includes(ctx.branch)) return fired(`a push to ${where} ${ctx.branch}`);
   }
-  if (g && g[0] === 'merge' && deploy.includes(ctx.branch) && !g.includes('--abort')) return fired(`a merge into ${ctx.repo} ${ctx.branch}`);
-  const w = view.words ?? [];
-  const prog = lastPart(w[0] ?? '');
+  if (g && g[0] === 'merge' && deploy.includes(ctx.branch) && !g.includes('--abort')) return fired(`a merge into ${where} ${ctx.branch}`);
   const pr = (prog === 'gh' && w[1] === 'pr') || (prog === 'glab' && w[1] === 'mr');
-  if (pr && w[2] === 'merge' && deploy.includes(ctx.defaultBranch ?? 'main')) return fired(`a merge into ${ctx.repo} ${ctx.defaultBranch ?? 'main'}`);
+  if (pr && w[2] === 'merge' && deploy.includes(ctx.defaultBranch ?? 'main')) return fired(`a merge into ${where} ${ctx.defaultBranch ?? 'main'}`);
   if (pr && ['merge', 'create'].includes(w[2])) {
     const base = flagValue(w, prog === 'gh' ? ['--base', '-B'] : ['--target-branch', '-b']);
-    if (base && deploy.includes(base)) return fired(`a merge request into ${ctx.repo} ${base}`);
+    if (base && deploy.includes(base)) return fired(`a merge request into ${where} ${base}`);
   }
   return null;
 }
