@@ -46,6 +46,8 @@ export function preflight(root, { ci = (r) => ciCheck(r), p0 = (r) => readP0(r),
   const report = ci(root) ?? {};
   const repos = Array.isArray(report.repos) ? report.repos : [];
   const row = (r, id) => (Array.isArray(r.findings) ? r.findings.find((f) => f.id === id) : null) ?? null;
+  // No code repo checked is not "every code repo's checks are required": it fails.
+  if (!repos.some((x) => x.kind === 'code')) fail({ condition: 'checks-required', message: 'no code repo was checked by `yad ci check`, so no check is known to be required', steps: ['Connect the code repos (`yad repo list`), then run `yad ci check` and fix what it lists.'] });
   for (const r of repos.filter((x) => x.kind === 'code')) {
     const f = row(r, 'required-checks');
     if (f?.status !== 'ok') fail(fromRow('checks-required', r.name, 'required-checks', f));

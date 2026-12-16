@@ -774,8 +774,10 @@ export async function runAgentGuardHook({ format = null } = {}) {
   const command = payloadCommand(payload);
   const skip = process.env.YAD_HOOK_DISABLE || typeof command !== 'string' || !command.trim();
   // EP-autopilot-S08: inside a run, the run's context (null outside one: the marker is not set, or the lock is off).
-  const runCtx = skip ? null : guardRunContext(root, preapproval?.cwd ?? (typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : root));
-  const { verdict, pre } = skip ? { verdict: { allow: true }, pre: null } : await judgeInWorker(command, preapproval, { inRun: runCtx !== null, run: runCtx });
+  const ran = skip ? { ctx: null } : runContextOrRefusal(root, preapproval?.cwd ?? (typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : root));
+  const runCtx = ran.ctx;
+  const { verdict, pre } = skip ? { verdict: { allow: true }, pre: null } : ran.refusal ? { verdict: ran.refusal, pre: null }
+    : await judgeInWorker(command, preapproval, { inRun: runCtx !== null, run: runCtx });
   if (!verdict.allow && verdict.stop && runCtx) await recordGuardStop(verdict.stop, runCtx);
   if (cursor) {
     process.stdout.write(`${verdict.allow ? CURSOR_ALLOW : cursorDeny(verdict.message)}\n`);
@@ -837,6 +839,17 @@ export function guardRunContext(root, cwd = root, env = process.env, home = os.h
   }
   const defaultBranch = typeof entry?.default_branch === 'string' && entry.default_branch ? entry.default_branch : 'main';
   return { goalId, runId, product, repo, branch, pushed, defaultBranch };
+}
+
+// EP-autopilot-S08 (review): the run context, failing closed. With the marker set, a context that cannot be worked
+// out (any error) refuses the command: a run whose rules cannot be applied must not go on. With no marker, nothing
+// is read and nothing changes. → { ctx } or { ctx: null, refusal }.
+export const RUN_CONTEXT_REFUSAL = 'yad agent guard: inside an Autopilot run, the run\'s context could not be worked out, so its stop rules cannot be applied and the command is refused. Tell the person; they decide.';
+export function runContextOrRefusal(root, cwd, env = process.env, home = os.homedir(), runner = run, make = guardRunContext) {
+  try { return { ctx: make(root, cwd, env, home, runner) }; } catch (e) {
+    if (typeof env?.YAD_AUTOPILOT_RUN === 'string' && env.YAD_AUTOPILOT_RUN !== '') return { ctx: null, refusal: { allow: false, message: `${RUN_CONTEXT_REFUSAL} (${e?.message ?? e})` } };
+    return { ctx: null };
+  }
 }
 
 // EP-autopilot-S08 (R12): a command the guard stopped inside a run → one `stop` record in the goal's run log, and
