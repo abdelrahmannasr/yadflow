@@ -13,7 +13,7 @@
 //           follow-up PRs/MRs (fix/<story>-<task>-followup-…)
 import fs from 'node:fs';
 import path from 'node:path';
-import { c, log, info, hand, readJSON, exists, forTerminal, stripAnsi, run } from './lib.mjs';
+import { c, log, info, hand, readJSON, exists, forTerminal, stripAnsi, run, isPlainObject } from './lib.mjs';
 import { isVerifiedLedger, productConfigPath, PROJECT_FILES } from './manifest.mjs';
 import { epicRoot, epicStories, featureStatus, isPassed, loadLedger, doneStepUnapproved, reviewAsItStands, loadSkillBindings, buildNextForRepo, retiredRecord, stepStatus, isValidEpicId, PRODUCT_DONE, PRODUCT_EPICS, STEPS } from './epic-state.mjs';
 import { listEpics, epicAction, actionLine, skillPhrase, soloOf } from './next.mjs';
@@ -28,6 +28,7 @@ import { loadDebt } from './thread.mjs';
 import { registryEntryFor } from './find-product.mjs';
 import { readShips, shipReview } from './ledger.mjs';
 import { readRegistry } from './workspace.mjs';
+import { actorBlock, ACTOR_NOTE } from './auto/actor.mjs';
 
 // How many rows each section shows before "+N more": the whole view stays near 20 lines (#349).
 export const BUDGET = { epics: 5, prs: 4, owed: 4 };
@@ -139,6 +140,29 @@ function owedOf(root, id, ledger, action, { solo = false, trunk = () => 'main' }
   return out;
 }
 
+// EP-autopilot-S09: the closings an agent made on Autopilot — a Shape step's `closed`, and a Build lane step's
+// `closed` and its earlier closes in `runs` — each with its whole `actor` block. A closing without one is a
+// person's, and is not listed here: the view shows the two apart.
+const AGENT_BUDGET = 4;
+function agentActsOf(id, ledger) {
+  const out = [];
+  const act = (closed, where) => {
+    const actor = isPlainObject(closed) ? actorBlock(closed.actor) : null;
+    if (actor) out.push({ epic: id, ...where, via: closed.via ?? null, date: closed.date ?? null, actor });
+  };
+  for (const s of Array.isArray(ledger?.state?.steps) ? ledger.state.steps : []) {
+    if (s && typeof s.id === 'string') act(s.closed, { step: s.id });
+  }
+  for (const bs of ledger?.buildStates || []) {
+    for (const [repo, lane] of Object.entries(isPlainObject(bs?.repos) ? bs.repos : {})) {
+      for (const s of laneSteps(lane)) {
+        for (const c of [...(Array.isArray(s.runs) ? s.runs : []), s.closed]) act(c, { story: bs.story ?? null, repo, step: s.id, ...(isPlainObject(c) && typeof c.task === 'string' ? { task: c.task } : {}) });
+      }
+    }
+  }
+  return out;
+}
+
 // The open PRs/MRs of the Product and every registered repo, read the way `yad standup` reads them.
 function prsOf(root, { env, runner }) {
   const productConfig = readJSON(productConfigPath(root), null);
@@ -194,12 +218,14 @@ export function buildStatus(root, { cwd = root, fetch = true, env = process.env,
   const views = new Map();
   const epics = [];
   const owed = [];
+  const acts = [];
   let finishedCount = 0;
   for (const id of listEpics(root)) {
     if (!isValidEpicId(id)) continue;
     let ledger;
     try { ledger = loadLedger(epicRoot(root, id)); } catch { epics.push({ epic: id, problem: 'its ledger does not load — run `yad doctor`' }); continue; }
     ledgers.set(id, ledger);
+    acts.push(...agentActsOf(id, ledger));
     const { action, view } = epicAction(root, id, undefined, bindings);
     views.set(id, view);
     owed.push(...owedOf(root, id, ledger, action, { solo, trunk }));
@@ -225,7 +251,8 @@ export function buildStatus(root, { cwd = root, fetch = true, env = process.env,
   const here = hereOf(root, cwd, ledgers, views);
   const prs = fetch ? prsOf(root, { env, runner }) : { asked: false };
   for (const f of prs.followUps || []) owed.push({ kind: 'follow-up-pr', repo: f.repo, platform: f.platform, number: f.number, task: f.task });
-  return { setUp: true, solo, here, epics, finished: finishedCount, prs, owed };
+  // Only when an agent closed something: with none, the answer is the one it always was.
+  return { setUp: true, solo, here, epics, finished: finishedCount, prs, owed, ...(acts.length ? { agentActs: { note: ACTOR_NOTE, acts } } : {}) };
 }
 
 // How an epic's ships were reviewed (#732): how many had no recorded review, were approved by their own
@@ -274,6 +301,12 @@ export function briefLines(m) {
     out.push(e.problem ? `  ${e.epic} — ${e.problem}` : `  ${e.epic} ${e.step ?? '—'}${e.status && e.status !== e.step ? ` (${e.status})` : ''} — next: ${e.next}${shipWords(e.ships, { solo: m.solo })}`);
   }
   out.push(...more(m.epics.length - BUDGET.epics, 'yad next --all'));
+  if (m.agentActs?.acts?.length) {
+    const { acts } = m.agentActs;
+    out.push(`agent acts: ${acts.length} — ${m.agentActs.note}`);
+    for (const a of acts.slice(0, AGENT_BUDGET)) out.push(`  ${agentLine(a)}`);
+    out.push(...more(acts.length - AGENT_BUDGET, 'yad status --json'));
+  }
   const p = m.prs;
   if (!p.asked) out.push('open PRs/MRs: not asked (--no-fetch)');
   else {
@@ -295,6 +328,12 @@ export function briefLines(m) {
   // Every line is made safe at the end, in one place: values from shared files and from the platform (a
   // branch name, a record's author, a skill name) reach the terminal only as plain text.
   return out.map(forTerminal);
+}
+
+function agentLine(a) {
+  const where = a.story ? `${a.epic} ${safe(a.story)} in ${safe(a.repo)}: ${safe(a.step)}${a.task ? ` (${safe(a.task)})` : ''}` : `${a.epic} ${safe(a.step)}`;
+  const x = a.actor;
+  return `${where} — closed${a.date ? ` on ${safe(a.date)}` : ''}${a.via ? ` via ${safe(a.via)}` : ''} by an agent: ${safe(x.assistant)} ${safe(x.assistantVersion)}, ${safe(x.model)} (${safe(x.effort)}), role ${safe(x.role)}, run ${safe(x.run)}`;
 }
 
 function owedLine(o) {

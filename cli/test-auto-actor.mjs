@@ -3,7 +3,7 @@
 // `yad status` showing an agent's act apart. TC-57 to TC-61.
 // Every case runs on a temp folder with fixed inputs and injected platform answers: no test reaches the
 // network, the real home or the developer's platform login.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -419,4 +419,99 @@ test('TC-59: prActor reads the label case-insensitively and takes one marker sai
   assert.deepEqual(A.prActor({ labels: ['AutoPilot'], comments: [marker(VALID), `again ${marker(VALID)}`] }), { actor: ACTOR });
   assert.deepEqual(A.prActor({}), { actor: null });
   assert.deepEqual(A.prActor(null), { actor: null });
+});
+
+// ---- T06 / TC-60: yad status shows an agent's act apart from a person's ---------------------------------------
+
+const YAD = path.join(ROOT, 'bin/yad.mjs');
+// A solo Product with one epic in Build: its Shape steps closed by a person, and the spec step of S01's api
+// lane closed. With `actors`, the stories review and the spec step carry an agent's actor.
+function statusProduct({ actors = false } = {}) {
+  const P = tmp('yad-actor-status-');
+  const agent = (role) => (actors ? { actor: { ...ACTOR, role } } : {});
+  write(P, {
+    '.sdlc/product.json': JSON.stringify({ name: 'p', solo: true }),
+    '.sdlc/repos.json': JSON.stringify({ repos: [{ name: 'api' }] }),
+    'epics/EP-ap/epic.md': '---\nid: EP-ap\nstatus: approved\n---\n# EP-ap\n',
+    'epics/EP-ap/stories/EP-ap-S01.md': '---\nid: EP-ap-S01\nepic: EP-ap\nstatus: in-build\nrepos: [api]\n---\n# S01\n',
+    'epics/EP-ap/.sdlc/state.json': JSON.stringify({ epicId: 'EP-ap', currentStep: 'ready-for-build', steps: [
+      { id: 'epic', type: 'author', artifact: 'epic.md', status: 'done', closed: { by: 'al', date: '2026-12-14', via: 'review-passed' } },
+      { id: 'epic-review', type: 'review+approve', artifact: 'epic.md', status: 'done', closed: { by: 'al', date: '2026-12-14', via: 'merge', pr: 3 } },
+      { id: 'stories', type: 'author', artifact: 'stories/', status: 'done', closed: { by: 'al', date: '2026-12-15', via: 'review-passed' } },
+      { id: 'stories-review', type: 'review+approve', artifact: 'stories/', status: 'done', closed: { by: 'al', date: '2026-12-15', via: 'merge', pr: 4, ...agent('merge') } },
+    ] }),
+    'epics/EP-ap/.sdlc/approvals.json': '[]',
+    'epics/EP-ap/.sdlc/comments.json': '[]',
+    'epics/EP-ap/.sdlc/build-state/EP-ap-S01.json': JSON.stringify({ story: 'EP-ap-S01', repos: { api: { currentStep: 'tasks', steps: [
+      { id: 'spec', automation: 'human_approve', advance: 'human', locked: false, status: 'done', closed: { by: 'al', date: '2026-12-16', via: 'agent', ...agent('build') } },
+      { id: 'tasks', automation: 'human_approve', advance: 'human', locked: false, status: 'todo' },
+      { id: 'implement', automation: 'human_approve', advance: 'human', locked: false, status: 'todo' },
+      { id: 'checks', automation: 'human_approve', advance: 'human', locked: false, status: 'todo' },
+      { id: 'engineer-review', automation: 'human_approve', advance: 'human', locked: true, status: 'todo' },
+    ] } } }),
+  });
+  return P;
+}
+const HOME = tmp('yad-actor-home-');
+after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+const yad = (cwd, ...args) => {
+  const env = { ...GIT_ENV, HOME, PWD: cwd, YAD_NO_REPORT: '1', YAD_NO_UPDATE_CHECK: '1', YAD_NO_UPDATE_NOTIFIER: '1', YAD_PLATFORM_LOGIN: '0', YAD_CAPTURE: '0' };
+  delete env.YAD_AUTOPILOT;
+  delete env.YAD_AUTOPILOT_RUN;
+  const r = execFileSync(process.execPath, [YAD, ...args], { cwd, env, stdio: 'pipe' });
+  return r.toString();
+};
+// What `yad status --no-fetch` printed for the Product with no actor before S09 (origin/main, cb9b768f).
+const STATUS_BEFORE = '\n  here: not inside a git repo\n  epics: 1 open\n    EP-ap ready-for-build — next: 1 lane(s) in build — next: yad-spec @ S01/api\n  open PRs/MRs: not asked (--no-fetch)\n  owed: nothing\n  • detail: yad next <epic> · yad standup · yad doctor\n';
+
+test('TC-60: with no actor anywhere, yad status and its --json answer are as before', () => {
+  const P = statusProduct();
+  try {
+    assert.equal(yad(P, 'status', '--no-fetch'), STATUS_BEFORE);
+    const j = JSON.parse(yad(P, 'status', '--no-fetch', '--json'));
+    assert.deepEqual(Object.keys(j), ['jsonVersion', 'version', 'command', 'ok', 'setUp', 'solo', 'here', 'epics', 'finished', 'prs', 'owed', 'warnings']);
+    assert.equal('agentActs' in j, false, 'no empty key');
+  } finally { fs.rmSync(P, { recursive: true, force: true }); }
+});
+
+test('TC-60: an agent\'s closing is shown apart from a person\'s, with the v1 note', () => {
+  const P = statusProduct({ actors: true });
+  try {
+    const out = yad(P, 'status', '--no-fetch');
+    const lines = out.split('\n');
+    const at = lines.findIndex((l) => l.startsWith('  agent acts: 2 — '));
+    assert.ok(at > 0, out);
+    assert.equal(lines[at], `  agent acts: 2 — ${A.ACTOR_NOTE}`);
+    assert.equal(lines[at + 1], '    EP-ap stories-review — closed on 2026-12-15 via merge by an agent: claude-code 2.1.0, claude-opus-5-5 (high), role merge, run R-20261216-01');
+    assert.equal(lines[at + 2], '    EP-ap EP-ap-S01 in api: spec — closed on 2026-12-16 via agent by an agent: claude-code 2.1.0, claude-opus-5-5 (high), role build, run R-20261216-01');
+    // The person's closings are not listed as an agent's, and every other line is the one it was.
+    assert.doesNotMatch(out, /epic-review — closed/);
+    assert.equal(lines.filter((l, i) => i < at || i > at + 2).join('\n'), STATUS_BEFORE);
+    const j = JSON.parse(yad(P, 'status', '--no-fetch', '--json'));
+    assert.equal(j.agentActs.note, A.ACTOR_NOTE);
+    assert.deepEqual(j.agentActs.acts, [
+      { epic: 'EP-ap', step: 'stories-review', via: 'merge', date: '2026-12-15', actor: { ...ACTOR, role: 'merge' } },
+      { epic: 'EP-ap', story: 'EP-ap-S01', repo: 'api', step: 'spec', via: 'agent', date: '2026-12-16', actor: { ...ACTOR, role: 'build' } },
+    ]);
+  } finally { fs.rmSync(P, { recursive: true, force: true }); }
+});
+
+test('TC-60: earlier closes in runs count, a part of a block does not, and the list keeps to its budget', async () => {
+  const { buildStatus, briefLines } = await import('./status.mjs');
+  const P = statusProduct({ actors: true });
+  try {
+    const file = path.join(P, 'epics/EP-ap/.sdlc/build-state/EP-ap-S01.json');
+    const bs = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const spec = bs.repos.api.steps[0];
+    spec.runs = [1, 2, 3, 4].map((n) => ({ by: 'al', date: '2026-12-16', via: 'agent', run: `r${n}`, task: `T0${n}`, actor: { ...ACTOR, run: `R${n}` } }));
+    spec.runs.push({ by: 'al', date: '2026-12-16', via: 'agent', task: 'T05', actor: { kind: 'agent' } });
+    spec.closed.actor.session = 'x\u001b[31m';
+    fs.writeFileSync(file, JSON.stringify(bs));
+    const m = buildStatus(P, { cwd: P, fetch: false });
+    assert.equal(m.agentActs.acts.length, 5, 'four runs and the stories review: the half block and the bad session are not acts');
+    assert.equal(m.agentActs.acts[1].task, 'T01');
+    const lines = briefLines(m);
+    assert.ok(lines.includes('  EP-ap EP-ap-S01 in api: spec (T01) — closed on 2026-12-16 via agent by an agent: claude-code 2.1.0, claude-opus-5-5 (high), role build, run R1'));
+    assert.ok(lines.includes('  … +1 more — yad status --json'), lines.join('\n'));
+  } finally { fs.rmSync(P, { recursive: true, force: true }); }
 });
