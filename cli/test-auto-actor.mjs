@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 process.env.YAD_NO_UPDATE_NOTIFIER = '1';
 process.env.YAD_PLATFORM_LOGIN = '0';
@@ -193,4 +194,73 @@ test('TC-58: the actor is written in the contract key order, whatever order it w
     const { bs } = buildCloseFile(T, { actor: shuffled });
     assert.deepEqual(Object.keys(bs.repos.api.steps[0].closed.actor), A.ACTOR_KEYS);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- T04 / TC-61: the Autopilot-Run trailer through the commit-message and spec-link gates -------------------
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const GATE_ENV = Object.fromEntries(Object.entries(GIT_ENV).filter(([k]) => !['SDLC_BASE', 'SDLC_HUB_CONFIG', 'SDLC_PRODUCT_CONFIG', 'GITHUB_EVENT_PATH', 'YAD_SOURCE_BRANCH', 'YAD_PROMOTE_FROM'].includes(k) && !k.startsWith('CI_')));
+const runGate = (script, cwd) => {
+  try {
+    return { code: 0, out: execFileSync('bash', [script, 'main'], { cwd, env: GATE_ENV, stdio: 'pipe' }).toString() };
+  } catch (e) { return { code: e.status, out: `${e.stdout || ''}${e.stderr || ''}` }; }
+};
+// A code repo with a `main` baseline and a feature branch holding one commit with `message`.
+function trailerRepo(message) {
+  const T = tmp('yad-actor-gate-');
+  git(T, 'init', '-q', '-b', 'main');
+  git(T, 'config', 'user.name', 'alice');
+  git(T, 'config', 'user.email', 'alice@corp.io');
+  git(T, 'config', 'commit.gpgsign', 'false');
+  write(T, { 'a.txt': '1' });
+  git(T, 'add', '-A');
+  git(T, 'commit', '-q', '-m', 'seed');
+  git(T, 'checkout', '-q', '-b', 'feature');
+  write(T, { 'src/thing.js': 'x', 'specs/EP-demo-S01/link.md': 'story: EP-demo-S01\n' });
+  git(T, 'add', '-A');
+  git(T, 'commit', '-q', '-m', message);
+  return T;
+}
+// Both copies of each gate: the engine's own and the template every team gets.
+const GATES = (name) => [path.join(ROOT, 'checks', name), path.join(ROOT, 'skills/yad-checks/templates/checks', name)];
+
+test('TC-61: Task, Contract-Change, Autopilot-Run, Co-Authored-By in order pass commit-message and spec-link', () => {
+  const T = trailerRepo('feat: add thing\n\nBody.\n\nTask: EP-demo-S01-T01\nContract-Change: yes\nAutopilot-Run: R-20261216-01\nCo-Authored-By: Bot <bot@example.com>');
+  try {
+    for (const gate of GATES('commit-message.sh')) {
+      const r = runGate(gate, T);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /PASS \[commit-message\]/);
+    }
+    for (const gate of GATES('spec-link.sh')) {
+      const r = runGate(gate, T);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /PASS \[spec-link\]: [0-9a-f]+ EP-demo-S01-T01 -> specs\/EP-demo-S01\/link\.md/);
+    }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-61: commit-message checks the order of Task, Contract-Change and Co-Authored-By only; spec-link reads Task by key', () => {
+  // Autopilot-Run first: the gate does not check its place (contract: "checks the order of those three only").
+  const first = trailerRepo('feat: add thing\n\nAutopilot-Run: R-20261216-01\nTask: EP-demo-S01-T01\nCo-Authored-By: Bot <bot@example.com>');
+  // A misorder among the three it checks is still refused with Autopilot-Run present.
+  const misordered = trailerRepo('feat: add thing\n\nAutopilot-Run: R-20261216-01\nCo-Authored-By: Bot <bot@example.com>\nTask: EP-demo-S01-T01');
+  try {
+    for (const gate of GATES('commit-message.sh')) {
+      assert.equal(runGate(gate, first).code, 0, 'its place is not checked');
+      const r = runGate(gate, misordered);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /trailers out of order — expected Task -> Contract-Change -> Co-Authored-By/);
+    }
+    for (const gate of GATES('spec-link.sh')) {
+      for (const T of [first, misordered]) {
+        const r = runGate(gate, T);
+        assert.equal(r.code, 0, r.out);
+        assert.match(r.out, /EP-demo-S01-T01 -> specs\/EP-demo-S01\/link\.md/, 'Task is read by key, wherever it is');
+      }
+    }
+  } finally {
+    fs.rmSync(first, { recursive: true, force: true });
+    fs.rmSync(misordered, { recursive: true, force: true });
+  }
 });
