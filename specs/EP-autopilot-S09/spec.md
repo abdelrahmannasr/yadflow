@@ -34,10 +34,10 @@ take the block, makes gate-sync copy it from a merged Autopilot PR, and makes `y
   when the PR has the label `autopilot` and its marker comments
   `<!-- yad-autopilot: {"run": "<run-id>", "actor": {…}} -->` are valid: JSON with exactly `run` and
   `actor`, a valid block (R1) whose `run` equals the marker's `run`, and every marker on the PR the same.
-  - A malformed marker, or the label without a marker, or a marker without the label: a warning, nothing
-    copied, the gate otherwise as today.
-  - Neither label nor marker, a read that fails, or the flag off: handled exactly as today, with no output
-    and no change to the exit code. With the flag off the platform is not asked.
+  - A malformed marker, the label without a marker, a marker without the label, or a read of the labels
+    and comments that fails: a warning, nothing copied, the exit code unchanged, the gate otherwise as today.
+  - Neither label nor marker, or the flag off: handled exactly as today, with no output. With the flag off
+    the platform is not asked, so a labelled and marked PR on such a Product is recorded as a person's act.
 - **R6. `yad status`.** When any Shape step or Build lane step (`closed`, or an earlier close in `runs`)
   carries an `actor`, `yad status` adds a section `agent acts: <n> — the agent's own statement, made under
   the owner's login: an audit trail, not proof` and one line per act (budget 4), and `--json` adds
@@ -55,7 +55,15 @@ take the block, makes gate-sync copy it from a merged Autopilot PR, and makes `y
    change.
 2. **How a Build close gets its actor.** The contract names no flag, so none is added: `actor` is a
    function option of the Build writers, for the runner epic.
-3. **Which closing gets the PR's actor.** The review step's `closed` record (the merge). The author step
+3. **gate-sync needs the Product flag.** The actor is copied only when `.sdlc/product.json` says
+   `"autopilot": true` (the lock part CI can read; CI has no env or token part). This keeps classic
+   Products from any new platform call, and narrows criterion 3 to Autopilot Products.
+4. **The marker's checks.** A marker counts only when its `run` equals the actor's `run`, the block has
+   exactly the nine keys, and each text value is at most 200 characters with no control character.
+5. **Where the code lives.** The block, the marker and the PR reader are in `cli/auto/actor.mjs`, not
+   `record.mjs` (the architecture table's row), so S08's run-log work in `record.mjs` is not touched.
+6. **Status counts every epic.** `yad status` lists agent acts from finished epics too.
+7. **Which closing gets the PR's actor.** The review step's `closed` record (the merge). The author step
    closed by the same merge (`review-passed`) keeps no actor.
 
 <!-- yad:tasks -->
