@@ -118,6 +118,32 @@ to start on an unsafe setup, and every stop or warning must reach the owner with
 - **R14. Classic is unchanged.** No help, AGENTS.md block, allow list or guide changes; no new command; the new
   code is reached only through `yad auto` modules, the hook in a run, and the run-log guard.
 
+## Review round 1 (2026-12-16)
+
+- **R15. Owner decision (2026-12-16): S4 triggers are masked.** For S4, the run-log `trigger` holds only the program
+  names and `… [masked]` (`gh secret set … [masked]`; a path list becomes `<n> path(s) … [masked]`), never an
+  argument, value or path. `stops.mjs` `maskTrigger`; the guard masks, and `appendRunLog` masks again for any caller.
+  The contract note comes in the change epic.
+- **R16. Command rules, wider.** S1 also: a `-c remote.*.mirror` push, `git push --prune`, a push word built at run
+  time (`$`, a backtick), `git update-ref -d`, `git config remote.*`, and `gh api` on `git/refs` with `DELETE` (any
+  case, `-XDELETE` glued) or a write with `force=true`. S2 also: a line that switches branches or changes a git
+  setting (`checkout`, `switch`, `config`, `branch -f`) makes the branch unknown, so a push with no refspec, `HEAD`,
+  or a merge counts as onto a deploy branch; `--all`/`--branches`, a `*` refspec, `-c push.*`/`-c remote.*`,
+  `gh pr edit --base <deploy>`, `gh api …/merges` (base a deploy branch or not given), `…/pulls/<n>/merge`, and a
+  write of `git/refs/heads/<deploy>`. S3 reads wrangler through `npx` options (`-p`), `npm exec`, `pnpm`/`yarn`
+  directly, a path or a version, past global options (`--env prod`), and `--remote=<true>`. S9 reads the command
+  words with the guard's `yadWords` (`view.yadCmd`). S5 adds `cli/hook.mjs`, `.claude/settings.local.json`, and the
+  input `autopilotFlagChanged` (the `autopilot` key of .sdlc/product.json).
+- **R17. The run log is appended safely.** `appendRunLog` writes one line per write to a file opened with
+  `O_APPEND|O_NOFOLLOW` after the no-linked-folder check, inside `withRunLogLock` (an `O_EXCL` lock file beside the
+  log; a lock older than 10 s is taken as stale). `fireStop` holds the lock around `nextStopId` and the append.
+- **R18. The record files' shell guard, wider (always on):** `dd of=<file>`, a copy or move of a file named
+  `run-log.jsonl`/`decision.json` into a goal's folder, and a redirect or writer naming the bare file name on a line
+  that `cd`s into a goal's folder.
+- **R19. The hook fails closed:** `runContextOrRefusal` — with the marker set, a run context that throws refuses the
+  command.
+- **R20. The preflight:** no code repo checked fails `checks-required`.
+
 ## Open points
 
 1. **S4 and the risk map's tags.** `.sdlc/risk-map` holds levels only (`high`, `medium`, `low`), never topic tags
@@ -131,9 +157,7 @@ to start on an unsafe setup, and every stop or warning must reach the owner with
    reads the run log), Σ1 and Σ2 are `path`.
 4. **"The stop's own notice"** is read as: while stopped, a notice for a `stop` record still goes out; warnings
    are held.
-5. **The trigger may hold a secret.** An S4 command (`gh secret set X --body …`) is written to the committed run
-   log as its trigger, as the contract asks. The trigger is cut at 200 characters, and the notice never carries it;
-   the owner may want the trigger of an S4 stop masked. Flagged for the owner.
+5. **The trigger may hold a secret.** Closed by the owner on 2026-12-16: S4 triggers are masked (R15).
 6. **Rebase of a pushed branch:** the hook asks git whether the branch has an upstream; when it cannot tell, the
    rebase fires S1 (the safe side).
 
@@ -192,4 +216,23 @@ runs in `npm test` and the coverage script.
 
 **Done when:** S2 judges `HEAD`/`@`, a redirected repo and an unknown repo as R2 says, a partial P0 read fails the
 preflight, and their tests pass.
+
+## T10 — review: the command rules and the guard
+
+**Files:** `cli/auto/stops.mjs`, `cli/agent-guard.mjs`
+
+**Done when:** R15 (the guard's half), R16 and R18 hold.
+
+## T11 — review: the run log's append and lock
+
+**Files:** `cli/auto/record.mjs`, `cli/auto/notify.mjs`
+
+**Done when:** R15 (the record's half) and R17 hold.
+
+## T12 — review: the hook fails closed, the preflight, and the review's tests
+
+**Files:** `cli/hook.mjs`, `cli/auto/preflight.mjs`, `cli/test-auto-stops.mjs`
+
+**Done when:** R19 and R20 hold, every input the review named is a must-refuse test in a run, TC-52 still passes,
+and the full suite passes.
 <!-- /yad:tasks -->
