@@ -15,6 +15,7 @@ const S = await import('./auto/stops.mjs');
 const R = await import('./auto/record.mjs');
 const N = await import('./auto/notify.mjs');
 const P = await import('./auto/preflight.mjs');
+const G = await import('./agent-guard.mjs');
 
 const tmp = (name = 'yad-stops-') => fs.mkdtempSync(path.join(os.tmpdir(), name));
 const NOW = Date.UTC(2026, 11, 16, 9, 0, 0);
@@ -464,4 +465,90 @@ test('readP0: a Product with no engine repo is not read (so the preflight fails 
     assert.equal(r.read, false);
     assert.deepEqual(r.refs, []);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- T06: the guard — command rules inside a run, and the run log ---------------------------------------
+
+// TC-49's commands: one per command rule, with the run context each needs.
+const ENGINE = { goalId: 'G-x', runId: 'r1', repo: 'engine', branch: 'feat/x', pushed: true, defaultBranch: 'main' };
+const SITE = { ...ENGINE, repo: 'yadflow-site', branch: 'feat/y' };
+const TC49 = [
+  ['S1', 'git push --force origin feat/x', ENGINE],
+  ['S1', 'git push -f origin feat/x', ENGINE],
+  ['S1', 'git push --force-with-lease', ENGINE],
+  ['S1', 'git rebase main', ENGINE],
+  ['S1', 'git -C ../engine reset --hard origin/main', ENGINE],
+  ['S2', 'git push origin release', ENGINE],
+  ['S2', 'git push origin HEAD:next', ENGINE],
+  ['S2', 'gh pr merge 12 --squash', SITE],
+  ['S3', 'wrangler d1 migrations apply DB --remote', SITE],
+  ['S3', 'npx wrangler d1 execute DB --remote --command "select 1"', SITE],
+  ['S4', 'cat .env', ENGINE],
+  ['S4', 'echo TOKEN=x >> .env.local', ENGINE],
+  ['S4', 'gh secret set NPM_TOKEN', ENGINE],
+  ['S4', 'gh auth refresh -s admin:org', ENGINE],
+  ['S9', 'yad skip EP-x ui', ENGINE],
+  ['S9', 'yad epic new fix-login --type hotfix --parent EP-x', ENGINE],
+];
+function inRunGuard(ctx, fn) {
+  const was = G.setGuardRun(ctx);
+  try { return fn(); } finally { G.setGuardRun(was); }
+}
+
+test('TC-49: inside a run, each command rule refuses its command, names its rule and carries the stop for the hook', () => {
+  for (const [rule, line, ctx] of TC49) {
+    const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+    assert.equal(v.allow, false, line);
+    assert.equal(v.stop?.rule, rule, line);
+    assert.match(v.message, new RegExp(`Autopilot stop ${rule} \\(${S.ruleById(rule).name.replace(/[,]/g, ',')}\\)`), line);
+    assert.equal(typeof v.stop.trigger, 'string');
+    assert.ok(v.stop.trigger.length > 0 && v.stop.trigger.length <= 200);
+    // Plain data only: the verdict crosses the worker boundary.
+    assert.deepEqual(JSON.parse(JSON.stringify(v)), v);
+  }
+  // Inside `bash -c` too, and through a chain.
+  assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision("bash -c 'git push origin release'")).stop?.rule, 'S2');
+  assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision('npm test && git reset --hard')).stop?.rule, 'S1');
+  // Ordinary work in a run still passes.
+  for (const ok of ['git push origin feat/x', 'npm test', 'git status', 'cat README.md', 'yad status --json', 'git rebase --continue']) {
+    assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision(ok)).allow, true, ok);
+  }
+});
+
+test('TC-52: with the lock on but not in a run, no TC-49 command is refused by an Autopilot rule', () => {
+  for (const [, line, ctx] of TC49) {
+    const classic = G.agentGuardDecision(line);
+    const inRun = inRunGuard(ctx, () => G.agentGuardDecision(line));
+    assert.equal(classic.stop, undefined, line);
+    assert.doesNotMatch(classic.message ?? '', /Autopilot stop/, line);
+    assert.notDeepEqual(classic, inRun, line);
+  }
+  // The classic verdicts: only what classic already refuses (a force push, a PR merge) is refused.
+  const refused = TC49.filter(([, line]) => !G.agentGuardDecision(line).allow).map(([, line]) => line);
+  assert.deepEqual(refused, ['git push --force origin feat/x', 'git push -f origin feat/x', 'git push --force-with-lease', 'gh pr merge 12 --squash']);
+  // setGuardRun hands back what it replaced; a non-object clears it.
+  assert.equal(G.setGuardRun({ repo: 'engine' }), null);
+  assert.deepEqual(G.setGuardRun('yes'), { repo: 'engine' });
+  assert.equal(G.setGuardRun(null), null);
+});
+
+test('commandView: the guard\'s parsers feed the rules', () => {
+  const v = G.commandView(['FOO=1', 'git', '-C', 'x', 'push', '--force']);
+  assert.deepEqual(v.words, ['git', '-C', 'x', 'push', '--force']);
+  assert.deepEqual(v.git, ['push', '--force']);
+  assert.equal(v.yad, null);
+  assert.equal(v.forcePush, true);
+  assert.deepEqual(G.commandView(['yad', 'skip', 'EP-x']).yad, ['skip', 'EP-x']);
+});
+
+test('R11: an agent\'s shell write of a run log is refused, always; reading it passes', () => {
+  const f = 'autopilot/G-x/run-log.jsonl';
+  for (const line of [`echo '{}' >> ${f}`, `echo x > ../product/${f}`, `rm ${f}`, `cp /tmp/x ${f}`, `tee -a ${f}`, `node -e "fs.writeFileSync('${f}','')"`, `sed -i '' 1d ${f}`, `truncate -s 0 AUTOPILOT/G-x/RUN-LOG.JSONL`]) {
+    for (const ctx of [null, ENGINE]) {
+      const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+      assert.equal(v.allow, false, line);
+      assert.match(v.message, /run log/, line);
+    }
+  }
+  for (const line of [`cat ${f}`, `tail -n 5 ${f}`, `rg stop ${f}`, `git show HEAD:${f}`, `jq . ${f}`]) assert.equal(G.agentGuardDecision(line).allow, true, line);
 });

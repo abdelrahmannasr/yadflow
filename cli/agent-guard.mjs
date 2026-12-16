@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { classify, readAllowList } from './agent-rules.mjs';
 import { VALUE_FLAGS, LIST_FLAGS } from './argv-flags.mjs';
 import { PROJECT_FILES } from './manifest.mjs';
+import { commandStops, isSecretFile, ruleById } from './auto/stops.mjs';
 
 // A heredoc's `<<` and its end word: bare (`EOF`), quoted (`'EOF'`, `"EOF"`, `E"OF"`) or escaped (`\EOF`). Any
 // quote or `\` in the word makes the text plain text, as bash reads it: nothing in it runs. The word is every
@@ -1191,6 +1192,8 @@ export function agentGuardDecision(line, depth = 0, ends = undefined, redir = nu
   if (typeof line === 'string' && lockLine(line)) return LOCK_REFUSAL;
   if (typeof line === 'string' && stopLine(line)) return STOP_REFUSAL;
   if (typeof line === 'string' && decisionLine(line)) return DECISION_REFUSAL;
+  if (typeof line === 'string' && runLogLine(line)) return RUN_LOG_REFUSAL;
+  if (guardRun && typeof line === 'string' && SECRET_REDIRECT.test(line)) return runStop({ id: 'S4', name: ruleById('S4').name, trigger: 'a redirect into or from a secret file' }, line);
   if (typeof line === 'string' && line.length > MAX_JUDGED) {
     return { allow: false, message: `yad agent guard: this command is too long to judge (${line.length} characters, more than ${MAX_JUDGED}). Write what it carries to a file with your editor, or run it as separate commands.` };
   }
@@ -1428,6 +1431,43 @@ const DECISION_IN_LINE = /autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/decision\.json/
 const DECISION_REDIRECT = /(?:>|>>|>\||&>)\s*["']?(?:\S*\/)?autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/decision\.json(?=$|[\s;|&)'"])/i;
 const decisionLine = (line) => DECISION_REDIRECT.test(line) || (DECISION_IN_LINE.test(line) && ONE_LINER.test(line));
 const DECISION_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot choice is the person\'s: autopilot/<goal-id>/decision.json is written only by `yad auto choose`, which the person runs. Reading it is fine. Tell the person what you wanted to change and why; they decide.' };
+// EP-autopilot-S08 (R11): a goal's run log, autopilot/<goal-id>/run-log.jsonl, is written only by yad (record.mjs
+// appendRunLog), always: a redirect into it (`>>` too), a writer program naming it, or a one-liner naming it is
+// refused, as for decision.json above. Reading it passes.
+const RUN_LOG_PATH = /(?:^|\/)autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/run-log\.jsonl$/i;
+const isRunLogWord = (x) => typeof x === 'string' && !/\s/.test(x) && RUN_LOG_PATH.test(x.replace(/["']/g, ''));
+function runLogWrite(words) {
+  const w = stripPrefix(words);
+  if (!w.length || !TOKEN_WRITERS.has(programOf(w[0]))) return false;
+  return w.slice(1).some(isRunLogWord);
+}
+const RUN_LOG_IN_LINE = /autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/run-log\.jsonl/i;
+const RUN_LOG_REDIRECT = /(?:>|>>|>\||&>)\s*["']?(?:\S*\/)?autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/run-log\.jsonl(?=$|[\s;|&)'"])/i;
+const runLogLine = (line) => RUN_LOG_REDIRECT.test(line) || (RUN_LOG_IN_LINE.test(line) && ONE_LINER.test(line));
+const RUN_LOG_REFUSAL = { allow: false, message: 'yad agent guard: an Autopilot run log, autopilot/<goal-id>/run-log.jsonl, is written only by yad itself: its stops, warnings and notices are the record the owner reads. Reading it is fine. Tell the person what you wanted to change and why; they decide.' };
+// EP-autopilot-S08 (R10, architecture D3): the command stop rules of cli/auto/stops.mjs, applied only inside an
+// Autopilot run. The hook works the run's context out from its OWN environment (the lock on and YAD_AUTOPILOT_RUN
+// set) and hands it to the worker: `{ goalId, runId, repo, branch, pushed, defaultBranch }`. With none set, no command
+// rule applies, so a classic session in a locked project is judged exactly as before. A fired rule refuses the
+// command and its verdict carries `stop: { rule, trigger }`, plain text only, for the hook to record once.
+let guardRun = null;
+export function setGuardRun(ctx) {
+  const was = guardRun;
+  guardRun = ctx && typeof ctx === 'object' ? { ...ctx } : null;
+  return was;
+}
+// The guard's view of one command part, for the command rules: the words past the env prefix, the git and yad
+// arguments, and whether it is a force push (the guard's own parsers).
+export function commandView(part) {
+  return { words: stripPrefix(part), git: gitArgs(part), yad: yadArgs(part), forcePush: forcePush(part) };
+}
+// A redirect into or out of a secret file (`> .env`, `< id.key`), in a run: S4.
+const SECRET_REDIRECT = /(?:<|>|>>|>\||&>)\s*["']?(?:\S*\/)?(?:\.env(?:\.[^\s;|&)'"]*)?|[^\s;|&)'"/]*\.(?:pem|key)|secrets[^\s;|&)'"/]*)(?=$|[\s;|&)'"])/i;
+const TRIGGER_MAX = 200;
+function runStop(hit, text) {
+  const trigger = String(text).slice(0, TRIGGER_MAX);
+  return { allow: false, message: `yad agent guard: Autopilot stop ${hit.id} (${hit.name}): ${hit.trigger}, inside an Autopilot run. The command was not run. The stop is written to the goal's run log and the owner is told; only the owner resumes. Do not try another way to do it.`, stop: { rule: hit.id, trigger } };
+}
 // EP-autopilot-S07 (R9, architecture D3): inside an Autopilot run (the lock on and YAD_AUTOPILOT_RUN set in the
 // hook's own environment, worked out by cli/hook.mjs and handed to the worker), an agent may not turn the
 // committed kill switch off. Outside a run `yad unkill` is judged as it always was.
@@ -1445,6 +1485,12 @@ function partVerdict(part) {
   if (autopilotVar(part) || tokenWrite(part)) return LOCK_REFUSAL;
   if (stopWrite(part)) return STOP_REFUSAL;
   if (decisionWrite(part)) return DECISION_REFUSAL;
+  if (runLogWrite(part)) return RUN_LOG_REFUSAL;
+  // Inside a run, the command stop rules come before the classic refusals, so a force push names S1.
+  if (guardRun) {
+    const hit = commandStops(commandView(part), guardRun)[0];
+    if (hit) return runStop({ id: hit.id, name: hit.rule.name, trigger: hit.trigger }, stripPrefix(part).join(' '));
+  }
   const args = yadArgs(part);
   if (args) {
     const { words, flags, help } = yadWords(args);
@@ -2014,6 +2060,10 @@ function judgeParts(parts, depth, mode) {
     if ((parts.writes[n] ?? []).some((wr) => isTokenWord(wr.target))) return LOCK_REFUSAL;
     if ((parts.writes[n] ?? []).some((wr) => isStopWord(wr.target))) return STOP_REFUSAL;
     if ((parts.writes[n] ?? []).some((wr) => isDecisionWord(wr.target))) return DECISION_REFUSAL;
+    if ((parts.writes[n] ?? []).some((wr) => isRunLogWord(wr.target))) return RUN_LOG_REFUSAL;
+    if (guardRun && [...(parts.writes[n] ?? []).map((wr) => wr.target), ...(parts.reads[n] ?? [])].some((x) => typeof x === 'string' && isSecretFile(x))) {
+      return runStop({ id: 'S4', name: ruleById('S4').name, trigger: 'a redirect into or from a secret file' }, w.join(' '));
+    }
     // What this part prints or is fed, for a shell later on the line: as written, with the backslashes double
     // quotes keep (#498 review: `echo "\\'; …" | bash`), and with each `$(…)` read for what it prints.
     // `cat` and `tee` print what they read from a pipe or a `<` file too.
