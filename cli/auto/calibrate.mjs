@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { readJSON, run, writeJSON } from '../lib.mjs';
+import { readJSON, run } from '../lib.mjs';
 import { productConfigPath } from '../manifest.mjs';
 import { readRegistry } from '../workspace.mjs';
 import { epicIds, epicRoot, STEPS } from '../epic-state.mjs';
@@ -23,6 +23,7 @@ import { readTrustRuns, readShips } from '../ledger.mjs';
 import { prTarget } from '../pr-list.mjs';
 import { api, PAGE, TIMEOUT } from '../protection.mjs';
 import { NA } from './limits.mjs';
+import { writeAutopilotFile } from './record.mjs';
 
 export const CALIBRATION_VERSION = 1;
 export const CALIBRATION_FILE = 'autopilot/calibration.json';
@@ -428,8 +429,8 @@ export function calibrate(root, { sessions = false, home = os.homedir(), env = p
   return { calibration, sources, sessionLogs, warnings };
 }
 
-// Write the calibration into the Product (sorted keys, atomic): the path written, relative to the Product.
+// Write the calibration into the Product (sorted keys, atomic), through the decision record's one writer
+// (record.mjs, EP-autopilot-S05): the path written, relative to the Product.
 export function writeCalibration(root, calibration) {
-  writeJSON(path.join(root, ...CALIBRATION_FILE.split('/')), sortKeys(calibration));
-  return CALIBRATION_FILE;
+  return writeAutopilotFile(root, CALIBRATION_FILE, `${JSON.stringify(sortKeys(calibration), null, 2)}\n`);
 }

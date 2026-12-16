@@ -1190,6 +1190,7 @@ export function agentGuardDecision(line, depth = 0, ends = undefined, redir = nu
   // target the reader below does not follow because it expands). Only refuses more.
   if (typeof line === 'string' && lockLine(line)) return LOCK_REFUSAL;
   if (typeof line === 'string' && stopLine(line)) return STOP_REFUSAL;
+  if (typeof line === 'string' && decisionLine(line)) return DECISION_REFUSAL;
   if (typeof line === 'string' && line.length > MAX_JUDGED) {
     return { allow: false, message: `yad agent guard: this command is too long to judge (${line.length} characters, more than ${MAX_JUDGED}). Write what it carries to a file with your editor, or run it as separate commands.` };
   }
@@ -1412,6 +1413,21 @@ const namesStop = (line) => line.toLowerCase().includes(STOP_NAME) || line.split
 const stopLine = (line) => namesStop(line) && (STOP_REDIRECT.test(line) || (line.toLowerCase().includes(STOP_NAME) && ONE_LINER.test(line))
   || XARGS_WRITER.test(line) || (STOP_VAR.test(line) && STOP_WRITER.test(line)));
 const STOP_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot stop is the person\'s to clear, never the agent\'s: writing, moving or removing this clone\'s stop file (<git common dir>/yad-autopilot-stop) and `yad auto stop --clear` are theirs. `yad auto stop` (to stop) is fine. Tell the person what you wanted to run and why; they decide.' };
+// EP-autopilot-S05 (R8): the owner's choice, autopilot/<goal-id>/decision.json, is written only by `yad auto choose`,
+// which is human-only. So a shell write of it is refused, always: a redirect into it, a writer program naming it
+// (TOKEN_WRITERS), or an interpreter one-liner naming it. In any case (APFS). Reading it (`cat`, `rg`, `git show`) passes.
+const DECISION_PATH = /(?:^|\/)autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/decision\.json$/i;
+const isDecisionWord = (x) => typeof x === 'string' && !/\s/.test(x) && DECISION_PATH.test(x.replace(/["']/g, ''));
+function decisionWrite(words) {
+  const w = stripPrefix(words);
+  if (!w.length) return false;
+  if (!TOKEN_WRITERS.has(programOf(w[0]))) return false;
+  return w.slice(1).some(isDecisionWord);
+}
+const DECISION_IN_LINE = /autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/decision\.json/i;
+const DECISION_REDIRECT = /(?:>|>>|>\||&>)\s*["']?(?:\S*\/)?autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/decision\.json(?=$|[\s;|&)'"])/i;
+const decisionLine = (line) => DECISION_REDIRECT.test(line) || (DECISION_IN_LINE.test(line) && ONE_LINER.test(line));
+const DECISION_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot choice is the person\'s: autopilot/<goal-id>/decision.json is written only by `yad auto choose`, which the person runs. Reading it is fine. Tell the person what you wanted to change and why; they decide.' };
 // EP-autopilot-S07 (R9, architecture D3): inside an Autopilot run (the lock on and YAD_AUTOPILOT_RUN set in the
 // hook's own environment, worked out by cli/hook.mjs and handed to the worker), an agent may not turn the
 // committed kill switch off. Outside a run `yad unkill` is judged as it always was.
@@ -1428,6 +1444,7 @@ const LOCK_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot lo
 function partVerdict(part) {
   if (autopilotVar(part) || tokenWrite(part)) return LOCK_REFUSAL;
   if (stopWrite(part)) return STOP_REFUSAL;
+  if (decisionWrite(part)) return DECISION_REFUSAL;
   const args = yadArgs(part);
   if (args) {
     const { words, flags, help } = yadWords(args);
@@ -1996,6 +2013,7 @@ function judgeParts(parts, depth, mode) {
     // A redirect into the Autopilot token (EP-autopilot-S01 R7): `> ~/.config/yadflow/autopilot-owner`.
     if ((parts.writes[n] ?? []).some((wr) => isTokenWord(wr.target))) return LOCK_REFUSAL;
     if ((parts.writes[n] ?? []).some((wr) => isStopWord(wr.target))) return STOP_REFUSAL;
+    if ((parts.writes[n] ?? []).some((wr) => isDecisionWord(wr.target))) return DECISION_REFUSAL;
     // What this part prints or is fed, for a shell later on the line: as written, with the backslashes double
     // quotes keep (#498 review: `echo "\\'; …" | bash`), and with each `$(…)` read for what it prints.
     // `cat` and `tee` print what they read from a pipe or a `<` file too.

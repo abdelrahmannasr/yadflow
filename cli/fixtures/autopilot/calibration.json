@@ -1,0 +1,281 @@
+{
+  "build_task_prs": {
+    "engine": {
+      "files_changed": {
+        "n": 90,
+        "p10": 4,
+        "p50": 8,
+        "p90": 23
+      },
+      "lines_changed": {
+        "n": 90,
+        "p10": 89,
+        "p50": 278,
+        "p90": 735
+      },
+      "pr_open_to_merge_min": {
+        "n": 90,
+        "p10": 16,
+        "p50": 74,
+        "p90": 569
+      },
+      "prs": 90,
+      "rework_after_pr_permille": 0,
+      "rework_sample": 1,
+      "work_before_pr_min": {
+        "n": 90,
+        "p10": 15,
+        "p50": 50,
+        "p90": 805
+      }
+    },
+    "site": {
+      "files_changed": {
+        "n": 10,
+        "p10": 8,
+        "p50": 30,
+        "p90": 46
+      },
+      "lines_changed": {
+        "n": 10,
+        "p10": 950,
+        "p50": 1980,
+        "p90": 3954
+      },
+      "pr_open_to_merge_min": {
+        "n": 10,
+        "p10": 17,
+        "p50": 73,
+        "p90": 560
+      },
+      "prs": 10,
+      "rework_after_pr_permille": "not available",
+      "rework_sample": 0,
+      "work_before_pr_min": {
+        "n": 10,
+        "p10": 4,
+        "p50": 13,
+        "p90": 26
+      }
+    }
+  },
+  "build_trust_verdicts": {
+    "checks": {
+      "edited": 0,
+      "rejected": 3,
+      "rework_permille": 8,
+      "runs": 368,
+      "unchanged": 365
+    },
+    "implement": {
+      "edited": 4,
+      "rejected": 2,
+      "rework_permille": 16,
+      "runs": 365,
+      "unchanged": 359
+    },
+    "spec": {
+      "edited": 0,
+      "rejected": 0,
+      "rework_permille": 0,
+      "runs": 120,
+      "unchanged": 120
+    },
+    "tasks": {
+      "edited": 3,
+      "rejected": 0,
+      "rework_permille": 25,
+      "runs": 120,
+      "unchanged": 117
+    }
+  },
+  "calibrationVersion": 1,
+  "createdAt": "2026-12-12T00:00:00.000Z",
+  "deploy": {
+    "merge_to_release_min": {
+      "n": 561,
+      "p10": 0,
+      "p50": 2249,
+      "p90": 11450
+    },
+    "release_interval_min": {
+      "n": 109,
+      "p10": 28,
+      "p50": 507,
+      "p90": 7293
+    },
+    "releases": 110
+  },
+  "ledger_closings": {},
+  "reference_class_reported_chore": {
+    "epics": 18,
+    "stories_per_epic": {
+      "n": 18,
+      "p10": 1,
+      "p50": 2,
+      "p90": 5
+    },
+    "tasks_per_story": {
+      "n": 45,
+      "p10": 1,
+      "p50": 1,
+      "p90": 8
+    }
+  },
+  "sessionLogs": "read",
+  "shape_review_gates": {
+    "analysis": {
+      "n": 3,
+      "p10": 1,
+      "p50": 6,
+      "p90": 31,
+      "rework_after_pr_permille": 0,
+      "rework_sample": 2
+    },
+    "architecture": {
+      "n": 4,
+      "p10": 4,
+      "p50": 4,
+      "p90": 170,
+      "rework_after_pr_permille": 0,
+      "rework_sample": 2
+    },
+    "epic": {
+      "n": 21,
+      "p10": 1,
+      "p50": 3,
+      "p90": 23,
+      "rework_after_pr_permille": 0,
+      "rework_sample": 19
+    },
+    "foundation": {
+      "n": 1,
+      "p10": 665,
+      "p50": 665,
+      "p90": 665,
+      "rework_after_pr_permille": 0,
+      "rework_sample": 1
+    },
+    "stories": {
+      "n": 24,
+      "p10": 1,
+      "p50": 4,
+      "p90": 12,
+      "rework_after_pr_permille": 0,
+      "rework_sample": 20
+    },
+    "test-cases": {
+      "n": 6,
+      "p10": 1,
+      "p50": 2,
+      "p90": 107,
+      "rework_after_pr_permille": 0,
+      "rework_sample": 6
+    },
+    "ui-design": {
+      "n": 3,
+      "p10": 1,
+      "p50": 3,
+      "p90": 82,
+      "rework_after_pr_permille": 0,
+      "rework_sample": 2
+    }
+  },
+  "sources": [
+    {
+      "n": 688,
+      "name": "platform-prs",
+      "read": true
+    },
+    {
+      "n": 0,
+      "name": "ledger-closings",
+      "read": true
+    },
+    {
+      "n": 973,
+      "name": "trust-logs",
+      "read": true
+    },
+    {
+      "n": 110,
+      "name": "release-tags",
+      "read": true
+    },
+    {
+      "n": 42,
+      "name": "claude-code-sessions",
+      "read": true
+    },
+    {
+      "n": 17,
+      "name": "codex-sessions",
+      "read": true
+    }
+  ],
+  "tokens": {
+    "claude_sessions": "not available",
+    "codex_sessions": {
+      "cachedInput": {
+        "n": 17,
+        "p10": 38400,
+        "p50": 588544,
+        "p90": 7826944
+      },
+      "input": {
+        "n": 17,
+        "p10": 44189,
+        "p50": 660462,
+        "p90": 8160007
+      },
+      "output": {
+        "n": 17,
+        "p10": 4235,
+        "p50": 9691,
+        "p90": 33544
+      },
+      "reasoning": {
+        "n": 17,
+        "p10": 1677,
+        "p50": 8292,
+        "p90": 17261
+      },
+      "sessions": 17
+    },
+    "monthly": [
+      {
+        "merged_prs_excluding_dependabot": 57,
+        "month": "2026-10",
+        "per_merged_pr": {
+          "cacheRead": 62096233,
+          "cacheWrite": 650092,
+          "input": 364,
+          "output": 172701
+        },
+        "sessions": 2
+      },
+      {
+        "merged_prs_excluding_dependabot": 286,
+        "month": "2026-11",
+        "per_merged_pr": {
+          "cacheRead": 23825288,
+          "cacheWrite": 267825,
+          "input": 206,
+          "output": 79860
+        },
+        "sessions": 40
+      },
+      {
+        "merged_prs_excluding_dependabot": 31,
+        "month": "2026-12",
+        "per_merged_pr": {
+          "cacheRead": 1,
+          "cacheWrite": 1,
+          "input": 1,
+          "output": 1
+        },
+        "sessions": 9
+      }
+    ]
+  }
+}

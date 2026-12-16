@@ -9,5 +9,9 @@ export const VALUE_FLAGS = new Set(['--dir', '--issue', '--body-file', '--priori
   // EP-foundation-first-epic-S03: `yad repo features --max <n>`.
   '--max',
   // E159: the setup answers an agent passes after asking the person.
-  '--default-branch', '--design', '--design-url', '--testing', '--testing-url', '--learning', '--connect', '--coderabbit']);
-export const LIST_FLAGS = new Set(['--signal', '--approver', '--add-repo', '--label', '--add', '--remove']);
+  '--default-branch', '--design', '--design-url', '--testing', '--testing-url', '--learning', '--connect', '--coderabbit',
+  // EP-autopilot-S05: `yad auto plan <goal> --id <goal-id>`, `yad auto choose <goal-id> --track … --scenario …`.
+  '--id', '--track', '--scenario']);
+export const LIST_FLAGS = new Set(['--signal', '--approver', '--add-repo', '--label', '--add', '--remove',
+  // EP-autopilot-S05: `yad auto plan … --accept-override <ref> --accept-override <ref>`.
+  '--accept-override']);
