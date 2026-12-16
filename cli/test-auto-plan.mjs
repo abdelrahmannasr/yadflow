@@ -830,3 +830,47 @@ test('runPlan: a goal id that holds another goal\'s record is refused, and nothi
     assert.match(clash.error, /is the record of another goal \(issues:engine#999\)/);
   } finally { s.done(); }
 });
+
+// The review's items 2 and 3: shell writes and links do not get past the guards.
+test('guard: a shell write of autopilot/<goal>/decision.json is refused; reading it passes', () => {
+  for (const line of [
+    'echo {} > autopilot/G-a/decision.json', 'echo {} >> ./product/autopilot/G-a/decision.json', 'echo {} >| "autopilot/G-a/decision.json"',
+    'cp /tmp/x autopilot/G-a/decision.json', 'mv /tmp/x product/autopilot/G-engine-nine/decision.json', 'tee autopilot/G-a/decision.json < /tmp/x',
+    'rm autopilot/G-a/decision.json', 'ln -sf /tmp/x autopilot/G-a/decision.json', 'sed -i "" s/a/b/ autopilot/G-a/decision.json',
+    'echo {} > AUTOPILOT/G-A/DECISION.JSON', 'cd product && printf x > autopilot/G-a/decision.json',
+    'node -e "require(\'fs\').writeFileSync(\'autopilot/G-a/decision.json\', \'{}\')"', 'bash -c "echo {} > autopilot/G-a/decision.json"',
+  ]) {
+    const v = agentGuardDecision(line);
+    assert.equal(v.allow, false, line);
+    assert.match(v.message, /written only by `yad auto choose`/, line);
+  }
+  for (const line of ['cat autopilot/G-a/decision.json', 'rg planSha autopilot/G-a/decision.json', 'git show HEAD:autopilot/G-a/decision.json',
+    'jq .track autopilot/G-a/decision.json', 'git add autopilot/G-a/decision.json', 'echo {} > autopilot/G-a/plan.json', 'echo {} > notes/decision.json']) {
+    assert.notEqual(agentGuardDecision(line).allow, false, line);
+  }
+});
+
+test('hook: MultiEdit, NotebookEdit and links into the record are judged by where they land', { skip: process.platform === 'win32' }, () => {
+  const T = tmp();
+  try {
+    const rec = path.join(T, 'autopilot', 'G-a');
+    fs.mkdirSync(rec, { recursive: true });
+    fs.writeFileSync(path.join(rec, 'decision.json'), '{}\n');
+    fs.symlinkSync(rec, path.join(T, 'link'));
+    fs.symlinkSync(path.join(rec, 'decision.json'), path.join(T, 'd.json'));
+    const v = (tool, input) => autopilotEditVerdict({ tool_name: tool, cwd: T, tool_input: input }, [], { home: T }).allow;
+    assert.equal(v('MultiEdit', { file_path: 'autopilot/G-a/decision.json', edits: [{ old_string: '{}', new_string: '{"a":1}' }] }), false);
+    assert.equal(v('NotebookEdit', { notebook_path: 'autopilot/G-a/decision.json', new_source: 'x' }), false);
+    assert.equal(v('Write', { file_path: 'link/decision.json', content: '{}' }), false, 'a linked folder');
+    assert.equal(v('Write', { file_path: 'd.json', content: '{}' }), false, 'a link to the file');
+    assert.equal(v('Edit', { file_path: path.join(T, 'd.json'), old_string: '{}', new_string: '{"a":1}' }), false);
+    // A new file under the linked folder (it does not exist yet): judged by its folder's real path.
+    fs.rmSync(path.join(rec, 'decision.json'));
+    assert.equal(v('Write', { file_path: 'link/decision.json', content: '{}' }), false, 'a file not made yet, under a link');
+    // Links elsewhere pass.
+    fs.mkdirSync(path.join(T, 'notes'));
+    fs.symlinkSync(path.join(T, 'notes'), path.join(T, 'n'));
+    assert.equal(v('Write', { file_path: 'n/decision.json', content: '{}' }), true);
+    assert.equal(v('Write', { file_path: 'link/plan.json', content: '{}' }), true);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});

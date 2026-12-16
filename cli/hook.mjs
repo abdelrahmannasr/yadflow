@@ -652,6 +652,20 @@ const isDecisionFile = (abs) => {
   const parts = abs.toLowerCase().split(/[\\/]+/);
   return parts.length >= 3 && parts.at(-1) === 'decision.json' && parts.at(-3) === 'autopilot' && /^g-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(parts.at(-2));
 };
+// The path a write really lands on: the file's own real path, else its nearest existing folder's real path with the
+// rest after it. So a link (`link/decision.json` with link → autopilot/G-a, or `d.json` → the decision file) is judged
+// by where it leads.
+function landsAt(abs) {
+  const rest = [];
+  let at = abs;
+  for (;;) {
+    try { return path.join(fs.realpathSync(at), ...rest); } catch { /* not there yet: one folder up */ }
+    const up = path.dirname(at);
+    if (up === at) return abs;
+    rest.unshift(path.basename(at));
+    at = up;
+  }
+}
 export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() } = {}) {
   const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
   const token = path.join(home, '.config', 'yadflow', 'autopilot-owner');
@@ -660,7 +674,7 @@ export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() 
     // Names compare without case: the default macOS file system (APFS) finds `YAD-AUTOPILOT-STOP` as the stop file.
     const base = path.basename(abs).toLowerCase();
     if (base === STOP_FILE) return { allow: false, message: AUTOPILOT_STOP_EDIT_DENY };
-    if (isDecisionFile(abs)) return { allow: false, message: AUTOPILOT_DECISION_EDIT_DENY };
+    if (isDecisionFile(abs) || isDecisionFile(landsAt(abs))) return { allow: false, message: AUTOPILOT_DECISION_EDIT_DENY };
     // By name, wherever it is: a link to the token's folder (`/tmp/y` → ~/.config/yadflow) reaches it under another path.
     if (abs.toLowerCase() === token.toLowerCase() || isAutopilotTokenPath(p) || base === 'autopilot-owner') return { allow: false, message: AUTOPILOT_EDIT_DENY };
     // A shell profile or an env file that gains a YAD_AUTOPILOT=… line turns the env part on for later commands.
