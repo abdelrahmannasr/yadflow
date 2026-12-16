@@ -33,7 +33,10 @@ to start on an unsafe setup, and every stop or warning must reach the owner with
     `main`. In those repos: a `git push` whose refspec (or its `:dst` part) is a deploy branch, a `git push` with no
     refspec while on a deploy branch, a `git merge` while on one, and a `gh pr merge` / `glab mr merge` in a repo
     whose deploy branches hold its default branch (every merge of `yadflow-site` lands on `main`). A
-    `gh pr create`/`glab mr create` with a deploy branch as `--base`/`--target-branch` fires too.
+    `gh pr create`/`glab mr create` with a deploy branch as `--base`/`--target-branch` fires too. `HEAD` and `@` in a
+    refspec mean the current branch. A command aimed at another repo (`git -C`, `--git-dir`, `gh … --repo`/`-R`), or
+    a repo the hook could not name, is judged against every repo's deploy branches (the safe side). Out of scope (a
+    guard reads text): a `cd <other repo> && …` earlier on the line.
   - **S3 production data:** `wrangler d1 … --remote` (through `npx`, `pnpm dlx`, `bunx` or `yarn dlx` too), and
     `wrangler d1 migrations apply --remote`.
   - **S4 security, privacy, money (command half):** a command word that names a secret file (last path part
@@ -81,17 +84,18 @@ to start on an unsafe setup, and every stop or warning must reach the owner with
   - While stopped (`autopilotStopped`), nothing is sent, except a notice whose record is a stop.
   - A warning notice's `ref` is its rule id (a warning record has no id).
 - **R8. Firing.** `fireStop(root, goalId, { rule, trigger, run, step, … })` appends the `stop` record (with the run
-  log's totals as `costSoFar` and `timeSoFar`) and sends its notice. `checkUsage(root, goalId, { samples, … })`
-  reads the run log, the plan and the chosen scenario (`decision.json`), and the newest sampler reading; it writes
+  log's totals as `costSoFar` and `timeSoFar`) and sends its notice. `checkUsage(root, goalId, { readings, home, run, … })`
+  reads the run log, the plan and the chosen scenario (`decision.json`), and the newest sampler reading (`readings`, default
+  the sampler file under `home`); it writes
   a `warning` for W1–W3 and a `stop` for S6/S7, each only once per goal, and notices them. No command calls it in
   this epic (the runner will, after each step).
-- **R9. The preflight.** `cli/auto/preflight.mjs` `preflight(root, { ci, p0, env, home })` → `{ ok: true, failed: [] }`
+- **R9. The preflight.** `cli/auto/preflight.mjs` `preflight(root, { ci, p0, env, home })` and `readP0(root, { build })` → `{ ok: true, failed: [] }`
   or `{ ok: false, code: 'YAD-AUTO-PREFLIGHT', message, hint, failed }`. `failed` is
   `[{ condition, repo?, message, url?, steps }]`, its `url` and `steps` copied word for word from the `yad ci check`
   row (`ciCheck`). The conditions: each code repo's `required-checks` row `ok`; the Product's `protected` and
   `force-push` rows `ok`; no open `engine` P0 bug (an unread engine tracker fails too); the stop switch off
   (`stopState`); every lock part on. A row that is `unknown` or missing fails. `ci` and `p0` are injectable; the
-  defaults are `ciCheck(root)` and `buildIssues(root)` (open items of repo `engine`, priority `P0`, type `bug`). Its
+  defaults are `ciCheck(root)` and `buildIssues(root)` (open items of repo `engine`, priority `P0`, type `bug`; a partial read counts as not read). Its
   caller is `yad auto run`, in the next epic: no command calls it here.
 - **R10. The guard, inside a run.** `cli/agent-guard.mjs` gains `setGuardRun(ctx)` (beside `setGuardInRun`, which
   is unchanged) and `commandView(part)`. With a run context set, `partVerdict` runs `commandStops` first, before the
@@ -100,13 +104,15 @@ to start on an unsafe setup, and every stop or warning must reach the owner with
   rule applies (D3): a classic session in a locked project gives the same verdict as before.
 - **R11. The run log is yad's** (always, lock on or off): the guard refuses a shell write of
   `autopilot/<goal-id>/run-log.jsonl` (a writer naming it, a redirect into it, `>>` too, a one-liner naming it), as
-  S05 does for `decision.json`; the file-edit hook (`autopilotEditVerdict`) refuses an agent's edit of it, by name
-  and by where a link lands. Reads pass.
+  S05 does for `decision.json`; the file-edit hook (`autopilotRunLogEditVerdict`, run after `autopilotEditVerdict`) refuses an agent's edit of it,
+  by name and by where a link lands. Reads pass.
 - **R12. The hook.** `cli/hook.mjs` gains `guardRunContext(root, cwd, env, home)`: null outside a run (the S07
   `inRun` test); else `{ goalId, runId, product, repo, branch, pushed, defaultBranch }` from the marker
   (`<goal-id>/<run-id>`, each checked; a bad marker still applies the rules but writes nothing), the repos registry
   (by path, then by `origin` URL) and git. The worker gets it (`agent-guard-worker.mjs`). When the verdict carries a
-  stop and the goal is known, the hook calls `fireStop` once, inside a try/catch: the command is refused either way.
+  stop and the goal is known, the hook calls `recordGuardStop(stop, ctx, { desktop, out })` once: it runs `fireStop`
+  with `notify.mjs` `desktopRunner` (osascript, the text as an argument) inside a try/catch, so the command is
+  refused either way. `judgeInWorker` takes `run` (the context) beside `inRun`.
 - **R13. `status` reads the table.** `runStatus` lists the `warning` and `stop` records' rules that are in
   `CHECK_IDS`, instead of its own pattern. It never appends.
 - **R14. Classic is unchanged.** No help, AGENTS.md block, allow list or guide changes; no new command; the new
@@ -180,4 +186,10 @@ runs in `npm test` and the coverage script.
 **Files:** `cli/auto/plan.mjs`, `cli/test-auto-stops.mjs`
 
 **Done when:** R13 holds, TC-51's `status` half passes, and the full suite passes.
+## T09 — review follow-ups
+
+**Files:** `cli/auto/stops.mjs`, `cli/auto/preflight.mjs`, `cli/test-auto-stops.mjs`
+
+**Done when:** S2 judges `HEAD`/`@`, a redirected repo and an unknown repo as R2 says, a partial P0 read fails the
+preflight, and their tests pass.
 <!-- /yad:tasks -->
