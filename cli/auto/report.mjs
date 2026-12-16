@@ -52,5 +52,5 @@ export function reportHtml({ goalId, source, items, inputs, plan, planSha, input
 // { problem }. `env` and `at` are for tests (YAD_REPORTS_DIR; the file name's time).
 export function saveReportPage(root, record, { stop = null, env = process.env, at = new Date() } = {}) {
   const content = reportHtml(record, { stop, brandCss: brandForPage(root, 'auto').css });
-  return saveReport(root, { kind: REPORT_KIND, scope: record.goalId, state: String(record.planSha).slice(0, 12), ext: 'html', content, command: 'auto plan --html', env, at });
+  return saveReport(root, { kind: REPORT_KIND, scope: record.goalId, state: String(record.planSha).slice(0, 12), ext: 'html', content, command: `auto plan --id ${record.goalId} --html`, env, at });
 }

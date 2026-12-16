@@ -81,7 +81,7 @@ test('TC-41: with no brand the default look applies, with no night mark and the 
   } finally { p.done(); }
 });
 
-test('finding 7 keeps every other page as it was: no markDark and no weight → the same CSS as before', () => {
+test('finding 7: a brand with no markDark and no weight (none set, none in its file names) gives the same CSS as before', () => {
   const brand = { ...FERN, markDark: undefined, fonts: { body: { family: 'Fern Sans', files: ['design/fonts/FernSans.woff2'] } } };
   const p = brandProduct(brand, FERN_FILES);
   try {
@@ -629,7 +629,7 @@ test('TC-38: saved as an autopilot-plan report, listed by the reports folder', (
     assert.equal(saved.problem, undefined);
     assert.equal(path.basename(saved.file), `2026-12-16-0900--autopilot-plan--g-engine-nine--${data.planSha.slice(0, 12)}.html`);
     const list = RD.listReports(root, { env: { [RD.REPORTS_ENV]: dir } });
-    assert.deepEqual(list.entries.map((e) => [e.kind, e.scope, e.command]), [['autopilot-plan', 'G-engine-nine', 'auto plan --html']]);
+    assert.deepEqual(list.entries.map((e) => [e.kind, e.scope, e.command]), [['autopilot-plan', 'G-engine-nine', 'auto plan --id G-engine-nine --html']]);
     assert.ok(fs.readFileSync(saved.file, 'utf8').startsWith('<!DOCTYPE html>'));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -657,6 +657,8 @@ function lockedProduct() {
   const root = path.join(T, 'product'), home = path.join(T, 'home'), reports = path.join(T, 'reports');
   fs.mkdirSync(path.join(root, '.sdlc'), { recursive: true });
   execFileSync('git', ['init', '-q', root]);
+  execFileSync('git', ['-C', root, 'config', 'user.name', 'Owner Person']);
+  execFileSync('git', ['-C', root, 'config', 'user.email', 'owner@example.com']);
   put(path.join(root, '.sdlc', 'product.json'), { name: 'Orchard', platform: 'github', git_url: 'git@github.com:acme/product.git', autopilot: true });
   put(path.join(root, '.sdlc', 'repos.json'), { repos: [{ name: 'engine', platform: 'github', git_url: 'git@github.com:acme/engine.git' }] });
   put(path.join(root, 'autopilot', 'calibration.json'), fixture('calibration.json'));
@@ -754,4 +756,48 @@ test('the lock off: plan --html is refused and no report is made', () => {
     assert.equal(answer.code, 'YAD-AUTO-LOCKED');
     assert.equal(fs.existsSync(s.reports), false);
   } finally { s.done(); }
+});
+
+// ---- the review's additions: prune and open, the page's colours, contrast, the model's names -------------------
+
+test('TC-38: the saved report is found the way `yad reports open` finds it, and `prune` removes it when old', () => {
+  const s = lockedProduct();
+  try {
+    const { answer } = planHtml(s, { json: true });
+    const list = RD.listReports(s.root, { env: s.env });
+    const hit = list.entries.find((e) => e.n === 1);
+    assert.equal(path.join(list.dir, hit.file), answer.report);
+    assert.equal(list.entries.find((e) => path.posix.basename(e.file) === path.basename(answer.report)), hit);
+    assert.equal(hit.present, true);
+    const dry = RD.pruneReports(s.root, { days: 1, now: NOW + 3 * 864e5, env: s.env });
+    assert.deepEqual(dry.removed.map((r) => r.reason), ['old']);
+    assert.ok(fs.existsSync(answer.report), 'a dry run deletes nothing');
+    RD.pruneReports(s.root, { days: 1, apply: true, now: NOW + 3 * 864e5, env: s.env });
+    assert.equal(fs.existsSync(answer.report), false);
+  } finally { s.done(); }
+});
+
+test('TC-41: the page styles use only the 7 roles, the 3 stacks and the two marks, and no colour of their own', () => {
+  const css = readView('page.css');
+  const allowed = new Set([...B.ROLES.flatMap((r) => [`--brand-${r}`, `--brand-dark-${r}`]), ...B.FONT_SLOTS.map((x) => `--brand-font-${x}`), '--brand-mark', '--brand-mark-night']);
+  const used = new Set([...css.matchAll(/var\((--brand-[a-z-]+)/g)].map((m) => m[1]));
+  assert.deepEqual([...used].filter((v) => !allowed.has(v)), []);
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal(/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\(/i.test(noComments), false, 'no colour literal');
+  assert.equal(/:\s*(?:white|black|red|green|blue|yellow|gray|grey)\b/i.test(noComments), false, 'no named colour');
+});
+
+test('TC-42: the contrast pairs of ui-design.md hold for the default look, the night band too', () => {
+  const r = B.readBrand(tmp());
+  assert.deepEqual(B.contrastProblems(r.brand), []);
+  const d = r.brand.colors.dark;
+  for (const [fg, bg, min] of [[d.text, d.bg, 4.5], [d.text, d.surface, 4.5], [d.accent, d.bg, 4.5], [d.muted, d.bg, 3], [d.muted, d.surface, 3]]) {
+    assert.ok(B.contrast(fg, bg) >= min, `${fg} on ${bg}: ${B.contrast(fg, bg).toFixed(2)}`);
+  }
+});
+
+test('the page uses only the model names the inlined page is given', () => {
+  const names = new Set([...readView('page.mjs').matchAll(/\bModel\.([A-Za-z_]+)/g)].map((m) => m[1]));
+  const given = new Set(/Object\.freeze\(\{ ([^}]+) \}\)/.exec(RP.MODEL_LINE)[1].split(', '));
+  assert.deepEqual([...names].filter((n) => !given.has(n)), []);
 });
