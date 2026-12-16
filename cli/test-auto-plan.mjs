@@ -728,3 +728,51 @@ test('runStatus: planSha, the decision, stopped, lock, actuals null and the fire
     assert.ok(status().warnings.some((w) => /another plan/.test(w)));
   } finally { s.done(); }
 });
+
+// ---- T11: status through the CLI, and the stop switch (TC-35, TC-45) ------------------------------------------
+
+// TC-35
+test('CLI: yad auto status after a plan and a choice', unix, () => {
+  const s = cliProduct();
+  try {
+    const plan = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine', '--json']).json();
+    s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']);
+    const r = s.yad(['auto', 'status', 'G-engine-nine', '--json']);
+    assert.equal(r.status, 0, r.out + r.err);
+    const a = r.json();
+    assert.equal(a.command, 'auto status');
+    assert.deepEqual([a.goalId, a.planSha, a.decision.track, a.stopped, a.actuals, a.checks], ['G-engine-nine', plan.planSha, 'classic', false, null, []]);
+    assert.deepEqual(a.lock, { flag: true, env: true, token: true });
+    const t = s.yad(['auto', 'status', 'G-engine-nine']);
+    assert.match(t.out, /choice: classic · classic\/classic-today\/k\d+ \(Owner Person, \d{4}-\d{2}-\d{2}\)/);
+    assert.equal(s.yad(['auto', 'status', 'G-none', '--json']).json().code, 'YAD-AUTO-NO-PLAN');
+  } finally { s.done(); }
+});
+
+// TC-45
+test('CLI: while stopped, choosing Autopilot is refused; classic, plan, status and calibrate answer stopped: true', unix, () => {
+  const s = cliProduct();
+  try {
+    const plan = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine', '--json']).json();
+    assert.equal(plan.stopped, false);
+    assert.equal(s.yad(['auto', 'stop', '--reason', 'test']).status, 0);
+    const r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scenario', plan.tracks.autopilot.balanced, '--json']);
+    assert.equal(r.status, 1);
+    assert.equal(r.json().code, 'YAD-AUTO-STOPPED');
+    assert.equal(r.json().stopped, true);
+    assert.ok(!fs.existsSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'decision.json')), 'nothing recorded');
+    const t = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot']);
+    assert.match(t.out + t.err, /Autopilot is stopped on this clone \(test, \d{4}-\d{2}-\d{2}\)\. Classic can still be chosen\./);
+    const cl = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic', '--json']);
+    assert.equal(cl.status, 0, cl.out + cl.err);
+    assert.equal(cl.json().stopped, true);
+    const again = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine', '--json']);
+    assert.equal(again.status, 0);
+    assert.equal(again.json().stopped, true);
+    assert.match(s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine']).out, /! Autopilot is stopped on this clone \(test/);
+    assert.equal(s.yad(['auto', 'status', 'G-engine-nine', '--json']).json().stopped, true);
+    const cal = s.yad(['auto', 'calibrate', '--json'], { YAD_PLATFORM_READ: '0' });
+    assert.equal(cal.status, 0, cal.out + cal.err);
+    assert.equal(cal.json().stopped, true);
+  } finally { s.done(); }
+});

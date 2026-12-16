@@ -10,7 +10,7 @@ import path from 'node:path';
 import { refuse, emitJSON, log, c, ok, info, warn, writeFileAtomic, removeFile, removeDir } from './lib.mjs';
 import { lockState, partsOff, stopFilePath, stopState, stoppedLine } from './auto/lock.mjs';
 import { calibrate, writeCalibration } from './auto/calibrate.mjs';
-import { runPlan, runChoose } from './auto/plan.mjs';
+import { runPlan, runChoose, runStatus } from './auto/plan.mjs';
 
 export const AUTO_CODES = Object.freeze({
   'YAD-AUTO-LOCKED': 'a yad auto command ran with a part of the Autopilot lock off',
@@ -100,19 +100,27 @@ export function runAuto(root, action, { json = false, env = process.env, home = 
     return refuse(`yad auto: unknown action ${action ? `'${action}'` : '(none)'}`, `the actions: ${AUTO_ACTIONS.join(', ')}`, { code: null, json });
   }
   if (action === 'stop') return runStop(root, { reason, clear, today, json });
-  if (action === 'calibrate') return runCalibrate(root, { json, env, home });
+  // While stopped (S07): choosing Autopilot is refused; plan, status, calibrate and choosing classic still answer,
+  // with `stopped: true` (contract: "While stopped"), and say the stopped line in the terminal.
+  const stop = stopState(root);
+  const said = (r) => { if (stop.stopped && !json && process.exitCode !== 1) log(c.yellow(stoppedLine(stop))); return r; };
+  if (action === 'calibrate') return said(runCalibrate(root, { json, env, home, stopped: stop.stopped }));
   const t = { ...(now === undefined ? {} : { now }), ...(runner ? { runner } : {}) };
-  if (action === 'plan') return runPlan(root, arg, { id, html, accept, json, env, home, ...t, ...(propose ? { propose } : {}) });
-  if (action === 'choose') return runChoose(root, arg, { track, scenario, json, env, ...t });
+  if (action === 'plan') return said(runPlan(root, arg, { id, html, accept, json, env, home, stopped: stop.stopped, ...t, ...(propose ? { propose } : {}) }));
+  if (action === 'choose') {
+    if (track === 'autopilot' && stop.stopped) return refuseStopped(stop, json);
+    return said(runChoose(root, arg, { track, scenario, json, env, stopped: stop.stopped, ...t }));
+  }
+  if (action === 'status') return said(runStatus(root, arg, { lock, stopped: stop.stopped, json }));
   const story = BUILT_BY[action];
   return refuseAuto('YAD-AUTO-NOT-BUILT', `yad auto ${action} is not built yet (EP-autopilot-${story})`, null, {}, json);
 }
 
 // `yad auto calibrate` (EP-autopilot-S04): the lock is on here, so the session logs are read too (D2).
-function runCalibrate(root, { json, env, home }) {
+function runCalibrate(root, { json, env, home, stopped = false }) {
   const r = calibrate(root, { sessions: true, env, home });
   const file = writeCalibration(root, r.calibration);
-  const answer = { calibrationVersion: r.calibration.calibrationVersion, sources: r.sources, sessionLogs: r.sessionLogs, path: file };
+  const answer = { calibrationVersion: r.calibration.calibrationVersion, sources: r.sources, sessionLogs: r.sessionLogs, path: file, stopped };
   if (json) return emitJSON({ ok: true, ...answer, warnings: r.warnings });
   ok(`calibration v${answer.calibrationVersion} written to ${file} (aggregates only)`);
   for (const s of r.sources) info(`${s.name}: ${s.read ? `read, ${s.n}` : 'not read'}`);
