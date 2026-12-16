@@ -10,6 +10,7 @@ import path from 'node:path';
 import { refuse, emitJSON, log, c, ok, info, warn, writeFileAtomic, removeFile, removeDir } from './lib.mjs';
 import { lockState, partsOff, stopFilePath, stopState, stoppedLine } from './auto/lock.mjs';
 import { calibrate, writeCalibration } from './auto/calibrate.mjs';
+import { runPlan, runChoose } from './auto/plan.mjs';
 
 export const AUTO_CODES = Object.freeze({
   'YAD-AUTO-LOCKED': 'a yad auto command ran with a part of the Autopilot lock off',
@@ -82,8 +83,10 @@ function runStop(root, { reason = null, clear = false, today, json }) {
   log(c.dim(`  stop file: ${p}${clear ? ' (removed)' : ''}`));
 }
 
-// `yad auto <action> …`. `env`, `home` and `today` are injectable for tests; the CLI passes no `env` or `home`.
-export function runAuto(root, action, { json = false, env = process.env, home = os.homedir(), reason = null, clear = false, today } = {}) {
+// `yad auto <action> …`. `arg` is the word after the action (the goal, or the goal id). `env`, `home`, `today`,
+// `now`, `runner` and `propose` are injectable for tests; the CLI passes none of them.
+export function runAuto(root, action, { json = false, env = process.env, home = os.homedir(), reason = null, clear = false, today,
+  arg, id, html = false, accept = [], track, scenario, now, runner, propose } = {}) {
   const lock = lockState(root, env, home);
   // With the lock off nothing names the actions: an unknown action and a known one get the same refusal,
   // except a plain `stop`, which must work whatever the lock says (contract). `stop --clear` needs the lock (TC-02).
@@ -98,6 +101,9 @@ export function runAuto(root, action, { json = false, env = process.env, home = 
   }
   if (action === 'stop') return runStop(root, { reason, clear, today, json });
   if (action === 'calibrate') return runCalibrate(root, { json, env, home });
+  const t = { ...(now === undefined ? {} : { now }), ...(runner ? { runner } : {}) };
+  if (action === 'plan') return runPlan(root, arg, { id, html, accept, json, env, home, ...t, ...(propose ? { propose } : {}) });
+  if (action === 'choose') return runChoose(root, arg, { track, scenario, json, env, ...t });
   const story = BUILT_BY[action];
   return refuseAuto('YAD-AUTO-NOT-BUILT', `yad auto ${action} is not built yet (EP-autopilot-${story})`, null, {}, json);
 }
