@@ -113,8 +113,6 @@ function s1(input) {
   const settings = lastPart(w[0] ?? '') === 'git' ? gitSettings(w) : [];
   if (g && g[0] === 'push') {
     if (settings.some((k) => /^remote\..*\.mirror$/.test(k))) return fired('a mirror push');
-    // A word built at run time (`git push $f`, `HEAD:$b`) could be anything: the safe side.
-    if (g.slice(1).some((x) => /[$`]/.test(x))) return fired('a push whose words are built at run time');
     if (g.includes('--delete') || g.includes('-d')) return fired('git push --delete');
     if (g.includes('--prune')) return fired('git push --prune');
     if (pushArgs(g).slice(1).some((r) => r.startsWith(':') && r.length > 1)) return fired('a push that deletes a branch');
@@ -141,6 +139,9 @@ function s2(input) {
   const prog = lastPart(w[0] ?? '');
   // A command aimed at another repo (`git -C <dir>`, `gh … --repo`), or a repo the hook could not name, is judged
   // against every repo's deploy branches: the safe side.
+  // A push word built at run time (`git push origin "$BRANCH"`) may name any branch: a release-boundary question,
+  // in every repo. The refusal asks for the branch written out.
+  if (view.git && view.git[0] === 'push' && view.git.slice(1).some((x) => /[$`]/.test(x))) return { trigger: 'push target unknown', hint: 'write the branch name out', exact: true };
   const elsewhere = (prog === 'git' && w.slice(1).some((x) => x === '-C' || x.startsWith('--git-dir') || x.startsWith('--work-tree')))
     || ((prog === 'gh' || prog === 'glab') && w.some((x) => x === '-R' || x === '--repo' || x.startsWith('--repo=')));
   const known = !elsewhere && typeof ctx.repo === 'string' && ctx.repo;
@@ -197,15 +198,18 @@ function s3(input) {
   return null;
 }
 
-// The owner's decision (2026-12-16): an S4 trigger holds only the program names, never an argument or value:
-// `gh secret set … [masked]`. Words are kept while they look like command names (lower-case letters, digits, `-`,
-// at most 3); the rest is masked.
+// The owner's decision (2026-12-16): an S4 trigger holds only the program name and known subcommand words, never an
+// argument or value: `gh secret set … [masked]`. The program is the first word that is not a setting (`X=…`), by its
+// last path part; after it only words from this FIXED list are kept, in order, at most two.
 export const MASK = '[masked]';
+const SUBCOMMAND_WORDS = new Set(['secret', 'auth', 'variable', 'api', 'login', 'logout', 'refresh', 'status', 'token', 'set', 'list', 'delete', 'remove', 'adduser']);
 export function maskTrigger(words) {
-  const list = Array.isArray(words) ? words : String(words ?? '').split(/\s+/);
-  const keep = [];
-  for (const x of list.map(String).filter(Boolean)) {
-    if (keep.length >= 3 || !/^[a-z][a-z0-9-]*$/.test(x)) break;
+  const list = (Array.isArray(words) ? words : String(words ?? '').split(/\s+/)).map(String).filter(Boolean);
+  const i = list.findIndex((x) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(x));
+  const prog = i < 0 ? '' : lastPart(list[i]).toLowerCase();
+  const keep = /^[a-z][a-z0-9._-]{0,31}$/.test(prog) ? [prog] : [];
+  for (const x of list.slice(i + 1)) {
+    if (keep.length >= 3 || !SUBCOMMAND_WORDS.has(x)) break;
     keep.push(x);
   }
   return `${keep.join(' ')}${keep.length ? ' ' : ''}… ${MASK}`;

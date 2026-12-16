@@ -1453,9 +1453,28 @@ const runLogLine = (line) => RUN_LOG_REDIRECT.test(line) || (RUN_LOG_IN_LINE.tes
 // that name into a goal's folder (`cp /tmp/run-log.jsonl autopilot/g-y/`); and, on a line that enters a goal's
 // folder (`cd autopilot/g-y && …`), a redirect into or a writer naming the bare file name. Always on. Reads pass.
 const RECORD_NAMES = { 'run-log.jsonl': 'runlog', 'decision.json': 'decision' };
-const GOAL_DIR = /(?:^|\/)autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/?$/i;
+const GOAL_DIR = /(?:^|\/)autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*(?:\/\.?)?$/i;
 const recordRefusal = (kind) => (kind === 'decision' ? DECISION_REFUSAL : RUN_LOG_REFUSAL);
+// `git checkout <ref> -- <path>`, `git restore [--source=<ref>] <path>`: a path that is a record file, or a folder
+// that holds them (`autopilot/`, `autopilot/g-y`), puts back an older one: refused, always.
+const HOLDS_RECORDS = /^(?:\.\/)?(?:[^\s]*\/)?autopilot(?:\/(?:g-[a-z0-9]+(?:-[a-z0-9]+)*)?)?\/?$/i;
+function gitRestoresRecord(words) {
+  const g = gitArgs(words);
+  if (!g || !['checkout', 'restore'].includes(g[0])) return null;
+  // Paths: after `--`; else, for checkout, every word but the first (the ref or branch); for restore, every word.
+  const dd = g.indexOf('--');
+  const plain = g.slice(1).filter((x) => !String(x).startsWith('-'));
+  const paths = dd >= 0 ? g.slice(dd + 1) : g[0] === 'checkout' ? plain.slice(1) : plain;
+  for (const raw of paths) {
+    const a = String(raw).replace(/["']/g, '');
+    if (isDecisionWord(a)) return DECISION_REFUSAL;
+    if (isRunLogWord(a) || HOLDS_RECORDS.test(a)) return RUN_LOG_REFUSAL;
+  }
+  return null;
+}
 function recordDirWrite(words) {
+  const restored = gitRestoresRecord(words);
+  if (restored) return restored;
   const w = stripPrefix(words);
   if (!w.length || !TOKEN_WRITERS.has(programOf(w[0]))) return null;
   const args = w.slice(1).map((x) => String(x).replace(/["']/g, ''));
@@ -1469,9 +1488,11 @@ function recordDirWrite(words) {
   }
   return null;
 }
-const CD_GOAL = /\bcd\s+["']?[^\s;&|]*autopilot\/g-[a-z0-9]+(?:-[a-z0-9]+)*\/?["']?(?=$|[\s;&|)])/i;
-const BARE_REDIRECT = /(?:>|>>|>\||&>)\s*["']?(?:\.\/)?(run-log\.jsonl|decision\.json)(?=$|[\s;|&)'"])/i;
-const BARE_WRITER = /(?:^|[\s;&|(])(?:rm|unlink|mv|cp|ln|tee|truncate|touch|install|dd|rsync|sed|perl|chmod)\s[^;&|]*?(?:^|[\s=/'"])(run-log\.jsonl|decision\.json)(?=$|[\s;|&)'"])/i;
+// A line that enters autopilot/ (or a folder under it) with `cd` or `pushd`, and then writes a record file by a
+// relative name (`run-log.jsonl`, `g-y/decision.json`), or restores one from git.
+const CD_GOAL = /\b(?:cd|pushd)\s+["']?[^\s;&|]*autopilot(?:\/[^\s;&|]*)?["']?(?=$|[\s;&|)])/i;
+const BARE_REDIRECT = /(?:>|>>|>\||&>)\s*["']?(?:\S*\/)?(run-log\.jsonl|decision\.json)(?=$|[\s;|&)'"])/i;
+const BARE_WRITER = /(?:^|[\s;&|(])(?:rm|unlink|mv|cp|ln|tee|truncate|touch|install|dd|rsync|sed|perl|chmod|git\s+(?:checkout|restore))\s[^;&|]*?(?:^|[\s=/'"])(run-log\.jsonl|decision\.json)(?=$|[\s;|&)'"])/i;
 function recordFileLine(line) {
   if (!CD_GOAL.test(line)) return null;
   const m = BARE_REDIRECT.exec(line) ?? BARE_WRITER.exec(line);
@@ -1486,7 +1507,9 @@ const RUN_LOG_REFUSAL = { allow: false, message: 'yad agent guard: an Autopilot 
 let guardRun = null;
 // Set for the line being judged (depth 0): it switches branches or changes a git setting (S2's branchUnknown).
 let lineMovesBranch = false;
-const MOVES_BRANCH = /\bgit\b[^;&|\n]*?\s(?:checkout|switch|config|branch\s+(?:\S+\s+)*?(?:-[a-zA-Z]*[fFmMcC][a-zA-Z]*|--force|--move|--copy))(?=$|[\s;&|)'"])/;
+// Also another work tree or git folder (`-C`, `--git-dir`, `--work-tree`, GIT_DIR=, GIT_WORK_TREE=, `worktree`) and a
+// moved HEAD (`symbolic-ref HEAD`): the branch a later push or merge runs on is then not the session's.
+const MOVES_BRANCH = /\bgit\b[^;&|\n]*?\s(?:checkout|switch|config|worktree|symbolic-ref|-C|--git-dir|--work-tree|branch\s+(?:\S+\s+)*?(?:-[a-zA-Z]*[fFmMcC][a-zA-Z]*|--force|--move|--copy))(?=$|[\s;&|)'"=])|\bGIT_(?:DIR|WORK_TREE|COMMON_DIR)=/;
 export function setGuardRun(ctx) {
   const was = guardRun;
   guardRun = ctx && typeof ctx === 'object' ? { ...ctx } : null;
@@ -1503,8 +1526,9 @@ const SECRET_REDIRECT = /(?:<|>|>>|>\||&>)\s*["']?(?:\S*\/)?(?:\.env(?:\.[^\s;|&
 const TRIGGER_MAX = 200;
 function runStop(hit, text) {
   // The owner's decision (2026-12-16): an S4 trigger holds only the program names, never an argument or value.
-  const trigger = hit.id === 'S4' ? maskTrigger(String(text)).slice(0, TRIGGER_MAX) : String(text).slice(0, TRIGGER_MAX);
-  return { allow: false, message: `yad agent guard: Autopilot stop ${hit.id} (${hit.name}): ${hit.trigger}, inside an Autopilot run. The command was not run. The stop is written to the goal's run log and the owner is told; only the owner resumes. Do not try another way to do it.`, stop: { rule: hit.id, trigger } };
+  // `exact`: the rule's own words are the trigger (a push whose target is not known).
+  const trigger = hit.exact ? hit.trigger : hit.id === 'S4' ? maskTrigger(String(text)).slice(0, TRIGGER_MAX) : String(text).slice(0, TRIGGER_MAX);
+  return { allow: false, message: `yad agent guard: Autopilot stop ${hit.id} (${hit.name}): ${hit.trigger}, inside an Autopilot run. The command was not run. The stop is written to the goal's run log and the owner is told; only the owner resumes.${hit.hint ? ` Next time, ${hit.hint}.` : ''} Do not try another way to do it.`, stop: { rule: hit.id, trigger } };
 }
 // EP-autopilot-S07 (R9, architecture D3): inside an Autopilot run (the lock on and YAD_AUTOPILOT_RUN set in the
 // hook's own environment, worked out by cli/hook.mjs and handed to the worker), an agent may not turn the
@@ -1529,7 +1553,7 @@ function partVerdict(part) {
   // Inside a run, the command stop rules come before the classic refusals, so a force push names S1.
   if (guardRun) {
     const hit = commandStops(commandView(part), { ...guardRun, ...(lineMovesBranch ? { branchUnknown: true } : {}) })[0];
-    if (hit) return runStop({ id: hit.id, name: hit.rule.name, trigger: hit.trigger }, stripPrefix(part).join(' '));
+    if (hit) return runStop({ id: hit.id, name: hit.rule.name, trigger: hit.trigger, hint: hit.hint, exact: hit.exact }, stripPrefix(part).join(' '));
   }
   const args = yadArgs(part);
   if (args) {
