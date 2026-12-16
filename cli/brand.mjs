@@ -6,9 +6,9 @@
 // fills from the Product's design system:
 //
 //   { "version": 1, "name": "…", "source": "DESIGN.md", "sourceHash": "sha256:…",
-//     "logo": "design/logo.svg", "mark": "design/mark.svg",
+//     "logo": "design/logo.svg", "mark": "design/mark.svg", "markDark": "design/mark-dark.svg" (optional),
 //     "colors": { "light": { bg, surface, text, muted, border, primary, accent }, "dark": { … } | null },
-//     "fonts": { "heading": { "family": "Cairo", "files": ["design/fonts/Cairo.woff2"] } | null, "body": …, "mono": … },
+//     "fonts": { "heading": { "family": "Cairo", "files": ["design/fonts/Cairo.woff2"], "weight": 800 (optional) } | null, "body": …, "mono": … },
 //     "status": { live, merged, active, planned, idle } | null }
 //
 // With no file — or a file that cannot be used — every page wears yadflow's own look (its logo's purple and
@@ -104,6 +104,8 @@ export function checkBrand(root, rec) {
   };
   const logo = files(rec.logo, 'logo', IMAGE_TYPES, IMAGE_CAP);
   const mark = files(rec.mark, 'mark', IMAGE_TYPES, IMAGE_CAP);
+  // EP-autopilot-S06 (finding 7): the mark for a dark ground, worn by a page's always-dark band in both themes.
+  const markDark = files(rec.markDark, 'markDark', IMAGE_TYPES, IMAGE_CAP);
   const fonts = {};
   let fontBytes = 0;
   for (const slot of FONT_SLOTS) {
@@ -117,7 +119,13 @@ export function checkBrand(root, rec) {
       fontBytes += fs.statSync(brandPath(root, ok)).size;
       list.push(ok);
     }
-    fonts[slot] = { family: f.family.trim(), files: list };
+    // EP-autopilot-S06 (finding 7): the weight of the slot's files, so a page uses the 800 cut as 800.
+    let weight = null;
+    if (f.weight !== undefined && f.weight !== null) {
+      if (Number.isInteger(f.weight) && f.weight >= 1 && f.weight <= 1000) weight = f.weight;
+      else problems.push(`fonts.${slot}.weight must be a whole number from 1 to 1000`);
+    }
+    fonts[slot] = { family: f.family.trim(), files: list, ...(weight === null ? {} : { weight }) };
   }
   if (fontBytes > FONT_CAP) { warnings.push(`the font files add up to ${Math.ceil(fontBytes / 1024)} KB — over ${FONT_CAP / 1024} KB they are not embedded in self-contained pages; the font names are still used`); }
   let status = null;
@@ -134,7 +142,7 @@ export function checkBrand(root, rec) {
     }
   }
   const brand = { version: BRAND_VERSION, name, source: typeof rec.source === 'string' ? rec.source : null, sourceHash: typeof rec.sourceHash === 'string' ? rec.sourceHash : null,
-    logo, mark, colors, fonts, status, fontBytes };
+    logo, mark, ...(markDark ? { markDark } : {}), colors, fonts, status, fontBytes };
   return { brand, problems, warnings };
 }
 
@@ -245,6 +253,7 @@ export function brandAssets(root, brand, origin) {
   };
   let mark = image(brand.mark) || image(brand.logo);
   if (!mark && origin === 'yadflow') { try { mark = dataUri('image/svg+xml', fs.readFileSync(YADFLOW_MARK_FILE)); } catch { mark = null; } }
+  const markNight = image(brand.markDark);
   const fonts = [];
   if ((brand.fontBytes || 0) <= FONT_CAP) {
     for (const slot of FONT_SLOTS) {
@@ -255,11 +264,19 @@ export function brandAssets(root, brand, origin) {
         const type = FONT_TYPES[path.extname(full).toLowerCase()];
         if (!type) continue; // a brand never breaks a page
         const [mime, format] = type;
-        try { fonts.push({ family: f.family, src: dataUri(mime, fs.readFileSync(full)), format }); } catch { /* left out */ }
+        const weight = f.weight ?? weightInName(rel);
+        try { fonts.push({ family: f.family, src: dataUri(mime, fs.readFileSync(full)), format, ...(weight ? { weight } : {}) }); } catch { /* left out */ }
       }
     }
   }
-  return { mark, fonts };
+  return { mark, fonts, ...(markNight ? { markNight } : {}) };
+}
+
+// A font file's weight in its name, as font packages name their cuts (`bricolage-grotesque-latin-800-normal.woff2`,
+// `Inter_700.ttf`): one 100…900 between separators. → the weight, or null.
+export function weightInName(rel) {
+  const m = /(?:^|[-_. ])([1-9]00)(?=[-_. ]|$)/.exec(path.basename(String(rel)).replace(/\.[a-z0-9]+$/i, ''));
+  return m ? Number(m[1]) : null;
 }
 
 const familyStack = (f, system) => (f ? `"${f.family}", ${system}` : system);
@@ -267,7 +284,9 @@ const familyStack = (f, system) => (f ? `"${f.family}", ${system}` : system);
 // (`--brand-bg`, `--brand-dark-bg`) so a page that is always dark (the map) can take the dark ones directly.
 export function brandCss(brand, assets) {
   const lines = [];
-  for (const f of assets.fonts) lines.push(`@font-face{font-family:"${f.family}";src:url(${f.src}) format("${f.format}");font-display:swap}`);
+  // A face with a known weight says it (finding 7), so the browser uses that cut instead of making a bolder one.
+  const weight = (f) => (Number.isInteger(f.weight) && f.weight >= 1 && f.weight <= 1000 ? `;font-weight:${f.weight}` : '');
+  for (const f of assets.fonts) lines.push(`@font-face{font-family:"${f.family}";src:url(${f.src}) format("${f.format}")${weight(f)};font-display:swap}`);
   const vars = [];
   for (const role of ROLES) vars.push(`--brand-${role}:${brand.colors.light[role]}`, `--brand-dark-${role}:${brand.colors.dark[role]}`);
   vars.push(`--brand-font-heading:${familyStack(brand.fonts?.heading || brand.fonts?.body, SYSTEM_SANS)}`);
@@ -275,6 +294,7 @@ export function brandCss(brand, assets) {
   vars.push(`--brand-font-mono:${familyStack(brand.fonts?.mono, SYSTEM_MONO)}`);
   for (const k of STATUS_KEYS) if (brand.status?.[k]) vars.push(`--brand-status-${k}:${brand.status[k]}`);
   if (assets.mark && DATA_IMAGE_RE.test(assets.mark)) vars.push(`--brand-mark:url("${assets.mark}")`);
+  if (assets.markNight && DATA_IMAGE_RE.test(assets.markNight)) vars.push(`--brand-mark-night:url("${assets.markNight}")`);
   lines.push(`:root{${vars.join(';')}}`);
   return lines.join('\n');
 }
@@ -314,6 +334,11 @@ html,body{font-family:var(--brand-font-body)}.brand h1{font-family:var(--brand-f
   issues: both(map([['--bg', 'bg'], ['--fg', 'text'], ['--dim', 'muted'], ['--card', 'surface'], ['--line', 'border'], ['--link', 'primary']], 'light'),
     map([['--bg', 'bg'], ['--fg', 'text'], ['--dim', 'muted'], ['--card', 'surface'], ['--line', 'border'], ['--link', 'primary']], 'dark'))
     + '\nbody{font-family:var(--brand-font-body)}h1,h2{font-family:var(--brand-font-heading)}',
+  // The Autopilot plan report (EP-autopilot-S06), as its DESIGN.md writes it: the page's own names take the 7 roles
+  // and the 3 stacks. Its night band reads the dark roles directly. No PAGE_TITLES entry: the page draws its mark.
+  auto: both(map([['--bg', 'bg'], ['--surface', 'surface'], ['--text', 'text'], ['--muted', 'muted'], ['--border', 'border'], ['--primary', 'primary'], ['--accent', 'accent']], 'light'),
+    map([['--bg', 'bg'], ['--surface', 'surface'], ['--text', 'text'], ['--muted', 'muted'], ['--border', 'border'], ['--primary', 'primary'], ['--accent', 'accent']], 'dark'))
+    + '\n:root{--sans:var(--brand-font-body);--head:var(--brand-font-heading);--mono:var(--brand-font-mono)}',
 });
 
 // Everything one page needs. → { css, name, origin, problems }
