@@ -109,3 +109,35 @@ test('weightInName: a 100…900 between separators, else null', () => {
   assert.equal(B.weightInName('x/Font 300.otf'), 300);
   for (const no of ['FernSans.woff2', 'font-1800.woff2', 'v800x.woff2', 'a-000-b.woff2', '']) assert.equal(B.weightInName(no), null, no);
 });
+
+// ---- T03: the report kind and the module option -----------------------------------------------------------------
+
+const RD = await import('./reports-dir.mjs');
+const LP = await import('./local-page.mjs');
+
+test('the report kind autopilot-plan: a name, a save into its own folder, and the catalog', () => {
+  assert.equal(RD.KINDS['autopilot-plan'], 'Autopilot plan');
+  const at = new Date(2026, 11, 16, 9, 5);
+  assert.equal(RD.reportName({ kind: 'autopilot-plan', scope: 'G-engine-nine', state: 'ab12cd34ef56', at, ext: 'html' }), '2026-12-16-0905--autopilot-plan--g-engine-nine--ab12cd34ef56.html');
+  const root = tmp();
+  const dir = path.join(root, 'reports');
+  try {
+    const saved = RD.saveReport(root, { kind: 'autopilot-plan', scope: 'G-x', state: 'abc', ext: 'html', content: '<!DOCTYPE html>', at, env: { [RD.REPORTS_ENV]: dir } });
+    assert.equal(saved.problem, undefined);
+    assert.equal(path.dirname(saved.file), path.join(dir, 'autopilot-plan'));
+    const list = RD.listReports(root, { env: { [RD.REPORTS_ENV]: dir } });
+    assert.deepEqual(list.entries.map((e) => [e.kind, e.scope]), [['autopilot-plan', 'G-x']]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('inlineSnapshot: module: true writes module scripts under the same hash CSP; the default is unchanged', () => {
+  const shell = '<head><meta http-equiv="Content-Security-Policy" content=""><link rel="stylesheet" href="a.css"></head><body><!--SERVED:start--><script src="a.js"></script><!--SERVED:end--><!--SCRIPTS--></body>';
+  const args = { shell, scripts: ['export const a = 1;'], css: 'p{}', dataId: 'd', data: { x: 1 } };
+  const classic = LP.inlineSnapshot(args);
+  assert.ok(classic.includes('<script>export const a = 1;</script>'));
+  assert.equal(classic.includes('type="module"'), false);
+  const mod = LP.inlineSnapshot({ ...args, module: true });
+  assert.ok(mod.includes('<script type="module">export const a = 1;</script>'));
+  assert.ok(mod.includes('<script type="application/json" id="d">{"x":1}</script>'), 'the data block stays a data block');
+  assert.equal(mod.replace(' type="module"', ''), classic, 'only the script type differs');
+});
