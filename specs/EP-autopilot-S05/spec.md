@@ -121,6 +121,9 @@ shown to give the worked example's answer on the 9 open engine issues, so the ow
    `inputs.json` with `accepted`, applied only on `--accept-override`) with **no built-in proposer**: the
    proposer is a parameter, empty in the CLI, and the tests pass one. Who proposes (an agent through a
    file or flag, or a fixed rule) is the owner's choice.
+   **Settled (owner, 2026-12-16):** the mechanism ships as it is, and what proposes an override is deferred
+   to a later story. Criterion 4 and TC-32 are met for the mechanism; the proposer is deferred by the
+   owner's decision.
 2. **"Every input is `{value, status, source}`"** covers the model's value inputs (R2). `goal`,
    `policies`, `classicPolicy`, `formulaVersion` and `calibrationVersion` stay unwrapped, because the
    model reads them as they are.
@@ -133,6 +136,10 @@ shown to give the worked example's answer on the 9 open engine issues, so the ow
    engine's `plan.json` fixture, because `inputs.json` now also holds the item repos and the overrides.
    Every other field equals the fixture's; `inputsSha` equals the sha256 of the written `inputs.json`.
 6. **`--html`** is accepted and answers `report: null` until S06 builds the page.
+7. **The guard refuses any shared-list writer naming `decision.json`** (`autopilot/<goal-id>/decision.json`,
+   the TOKEN_WRITERS list), including reads through those programs such as `sed -n p` and
+   `cp decision.json <elsewhere>`. Accepted (owner, 2026-12-16), the same as S01's token rule. `cat`, `rg`,
+   `jq`, `git show` and `git add` still pass.
 
 ## Tests (`cli/test-auto-plan.mjs`, new; own HOME, fake `gh`, temp git Products; no network)
 
