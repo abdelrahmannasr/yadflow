@@ -13,6 +13,7 @@ process.env.YAD_CAPTURE = '0';
 
 const S = await import('./auto/stops.mjs');
 const R = await import('./auto/record.mjs');
+const N = await import('./auto/notify.mjs');
 
 const tmp = (name = 'yad-stops-') => fs.mkdtempSync(path.join(os.tmpdir(), name));
 const NOW = Date.UTC(2026, 11, 16, 9, 0, 0);
@@ -249,4 +250,139 @@ test('TC-56: no summary record is written in this epic; a bad record or goal id 
     assert.equal(R.runIdOk('r-1.a_b'), true);
     assert.equal(R.runIdOk('a/b'), false);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- T04: notices, stops and the usage check --------------------------------------------------------------
+
+// A goal with a plan, its chosen scenario (cost $1.00, 100 min, 5-hour share 400‰) and a run log of steps.
+const SCEN = 'autopilot/balanced/k2';
+function goalWithPlan(T, goalId = 'G-x', steps = []) {
+  const plan = { scenarios: [{ id: SCEN, costMicroUsd: { total: 1_000_000 }, timeMin: 100, limitShare: { fiveHourPermille: 400, weekPermille: 100 } }] };
+  R.writeAutopilotFile(T, `autopilot/${goalId}/plan.json`, JSON.stringify(plan));
+  R.writeDecision(T, goalId, { goalId, track: 'autopilot', scenario: SCEN, planSha: 'x' });
+  if (steps.length) R.writeAutopilotFile(T, `autopilot/${goalId}/run-log.jsonl`, `${steps.map((x) => JSON.stringify({ type: 'step', ...x })).join('\n')}\n`);
+}
+// The fake senders: the terminal lines, and the desktop calls (never osascript).
+function fakes() {
+  const lines = [];
+  const desk = [];
+  return { lines, desk, send: { out: (l) => lines.push(l), desktop: (text) => { desk.push(text); return { ok: true }; }, platform: 'darwin', stopped: false } };
+}
+const logOf = (T, g = 'G-x') => R.readRunLog(T, g);
+
+test('TC-51: injected usage over the run log writes W1, W2, W3 warnings and an S6 stop, each once; nothing below each line', () => {
+  const cases = [
+    // [steps, window readings, the rules written]
+    [[{ usage: { costMicroUsd: 900_000 }, elapsedMin: 90 }], [{ fiveHourPct: 79 }], []],
+    [[{ usage: { costMicroUsd: 1_000_000 }, elapsedMin: 10 }], [], ['W1']],
+    [[{ usage: { costMicroUsd: 10 }, elapsedMin: 100 }], [], ['W2']],
+    [[{ usage: { costMicroUsd: 10 }, elapsedMin: 1 }], [{ fiveHourPct: 80 }], ['W3']],
+    [[{ usage: { costMicroUsd: 1_900_000 }, elapsedMin: 1 }], [], ['W1']],
+    [[{ usage: { costMicroUsd: 1_000_000 }, elapsedMin: 1 }, { usage: { costMicroUsd: 1_000_000 }, elapsedMin: 1 }], [], ['S6', 'W1']],
+    [[{ usage: { costMicroUsd: 1 }, elapsedMin: 200 }], [], ['S6', 'W2']],
+  ];
+  for (const [steps, readings, want] of cases) {
+    const T = tmp();
+    try {
+      goalWithPlan(T, 'G-x', steps);
+      const f = fakes();
+      const r = N.checkUsage(T, 'G-x', { readings, now: NOW, run: 'r1', ...f.send });
+      assert.deepEqual(r.fired, want, JSON.stringify(steps));
+      const log = logOf(T);
+      assert.deepEqual(log.filter((x) => x.type === 'warning' || x.type === 'stop').map((x) => x.rule), want);
+      for (const w of log.filter((x) => x.type === 'warning')) {
+        assert.ok(Number.isSafeInteger(w.measured), 'measured');
+        assert.ok(Number.isSafeInteger(w.planned), 'planned');
+      }
+      const stop = log.find((x) => x.type === 'stop');
+      if (stop) assert.deepEqual([stop.id, stop.rule, stop.run, typeof stop.trigger, Number.isSafeInteger(stop.costSoFar), Number.isSafeInteger(stop.timeSoFar)], ['stop-1', 'S6', 'r1', 'string', true, true]);
+      assert.equal(f.lines.length, want.length, 'one notice each');
+      // Each only once: a second check writes nothing new.
+      const again = N.checkUsage(T, 'G-x', { readings, now: NOW, ...f.send });
+      assert.deepEqual(again.fired, []);
+      assert.deepEqual(again.skipped, want);
+    } finally { fs.rmSync(T, { recursive: true, force: true }); }
+  }
+});
+
+test('checkUsage: no plan or no choice writes nothing; S7 fires on two halts of one lane', () => {
+  const T = tmp();
+  try {
+    assert.equal(N.checkUsage(T, 'G-x', { readings: [], ...fakes().send }).reason, 'no plan');
+    R.writeAutopilotFile(T, 'autopilot/G-y/plan.json', JSON.stringify({ scenarios: [] }));
+    assert.equal(N.checkUsage(T, 'G-y', { readings: [], ...fakes().send }).reason, 'no scenario chosen');
+    goalWithPlan(T, 'G-z', [{ story: 'S01', step: 'checks', halted: true }, { story: 'S01', step: 'checks', halted: true }]);
+    assert.deepEqual(N.checkUsage(T, 'G-z', { readings: [], now: NOW, ...fakes().send }).fired, ['S7']);
+    // The default readings come from the sampler file under `home` (an empty temp home here).
+    assert.deepEqual(N.checkUsage(T, 'G-z', { home: T, now: NOW, ...fakes().send }).fired, []);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-54: a notice holds only ids, rule names, numbers and links; it goes to the terminal, the run log and the desktop', () => {
+  const T = tmp();
+  try {
+    goalWithPlan(T, 'G-x', [{ usage: { costMicroUsd: 1_234_567 }, elapsedMin: 42 }]);
+    const f = fakes();
+    // A trigger built from a diff with code and an issue title.
+    const trigger = 'git commit -m "Fix: login leaks token (issue: Users can see other users\' carts)" && echo "const secret = process.env.TOKEN;"';
+    const { record, notice } = N.fireStop(T, 'G-x', { rule: 'S4', trigger, run: 'r1', step: 'implement', now: NOW, ...f.send });
+    assert.equal(record.trigger.startsWith('git commit'), true, 'the log keeps the trigger');
+    assert.deepEqual(notice.sent, ['terminal', 'log', 'desktop']);
+    assert.equal(f.lines.length, 1);
+    assert.deepEqual(f.desk, f.lines);
+    const text = f.lines[0];
+    assert.equal(text, 'Autopilot stopped (stop-1): S4 security, privacy or money · goal G-x · run r1 · cost $1.23, time 42 min so far · yad auto status G-x');
+    for (const bad of ['login', 'token', 'carts', 'secret', 'const', 'process', 'git', 'issue', 'Fix']) assert.ok(!text.includes(bad), bad);
+    // Only ids, the table's rule name, numbers and the link command remain.
+    const rest = text.replace('S4 security, privacy or money', '').replace(/stop-1|G-x|r1|yad auto status/g, '').replace(/\$?[0-9.]+|min|cost|time|so far|goal|run|Autopilot stopped/g, '');
+    assert.match(rest, /^[\s·():,]*$/);
+    const notices = logOf(T).filter((x) => x.type === 'notice');
+    assert.deepEqual(notices.map((x) => [x.channel, x.ref]), [['terminal', 'stop-1'], ['log', 'stop-1'], ['desktop', 'stop-1']]);
+    for (const n of notices) assert.deepEqual(Object.keys(n).sort(), ['channel', 'goalId', 'ref', 't', 'type']);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-54: off macOS the desktop notice is skipped; with no desktop runner nothing is sent there; a failed one is not logged', () => {
+  const T = tmp();
+  try {
+    const f = fakes();
+    const linux = N.notify(T, 'G-x', 'W1', { rule: 'W1', numbers: { measured: 1, planned: 1 }, ...f.send, platform: 'linux', now: NOW });
+    assert.deepEqual(linux.sent, ['terminal', 'log']);
+    assert.equal(f.desk.length, 0);
+    const none = N.notify(T, 'G-x', 'W2', { rule: 'W2', numbers: { measured: 5, planned: 4 }, out: () => {}, stopped: false, platform: 'darwin', now: NOW });
+    assert.deepEqual(none.sent, ['terminal', 'log']);
+    assert.equal(none.text, 'Autopilot warning: W2 time at the plan · goal G-x · time 5 min of 4 min planned · yad auto status G-x');
+    const failed = N.notify(T, 'G-x', 'W3', { rule: 'W3', numbers: { measured: 812 }, out: () => {}, stopped: false, platform: 'darwin', desktop: () => ({ ok: false }), now: NOW });
+    assert.deepEqual(failed.sent, ['terminal', 'log']);
+    assert.match(failed.text, /window 81% used/);
+    const threw = N.notify(T, 'G-x', 'W1', { rule: 'W1', out: () => {}, stopped: false, platform: 'darwin', desktop: () => { throw new Error('no'); }, now: NOW });
+    assert.deepEqual(threw.sent, ['terminal', 'log']);
+    assert.match(threw.text, /cost not available of not available planned/);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-54: while stopped, only the stop\'s own notice is sent', () => {
+  const T = tmp();
+  try {
+    const f = fakes();
+    const held = N.notify(T, 'G-x', 'W1', { rule: 'W1', numbers: { measured: 1, planned: 1 }, ...f.send, stopped: true, now: NOW });
+    assert.deepEqual(held, { sent: [], held: true, text: null });
+    const stop = N.fireStop(T, 'G-x', { rule: 'S1', trigger: 'git push --force', now: NOW, ...f.send, stopped: true });
+    assert.deepEqual(stop.notice.sent, ['terminal', 'log', 'desktop']);
+    assert.equal(f.lines.length, 1);
+    // Read from the committed kill switch when `stopped` is not given.
+    fs.mkdirSync(path.join(T, '.sdlc'), { recursive: true });
+    fs.writeFileSync(path.join(T, '.sdlc', 'automation.json'), JSON.stringify({ kill: { on: true, reason: 'x', date: '2026-12-16' } }));
+    assert.equal(N.notify(T, 'G-x', 'W2', { rule: 'W2', out: () => {}, now: NOW }).held, true);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('notice text: bad ids never reach it; money and shares are whole-number arithmetic', () => {
+  assert.equal(N.dollars(0), '$0.00');
+  assert.equal(N.dollars(1_005_000), '$1.00');
+  assert.equal(N.dollars(12_345_678), '$12.34');
+  assert.equal(N.dollars(1.5), 'not available');
+  const t = N.noticeText({ goalId: 'G-x; rm -rf /', ref: 'stop-2', rule: 'S9', run: 'r/../x', numbers: {} });
+  assert.equal(t, 'Autopilot stopped (stop-2): S9 hotfix or gate skip · goal the goal · cost not available, time not available so far · yad auto status <goal-id>');
+  assert.match(N.noticeText({ goalId: 'G-x', ref: 'stop-1', rule: 'S99' }), /: a rule ·/);
 });
