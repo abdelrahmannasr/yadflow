@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 process.env.YAD_NO_UPDATE_NOTIFIER = '1';
 process.env.YAD_PLATFORM_LOGIN = '0';
@@ -16,6 +17,7 @@ const R = await import('./auto/record.mjs');
 const N = await import('./auto/notify.mjs');
 const P = await import('./auto/preflight.mjs');
 const G = await import('./agent-guard.mjs');
+const H = await import('./hook.mjs');
 
 const tmp = (name = 'yad-stops-') => fs.mkdtempSync(path.join(os.tmpdir(), name));
 const NOW = Date.UTC(2026, 11, 16, 9, 0, 0);
@@ -551,4 +553,107 @@ test('R11: an agent\'s shell write of a run log is refused, always; reading it p
     }
   }
   for (const line of [`cat ${f}`, `tail -n 5 ${f}`, `rg stop ${f}`, `git show HEAD:${f}`, `jq . ${f}`]) assert.equal(G.agentGuardDecision(line).allow, true, line);
+});
+
+// ---- T07: the hook — the run context, the stop record and the edit guard ---------------------------------
+
+// A git Product with the lock fully on and an `engine` repo registered beside it.
+function runProduct() {
+  const { T, home, env } = lockedProduct();
+  const g = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { stdio: 'pipe', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  const product = path.join(T, 'product');
+  const engine = path.join(T, 'engine');
+  for (const d of [product, engine]) {
+    fs.mkdirSync(d, { recursive: true });
+    g(d, 'init', '-q', '-b', 'main');
+    g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x');
+  }
+  fs.mkdirSync(path.join(product, '.sdlc'), { recursive: true });
+  fs.renameSync(path.join(T, '.sdlc', 'product.json'), path.join(product, '.sdlc', 'product.json'));
+  fs.writeFileSync(path.join(product, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'engine', path: '../engine', default_branch: 'main', git_url: 'https://github.com/o/engine.git' }] }));
+  g(engine, 'checkout', '-q', '-b', 'release');
+  return { T, home, env, product, engine };
+}
+
+test('guardRunContext: null outside a run (no marker, or the lock off); the run\'s context inside one', () => {
+  const { T, home, env, product, engine } = runProduct();
+  try {
+    // TC-52, the hook half: the lock on but no marker → no run, so no command rule applies.
+    assert.equal(H.guardRunContext(product, engine, env, home), null);
+    assert.equal(H.guardRunContext(product, engine, { YAD_AUTOPILOT_RUN: 'G-x/r1' }, home), null, 'lock env part off');
+    const ctx = H.guardRunContext(product, engine, { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home);
+    assert.deepEqual({ ...ctx, product: path.basename(ctx.product) }, { goalId: 'G-x', runId: 'r1', product: 'product', repo: 'engine', branch: 'release', pushed: false, defaultBranch: 'main' });
+    const inProduct = H.guardRunContext(product, product, { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home);
+    assert.equal(inProduct.repo, 'Product');
+    assert.equal(inProduct.branch, 'main');
+    // A bad marker still applies the rules (a context), and names no goal to write to.
+    const bad = H.guardRunContext(product, engine, { ...env, YAD_AUTOPILOT_RUN: '../x/r1/z' }, home);
+    assert.equal(bad.goalId, null);
+    assert.equal(bad.runId, null);
+    // Found by its origin URL when the path does not match (a worktree elsewhere).
+    const fake = (cmd, args) => (args.includes('get-url') ? { ok: true, stdout: 'git@github.com:o/engine.git' } : args.includes('HEAD') ? { ok: true, stdout: 'feat/x' } : { ok: args.includes('@{u}') });
+    const wt = H.guardRunContext(product, os.tmpdir(), { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home, fake);
+    assert.deepEqual([wt.repo, wt.branch, wt.pushed], ['engine', 'feat/x', true]);
+    const none = H.guardRunContext(product, os.tmpdir(), { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home, () => ({ ok: false }));
+    assert.deepEqual([none.repo, none.branch, none.pushed], [null, null, null]);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-49: a stopped command appends a stop record (id, rule, trigger, costSoFar, timeSoFar) to the goal\'s run log, once', async () => {
+  const { T, home, env, product, engine } = runProduct();
+  try {
+    const ctx = H.guardRunContext(product, engine, { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home);
+    // The verdict, judged in the real worker with the run's context.
+    const { verdict } = await H.judgeInWorker('git push origin release', null, { inRun: true, run: ctx });
+    assert.equal(verdict.allow, false);
+    assert.equal(verdict.stop.rule, 'S2');
+    const lines = [];
+    const desk = [];
+    const r = await H.recordGuardStop(verdict.stop, ctx, { desktop: (t) => { desk.push(t); return { ok: true }; }, out: (l) => lines.push(l) });
+    assert.equal(r.record.id, 'stop-1');
+    const log = R.readRunLog(product, 'G-x');
+    const stop = log.find((x) => x.type === 'stop');
+    assert.deepEqual(Object.keys(stop).sort(), ['costSoFar', 'goalId', 'id', 'rule', 'run', 't', 'timeSoFar', 'trigger', 'type']);
+    assert.deepEqual([stop.id, stop.rule, stop.trigger, stop.costSoFar, stop.timeSoFar, stop.run], ['stop-1', 'S2', 'git push origin release', 0, 0, 'r1']);
+    assert.equal(log.filter((x) => x.type === 'notice').length, process.platform === 'darwin' ? 3 : 2);
+    assert.equal(lines.length, 1);
+    // Every TC-49 command, through the same path, writes its own stop.
+    for (const [rule, line, c] of TC49) {
+      const v = inRunGuard({ ...c, goalId: 'G-y' }, () => G.agentGuardDecision(line));
+      await H.recordGuardStop(v.stop, { ...ctx, goalId: 'G-y' }, { desktop: null, out: () => {} });
+      assert.equal(R.readRunLog(product, 'G-y').filter((x) => x.type === 'stop').at(-1).rule, rule, line);
+    }
+    assert.equal(R.readRunLog(product, 'G-y').filter((x) => x.type === 'stop').length, TC49.length);
+    // No goal, no record; a write that fails is swallowed (the command is refused anyway).
+    assert.equal(await H.recordGuardStop(verdict.stop, { ...ctx, goalId: null }), null);
+    const was = console.error;
+    try {
+      console.error = () => {};
+      assert.equal(await H.recordGuardStop(verdict.stop, { ...ctx, product: path.join(product, '.sdlc', 'repos.json') }, { desktop: null, out: () => {} }), null);
+    } finally { console.error = was; }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-55: the file-edit hook refuses an agent\'s edit of autopilot/<goal-id>/run-log.jsonl, by name and through a link', () => {
+  const T = tmp();
+  try {
+    const f = path.join(T, 'autopilot', 'G-x', 'run-log.jsonl');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, '');
+    for (const p of [f, path.join(T, 'AUTOPILOT', 'G-X', 'RUN-LOG.JSONL')]) {
+      const v = H.autopilotRunLogEditVerdict({ cwd: T, tool_name: 'Write', tool_input: { file_path: p, content: '{}' } });
+      assert.equal(v.allow, false, p);
+      assert.equal(v.message, H.AUTOPILOT_RUN_LOG_EDIT_DENY);
+    }
+    fs.symlinkSync(f, path.join(T, 'log.jsonl'));
+    assert.equal(H.autopilotRunLogEditVerdict({ cwd: T, tool_name: 'Edit', tool_input: { file_path: 'log.jsonl', old_string: 'a', new_string: 'b' } }).allow, false);
+    assert.equal(H.autopilotRunLogEditVerdict({ cwd: T, tool_name: 'Write', tool_input: { file_path: path.join(T, 'autopilot', 'G-x', 'plan-notes.md') } }).allow, true);
+    // Through the hook's own entry point (paths given, so no stdin is read).
+    const err = console.error;
+    const code = process.exitCode;
+    try {
+      console.error = () => {};
+      assert.equal(H.runLedgerGuardHook({ paths: [f] }), 2);
+    } finally { console.error = err; process.exitCode = code; }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
