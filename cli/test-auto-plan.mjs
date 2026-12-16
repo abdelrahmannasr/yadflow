@@ -385,14 +385,15 @@ test('runPlan: the 9 issues → the four files, the plan of the worked example, 
   } finally { s.done(); }
 });
 
-test('runPlan: no calibration is a warning and "not available" times, still a plan; --html answers report null', () => {
+test('runPlan: no calibration is a warning and "not available" times, still a plan; --html saves the report (S06)', () => {
   const s = product({ calibration: false });
   try {
     const a = planIt(s, NINE, { html: true });
     assert.equal(a.ok, true);
     assert.ok(a.warnings.some((w) => /no autopilot\/calibration\.json yet/.test(w)));
-    assert.ok(a.warnings.some((w) => /EP-autopilot-S06/.test(w)));
-    assert.equal(a.report, null);
+    assert.equal(a.warnings.some((w) => /EP-autopilot-S06/.test(w)), false);
+    assert.match(a.report, /autopilot-plan[\\/][^\\/]+--autopilot-plan--g-engine-nine--[0-9a-f]{12}\.html$/);
+    assert.ok(fs.existsSync(a.report));
     assert.equal(a.calibrationVersion, 'not available');
     assert.ok(a.scenarios.every((x) => x.timeMin === 'not available'));
   } finally { s.done(); }

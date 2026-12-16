@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<!-- The Autopilot plan report (EP-autopilot-S06): yad auto plan <goal> --html. The page's script fills every number;
+     without it the headings stay, with no numbers. -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="">
+<meta name="color-scheme" content="light dark">
+<title>Autopilot plan · __GOAL_NAME__</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+
+<nav class="topbar" aria-label="Report sections">
+  <a class="topbar-brand" href="#report-masthead"><span class="brand-mark" aria-hidden="true"></span><span class="topbar-name">Autopilot plan</span></a>
+  <div class="topbar-links" id="topbar-links">
+    <a href="#report-hand">Your hand</a><a href="#report-tradeoff">Options</a><a href="#report-mirror">Compare</a><a href="#report-timeline">Timeline</a><a href="#report-choose">Choose</a><a href="#report-accuracy">Accuracy</a>
+  </div>
+</nav>
+
+<div class="hero">
+  <header class="masthead" id="report-masthead">
+    <div class="masthead-id">
+      <p class="title" id="goal-title"><span class="brand-mark" aria-hidden="true"></span><span id="goal-name">Autopilot plan</span></p>
+      <p class="meta" id="goal-meta"></p>
+    </div>
+    <dl class="stamp" id="stamp"></dl>
+  </header>
+
+  <section id="report-hand" class="hand" aria-labelledby="hand-h">
+    <div class="hand-copy">
+      <p class="kicker">Your hand on each track</p>
+      <h1 id="hand-h">Autopilot plan</h1>
+      <p class="lede" id="hand-lede"></p>
+      <dl class="hand-facts" id="hand-facts"></dl>
+    </div>
+    <div class="stage">
+      <div class="hand-chart" id="hand-chart" role="img"></div>
+      <div class="hand-time" id="hand-time"></div>
+    </div>
+  </section>
+</div>
+
+<div id="report-states" class="banners" aria-live="polite"></div>
+
+<div class="layout">
+<main class="main">
+
+  <section id="report-tradeoff" class="explore" aria-labelledby="explore-h">
+    <div class="section-head">
+      <h2 id="explore-h">Every option, time against cost</h2>
+      <div class="seg" role="radiogroup" aria-label="Horizontal axis">
+        <button type="button" role="radio" aria-checked="true" data-axis="time">Time</button>
+        <button type="button" role="radio" aria-checked="false" data-axis="acts">Your actions</button>
+      </div>
+    </div>
+    <p class="hint" id="explore-hint"></p>
+    <div class="trade" id="trade"></div>
+    <ul class="legend" id="trade-legend"></ul>
+  </section>
+
+  <section id="report-scenarios" class="pick" aria-labelledby="pick-h">
+    <h2 id="pick-h" class="visually-hidden">Named scenarios</h2>
+    <div class="scenarios" id="scenarios" role="radiogroup" aria-label="Scenario shown below"></div>
+  </section>
+
+  <section id="report-mirror" class="ledger" aria-labelledby="ledger-h">
+    <h2 id="ledger-h">Autopilot against classic</h2>
+    <table class="mirror" id="mirror"></table>
+  </section>
+
+  <section id="report-timeline" class="timeline" aria-labelledby="tl-h">
+    <div class="section-head">
+      <h2 id="tl-h">Timeline</h2>
+      <p class="hint" id="tl-hint"></p>
+    </div>
+    <div class="gantt" id="gantt"></div>
+    <ul class="legend" id="gantt-legend"></ul>
+    <details class="tl-table"><summary>The timeline as a table</summary><div id="tl-table"></div></details>
+  </section>
+
+  <section id="report-choose" class="choose" aria-labelledby="choose-h">
+    <h2 id="choose-h">Choose a track</h2>
+    <div id="choose-body"></div>
+  </section>
+
+  <section id="report-accuracy" class="accuracy" aria-labelledby="acc-h">
+    <h2 id="acc-h">How far to trust these numbers</h2>
+    <div id="accuracy"></div>
+  </section>
+
+</main>
+
+<aside id="report-inputs" class="inputs" aria-labelledby="inputs-h">
+  <div class="inputs-title">
+    <h2 id="inputs-h">Inputs</h2>
+    <span id="inputs-count" class="inputs-count"></span>
+    <button type="button" id="inputs-toggle" class="inputs-toggle" aria-expanded="true" aria-controls="inputs-body">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5l5 5-5 5"/></svg>
+      <span class="inputs-toggle-label">Hide inputs</span>
+    </button>
+  </div>
+  <div id="inputs-body" class="inputs-body">
+    <p class="hint">Change a value and the page runs the same plan again. Whole numbers only, within each input's range; three-point values keep a ≤ m ≤ b.</p>
+    <div id="inputs-state" class="inputs-state" aria-live="polite"></div>
+    <div id="inputs-list"></div>
+    <div class="inputs-actions">
+      <button type="button" id="export" class="btn">Export inputs.json</button>
+      <button type="button" id="reset" class="btn quiet" disabled>Undo all changes</button>
+    </div>
+  </div>
+</aside>
+</div>
+
+<div class="trace" id="report-trace" role="dialog" aria-modal="false" aria-labelledby="trace-h" hidden>
+  <div class="trace-head">
+    <h2 id="trace-h">Trace</h2>
+    <button type="button" class="btn quiet" id="trace-close">Close</button>
+  </div>
+  <div id="trace-body"></div>
+</div>
+
+<div class="tip" id="tip" role="tooltip" hidden></div>
+
+<footer class="foot" id="foot"></footer>
+
+<!--SERVED:start--><script type="module" src="page.mjs"></script><!--SERVED:end-->
+<!--SCRIPTS-->
+</body>
+</html>

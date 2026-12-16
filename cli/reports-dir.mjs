@@ -57,6 +57,7 @@ export const KINDS = Object.freeze({
   history: 'History',
   claims: 'Claims',
   doctor: 'Doctor',
+  'autopilot-plan': 'Autopilot plan',
 });
 
 const git = (runner, cwd, args) => {
