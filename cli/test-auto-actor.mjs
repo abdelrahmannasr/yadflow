@@ -1,0 +1,142 @@
+// EP-autopilot-S09: honest records — the `actor` block on closings, Build step closes, trust runs and ships;
+// the `Autopilot-Run` trailer through the gates; gate-sync copying the actor from a merged Autopilot PR; and
+// `yad status` showing an agent's act apart. TC-57 to TC-61.
+// Every case runs on a temp folder with fixed inputs and injected platform answers: no test reaches the
+// network, the real home or the developer's platform login.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+process.env.YAD_NO_UPDATE_NOTIFIER = '1';
+process.env.YAD_PLATFORM_LOGIN = '0';
+process.env.YAD_PLATFORM_READ = '0';
+process.env.YAD_CAPTURE = '0';
+
+const A = await import('./auto/actor.mjs');
+const { closingRecord, advanceState } = await import('./epic-state.mjs');
+const { planStart, planStep, trustEntry, buildShip } = await import('./build.mjs');
+const { writeJSON } = await import('./lib.mjs');
+const { writeTrustRun } = await import('./ledger.mjs');
+
+const tmp = (name = 'yad-actor-') => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name)));
+const GIT_ENV = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/.test(k))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+const git = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe', env: GIT_ENV }).toString().trim();
+const write = (dir, files) => {
+  for (const [rel, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content);
+  }
+};
+// Run `fn` with the console quiet; the lines it printed are returned with its result.
+async function quiet(fn) {
+  const lines = [];
+  const keep = { log: console.log, error: console.error, warn: console.warn };
+  console.log = console.error = console.warn = (...a) => lines.push(a.join(' '));
+  try { return { value: await fn(), out: lines.join('\n') }; } finally { Object.assign(console, keep); }
+}
+
+// An actor block per the contract.
+const ACTOR = Object.freeze({ kind: 'agent', track: 'autopilot', run: 'R-20261216-01', role: 'build', assistant: 'claude-code', assistantVersion: '2.1.0', model: 'claude-opus-5-5', effort: 'high', session: 'sess-0001' });
+
+// ---- T02: the actor block --------------------------------------------------------------------------------
+
+test('actor: a block per the contract is kept, in the contract key order', () => {
+  const shuffled = Object.fromEntries(Object.entries(ACTOR).reverse());
+  const got = A.actorBlock(shuffled);
+  assert.deepEqual(got, ACTOR);
+  assert.deepEqual(Object.keys(got), A.ACTOR_KEYS);
+  for (const role of A.ACTOR_ROLES) assert.ok(A.actorBlock({ ...ACTOR, role }), role);
+  for (const assistant of A.ACTOR_ASSISTANTS) assert.ok(A.actorBlock({ ...ACTOR, assistant }), assistant);
+});
+
+test('actor: all or nothing — a missing key, an extra key or a bad value is no block', () => {
+  const without = (k) => Object.fromEntries(Object.entries(ACTOR).filter(([key]) => key !== k));
+  const bad = [
+    null, undefined, 'agent', 7, [], [ACTOR],
+    ...A.ACTOR_KEYS.map(without),
+    { ...ACTOR, extra: 1 },
+    { ...ACTOR, kind: 'person' }, { ...ACTOR, track: 'classic' },
+    { ...ACTOR, role: 'deploy' }, { ...ACTOR, assistant: 'copilot' },
+    { ...ACTOR, run: '' }, { ...ACTOR, model: 7 }, { ...ACTOR, effort: null }, { ...ACTOR, session: 'a\nb' },
+    { ...ACTOR, assistantVersion: '\u001b[31m2' }, { ...ACTOR, run: ' R1' }, { ...ACTOR, model: 'x'.repeat(201) },
+  ];
+  for (const b of bad) assert.equal(A.actorBlock(b), null, JSON.stringify(b));
+  assert.ok(A.actorBlock({ ...ACTOR, model: 'x'.repeat(200) }), '200 characters is the limit');
+});
+
+test('actor: the note every view prints is the story\'s words', () => {
+  assert.equal(A.ACTOR_NOTE, "the agent's own statement, made under the owner's login: an audit trail, not proof");
+});
+
+// ---- The four record kinds, built the way the ledger writes them -------------------------------------------
+
+// A Shape step closed by a merge (advanceState), written as state.json.
+function closingFile(dir, extra = {}) {
+  const state = { epicId: 'EP-x', currentStep: 'epic-review', steps: [
+    { id: 'epic', type: 'author', artifact: 'epic.md', status: 'done' },
+    { id: 'epic-review', type: 'review+approve', artifact: 'epic.md', status: 'in_review' },
+    { id: 'stories', type: 'author', artifact: 'stories/', status: 'todo' },
+  ] };
+  const next = advanceState(JSON.parse(JSON.stringify(state)), state.steps[1], { by: 'al', date: '2026-12-16', pr: 9, commit: 'abc1234def', hash: 'sha256:aa', mergedBy: 'bo', ...extra });
+  writeJSON(path.join(dir, 'state.json'), next);
+  return { text: fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), state: next };
+}
+// A Build lane step closed by an agent on a dial a person advances (planStep), written as the build state.
+function buildCloseFile(dir, extra = {}) {
+  let bs = planStart(null, { story: 'EP-x-S01', repo: 'api', declared: ['api'], storiesPassed: true }).buildState;
+  bs = planStep(bs, { story: 'EP-x-S01', repo: 'api', step: 'spec', to: 'done', by: 'al', date: '2026-12-16', via: 'agent', ...extra }).buildState;
+  writeJSON(path.join(dir, 'bs.json'), bs);
+  return { text: fs.readFileSync(path.join(dir, 'bs.json'), 'utf8'), bs };
+}
+// A trust run (trustEntry), written as its shard.
+function trustFile(dir, extra = {}) {
+  const lane = planStart(null, { story: 'EP-x-S01', repo: 'api', declared: ['api'], storiesPassed: true }).buildState.repos.api;
+  const entry = trustEntry({ story: 'EP-x-S01', repo: 'api', step: 'spec', verdict: 'approved-unchanged', ranBy: 'machine', date: '2026-12-16', lane, uid: 'abcd1234', ...extra });
+  fs.mkdirSync(path.join(dir, 'ep/.sdlc'), { recursive: true });
+  const w = writeTrustRun(path.join(dir, 'ep'), entry);
+  return { text: fs.readFileSync(w.file, 'utf8'), entry };
+}
+// A ship recorded by hand (buildShip) on a Product with no platform and the repo not checked out here.
+async function shipFile(extra = {}) {
+  const P = tmp('yad-actor-ship-');
+  const st = (id, type) => ({ id, type, artifact: id.startsWith('stories') ? 'stories/' : 'epic.md', status: 'done', risk_tags: [] });
+  write(P, {
+    '.sdlc/product.json': JSON.stringify({ name: 'p' }),
+    '.sdlc/repos.json': JSON.stringify({ repos: [{ name: 'api' }] }),
+    'epics/EP-l/epic.md': '---\nid: EP-l\ntype: chore\nstatus: approved\n---\n# EP-l\n',
+    'epics/EP-l/.sdlc/state.json': JSON.stringify({ epicId: 'EP-l', profile: 'chore', currentStep: 'ready-for-build', steps: [st('epic', 'author'), st('epic-review', 'review+approve'), st('stories', 'author'), st('stories-review', 'review+approve')] }),
+    'epics/EP-l/.sdlc/approvals.json': '[]',
+    'epics/EP-l/.sdlc/comments.json': '[]',
+    'epics/EP-l/stories/EP-l-S01.md': '---\nid: EP-l-S01\nepic: EP-l\nstatus: approved\nrepos: [api]\n---\n# S01\n',
+  });
+  git(P, 'init', '-q', '-b', 'main');
+  try {
+    const { value } = await quiet(() => buildShip(P, { story: 'EP-l-S01', task: 'T01', repo: 'api', mergeCommit: 'abcdef1234567', approvers: ['bo'], today: '2026-12-16', fetch: false, ...extra }));
+    return { text: fs.readFileSync(path.join(P, value.file), 'utf8'), ship: value.ship };
+  } finally { fs.rmSync(P, { recursive: true, force: true }); }
+}
+
+// The bytes each writer gave before S09, captured from the code at origin/main (cb9b768f) with the inputs above.
+const BEFORE = {
+  closing: '{\n  "epicId": "EP-x",\n  "currentStep": "stories",\n  "steps": [\n    {\n      "id": "epic",\n      "type": "author",\n      "artifact": "epic.md",\n      "status": "done"\n    },\n    {\n      "id": "epic-review",\n      "type": "review+approve",\n      "artifact": "epic.md",\n      "status": "done",\n      "closed": {\n        "by": "al",\n        "date": "2026-12-16",\n        "via": "merge",\n        "pr": 9,\n        "commit": "abc1234def",\n        "hash": "sha256:aa",\n        "mergedBy": "bo"\n      }\n    },\n    {\n      "id": "stories",\n      "type": "author",\n      "artifact": "stories/",\n      "status": "in_progress"\n    }\n  ]\n}\n',
+  closingRecord: '{"by":"al","date":"2026-12-16","via":"merge","pr":9}',
+  buildClose: '{\n  "story": "EP-x-S01",\n  "repos": {\n    "api": {\n      "currentStep": "tasks",\n      "steps": [\n        {\n          "id": "spec",\n          "automation": "human_approve",\n          "advance": "human",\n          "locked": false,\n          "status": "done",\n          "closed": {\n            "by": "al",\n            "date": "2026-12-16",\n            "via": "agent"\n          }\n        },\n        {\n          "id": "tasks",\n          "automation": "human_approve",\n          "advance": "human",\n          "locked": false,\n          "status": "todo"\n        },\n        {\n          "id": "implement",\n          "automation": "human_approve",\n          "advance": "human",\n          "locked": false,\n          "status": "todo"\n        },\n        {\n          "id": "checks",\n          "automation": "human_approve",\n          "advance": "human",\n          "locked": false,\n          "status": "todo"\n        },\n        {\n          "id": "engineer-review",\n          "automation": "human_approve",\n          "advance": "human",\n          "locked": true,\n          "status": "todo"\n        }\n      ]\n    }\n  }\n}\n',
+  trust: '{\n  "schemaVersion": 10,\n  "story": "EP-x-S01",\n  "repo": "api",\n  "step": "spec",\n  "uid": "abcd1234",\n  "automation": "human_approve",\n  "advance": "human",\n  "verdict": "approved-unchanged",\n  "signals": {},\n  "ranBy": "machine",\n  "date": "2026-12-16"\n}\n',
+  ship: '{\n  "schemaVersion": 10,\n  "story": "EP-l-S01",\n  "task": "T01",\n  "repo": "api",\n  "branch": null,\n  "pr": "local",\n  "mergeCommit": "abcdef1234567",\n  "gates": [],\n  "ai_review": null,\n  "engineer_review": [\n    {\n      "approver": "bo",\n      "engagement": "none"\n    }\n  ],\n  "companion": {\n    "trailer": false,\n    "cards": false,\n    "chat": false\n  },\n  "risk": null,\n  "shippedAt": "2026-12-16"\n}\n',
+};
+
+// ---- TC-57: with no actor, every record is byte for byte as before S09 --------------------------------------
+
+test('TC-57: with no actor, a closing, a Build step close, a trust run and a ship are byte for byte as before', async () => {
+  const T = tmp();
+  try {
+    assert.equal(closingFile(T).text, BEFORE.closing, 'step closing (state.json)');
+    assert.equal(JSON.stringify(closingRecord({ by: 'al', date: '2026-12-16', via: 'merge', pr: 9 })), BEFORE.closingRecord, 'closingRecord');
+    assert.equal(buildCloseFile(T).text, BEFORE.buildClose, 'Build step close (build state)');
+    assert.equal(trustFile(T).text, BEFORE.trust, 'trust run shard');
+    assert.equal((await shipFile()).text, BEFORE.ship, 'ship shard');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
