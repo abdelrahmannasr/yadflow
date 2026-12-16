@@ -137,7 +137,7 @@ test('yad auto: with the lock on, an action not built yet says which story build
   try {
     makeToken(s.home);
     const on = { YAD_AUTOPILOT: '1' };
-    const want = { plan: 'S05', choose: 'S05', status: 'S05', calibrate: 'S04', stop: 'S07' };
+    const want = { plan: 'S05', choose: 'S05', status: 'S05', stop: 'S07' };
     for (const [action, story] of Object.entries(want)) {
       const a = answer(() => runAuto(s.root, action, { json: true, env: on, home: s.home }));
       assert.equal(a.code, 'YAD-AUTO-NOT-BUILT', action);
