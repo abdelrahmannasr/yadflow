@@ -86,7 +86,7 @@ function runStop(root, { reason = null, clear = false, today, json }) {
 // `yad auto <action> …`. `arg` is the word after the action (the goal, or the goal id). `env`, `home`, `today`,
 // `now`, `runner` and `propose` are injectable for tests; the CLI passes none of them.
 export function runAuto(root, action, { json = false, env = process.env, home = os.homedir(), reason = null, clear = false, today,
-  arg, id, html = false, accept = [], track, scenario, now, runner, propose } = {}) {
+  arg, extra = [], id, html = false, accept = [], track, scenario, now, runner, propose } = {}) {
   const lock = lockState(root, env, home);
   // With the lock off nothing names the actions: an unknown action and a known one get the same refusal,
   // except a plain `stop`, which must work whatever the lock says (contract). `stop --clear` needs the lock (TC-02).
@@ -98,6 +98,13 @@ export function runAuto(root, action, { json = false, env = process.env, home = 
   }
   if (!AUTO_ACTIONS.includes(action)) {
     return refuse(`yad auto: unknown action ${action ? `'${action}'` : '(none)'}`, `the actions: ${AUTO_ACTIONS.join(', ')}`, { code: null, json });
+  }
+  // A goal of several words that was not quoted (`phase:Phase one`) would be planned as its first word only.
+  if (['plan', 'choose', 'status'].includes(action) && extra.length) {
+    const what = action === 'plan' ? 'goal' : 'goal id';
+    return refuse(`yad auto ${action}: one ${what} only — got more words after ${JSON.stringify(String(arg))}: ${extra.map((x) => JSON.stringify(String(x))).join(' ')}`,
+      action === 'plan' ? `quote a goal that has spaces: yad auto plan '${[arg, ...extra].join(' ').replace(/'/g, "'\\''")}'` : `usage: yad auto ${action} <goal-id>${action === 'choose' ? ' --track autopilot|classic [--scenario <id>]' : ''}`,
+      { code: null, json });
   }
   if (action === 'stop') return runStop(root, { reason, clear, today, json });
   // While stopped (S07): choosing Autopilot is refused; plan, status, calibrate and choosing classic still answer,

@@ -874,3 +874,24 @@ test('hook: MultiEdit, NotebookEdit and links into the record are judged by wher
     assert.equal(v('Write', { file_path: 'link/plan.json', content: '{}' }), true);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
+
+// The review's item 4c and 4d through the CLI.
+test('CLI: words after the goal are refused with a hint to quote it; --scenario with no id is refused', unix, () => {
+  const s = cliProduct();
+  try {
+    const r = s.yad(['auto', 'plan', 'phase:Phase', 'one', '--json']);
+    assert.equal(r.status, 1);
+    assert.equal(r.json().code, null);
+    assert.match(r.json().hint, /quote a goal that has spaces: yad auto plan 'phase:Phase one'/);
+    assert.deepEqual(tree(path.join(s.root, 'autopilot')).filter((f) => f !== 'calibration.json'), [], 'nothing planned');
+    s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine']);
+    assert.equal(s.yad(['auto', 'status', 'G-engine-nine', 'x']).status, 1);
+    assert.equal(s.yad(['auto', 'choose', 'G-engine-nine', 'x', '--track', 'classic']).status, 1);
+    const e = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scenario=', '--json']);
+    assert.equal(e.status, 1);
+    const empty = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scenario', '', '--json']);
+    assert.equal(empty.status, 1);
+    assert.match(empty.out + empty.err, /--scenario needs an id|expects a value/);
+    assert.ok(!fs.existsSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'decision.json')));
+  } finally { s.done(); }
+});
