@@ -5,8 +5,10 @@
 //
 // Every write is atomic and never follows a linked folder (lib.mjs writeFileAtomic). JSON is written in the stable
 // form of S02's model (sorted keys, two spaces, one final newline), so a file's sha256 is the plan's own hash.
+import fs from 'node:fs';
 import path from 'node:path';
-import { readPlainFile, writeFileAtomic } from '../lib.mjs';
+import { readPlainFile, refuseLinkedWrite, writeFileAtomic } from '../lib.mjs';
+import { maskTrigger } from './stops.mjs';
 import { stableStringify, sha256 } from './model.mjs';
 
 export const RECORD_DIR = 'autopilot';
@@ -125,7 +127,10 @@ function runLogRecord(rec) {
     if (!wholeOrNa(rec.costSoFar) || !wholeOrNa(rec.timeSoFar)) return 'a stop needs whole-number costSoFar and timeSoFar';
     if (rec.run !== undefined && rec.run !== null && !runIdOk(rec.run)) return 'a stop\'s run is not a run id';
     if (rec.step !== undefined && rec.step !== null && typeof rec.step !== 'string') return 'a stop\'s step is not text';
-    const trigger = typeof rec.trigger === 'string' ? rec.trigger.slice(0, TRIGGER_MAX) : rec.trigger.slice(0, 50).map((p) => p.slice(0, TRIGGER_MAX));
+    // The owner's decision (2026-12-16): an S4 trigger holds only program names, never an argument, value or path.
+    const trigger = rec.rule === 'S4'
+      ? (typeof rec.trigger === 'string' ? maskTrigger(rec.trigger) : `${rec.trigger.length} path(s) … [masked]`).slice(0, TRIGGER_MAX)
+      : typeof rec.trigger === 'string' ? rec.trigger.slice(0, TRIGGER_MAX) : rec.trigger.slice(0, 50).map((p) => p.slice(0, TRIGGER_MAX));
     return { type: 'stop', id: rec.id, rule: rec.rule, ...(rec.run ? { run: rec.run } : {}), ...(rec.step ? { step: rec.step.slice(0, 64) } : {}),
       trigger, costSoFar: rec.costSoFar, timeSoFar: rec.timeSoFar };
   }
@@ -134,16 +139,65 @@ function runLogRecord(rec) {
   return { type: 'notice', channel: rec.channel, ref: rec.ref };
 }
 
-// Append one record to `autopilot/<goal-id>/run-log.jsonl`, with `t` (UTC, from `now`) and `goalId` first. The
-// file is written again whole, atomically, through writeAutopilotFile. → the record as written.
-export function appendRunLog(root, goalId, record, { now = Date.now() } = {}) {
+// The lock around a run log's read-then-append (nextStopId, then the stop): a file made with O_EXCL beside the log.
+// A lock older than LOCK_STALE_MS is taken as left by a process that died, and removed.
+export const LOCK_STALE_MS = 10_000;
+export const LOCK_WAIT_MS = 5_000;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const runLogRel = (goalId) => `${recordDir(goalId)}/${RECORD_FILES.runLog}`;
+export function withRunLogLock(root, goalId, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS } = {}) {
+  must(goalId);
+  const dir = abs(root, recordDir(goalId));
+  refuseLinkedWrite(path.join(dir, RECORD_FILES.runLog), root);
+  fs.mkdirSync(dir, { recursive: true });
+  refuseLinkedWrite(path.join(dir, RECORD_FILES.runLog), root);
+  const lock = path.join(dir, `${RECORD_FILES.runLog}.lock`);
+  const until = Date.now() + waitMs;
+  let fd;
+  for (;;) {
+    try { fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o644); break; } catch (e) {
+      if (e?.code !== 'EEXIST') throw e;
+      let age;
+      try { age = Date.now() - fs.lstatSync(lock).mtimeMs; } catch { continue; }
+      if (age > staleMs) { try { fs.unlinkSync(lock); } catch { /* another process took it first */ } continue; }
+      if (Date.now() > until) throw new Error(`record: the run log of ${goalId} is locked by another process (${lock})`, { cause: e });
+      sleep(5);
+    }
+  }
+  try { return fn(); } finally {
+    fs.closeSync(fd);
+    try { fs.unlinkSync(lock); } catch { /* gone already */ }
+  }
+}
+
+// Append one record to `autopilot/<goal-id>/run-log.jsonl`, with `t` (UTC, from `now`) and `goalId` first: one
+// write to a file opened with O_APPEND (and O_NOFOLLOW, after the no-linked-folder check), so two writers never lose
+// a line. Inside the run-log lock unless `locked` says the caller holds it. → the record as written.
+export function appendRunLog(root, goalId, record, { now = Date.now(), locked = false } = {}) {
   must(goalId);
   const rec = runLogRecord(record);
   if (typeof rec === 'string') throw new Error(`record: run-log: ${rec}`);
   const line = { t: new Date(now).toISOString(), goalId, ...rec };
-  const rel = `${recordDir(goalId)}/${RECORD_FILES.runLog}`;
-  const was = readText(root, rel) ?? '';
-  writeAutopilotFile(root, rel, `${was}${was && !was.endsWith('\n') ? '\n' : ''}${JSON.stringify(line)}\n`);
+  const write = () => {
+    const p = abs(root, runLogRel(goalId));
+    refuseLinkedWrite(p, root);
+    const fd = fs.openSync(p, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o644);
+    try {
+      if (!fs.fstatSync(fd).isFile()) throw new Error(`record: ${runLogRel(goalId)} is not a plain file`);
+      // A last line with no newline (a hand edit) is ended first, in the same write.
+      const size = fs.fstatSync(fd).size;
+      let lead = '';
+      if (size > 0) {
+        const b = Buffer.alloc(1);
+        const r = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+        try { fs.readSync(r, b, 0, 1, size - 1); } finally { fs.closeSync(r); }
+        if (b[0] !== 0x0a) lead = '\n';
+      }
+      fs.writeSync(fd, `${lead}${JSON.stringify(line)}\n`);
+    } finally { fs.closeSync(fd); }
+  };
+  if (locked) write();
+  else withRunLogLock(root, goalId, write);
   return line;
 }
 

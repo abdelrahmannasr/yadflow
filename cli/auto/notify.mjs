@@ -14,7 +14,7 @@
 import os from 'node:os';
 import { run } from '../lib.mjs';
 import { autopilotStopped } from './lock.mjs';
-import { appendRunLog, goalIdOk, nextStopId, readPlanRecord, readRunLog, runIdOk } from './record.mjs';
+import { appendRunLog, goalIdOk, nextStopId, readPlanRecord, readRunLog, runIdOk, withRunLogLock } from './record.mjs';
 import { readSamples } from './limits.mjs';
 import { ruleById, runTotals, usageRules } from './stops.mjs';
 
@@ -72,13 +72,16 @@ export function notify(root, goalId, ref, { rule, run: runId, numbers = {}, stop
 // A stop fires: its record goes to the run log, with the run's totals so far, and its notice is sent.
 // → { record, notice }.
 export function fireStop(root, goalId, { rule, trigger, run: runId, step, now = Date.now(), ...send } = {}) {
-  const records = readRunLog(root, goalId);
-  const totals = runTotals(records);
-  const record = appendRunLog(root, goalId, {
-    type: 'stop', id: nextStopId(records), rule, trigger,
-    ...(runIdOk(runId) ? { run: runId } : {}), ...(typeof step === 'string' && step ? { step } : {}),
-    costSoFar: totals.costMicroUsd, timeSoFar: totals.timeMin,
-  }, { now });
+  // The id and the append under one lock, so two stops at once never share an id or lose a line.
+  const record = withRunLogLock(root, goalId, () => {
+    const records = readRunLog(root, goalId);
+    const totals = runTotals(records);
+    return appendRunLog(root, goalId, {
+      type: 'stop', id: nextStopId(records), rule, trigger,
+      ...(runIdOk(runId) ? { run: runId } : {}), ...(typeof step === 'string' && step ? { step } : {}),
+      costSoFar: totals.costMicroUsd, timeSoFar: totals.timeMin,
+    }, { now, locked: true });
+  });
   const notice = notify(root, goalId, record.id, { ...send, rule, run: runId, now, numbers: { costSoFar: record.costSoFar, timeSoFar: record.timeSoFar } });
   return { record, notice };
 }
