@@ -30740,6 +30740,7 @@ const DIRECT_WRITE_ALLOWED = [
   { file: 'cli/agent-guide.mjs', count: 1, reason: 'the engine\'s own yad-guide SKILL.md, synced by scripts/agent-guide.mjs in the engine repo' },
   { file: 'cli/brain-skills.mjs', count: 1, reason: 'the engine\'s own skills/*/SKILL.md, synced by scripts/brain-skills.mjs in the engine repo' },
   { file: 'cli/brain.mjs', count: 1, reason: '`.git/info/exclude` in the git folder, never committed' },
+  { file: 'cli/auto/record.mjs', count: 1, reason: 'the Autopilot run-log lock in the git common dir (or the temp folder), never committed: a stale lock is renamed aside before it is removed, so two waiters cannot both remove a fresh one' },
   { file: 'cli/epic-state.mjs', count: 1, reason: 'an artifact copied out of git into yad\'s own mkdtemp folder, to hash it' },
   { file: 'cli/fold.mjs', count: 3, reason: 'the pathspec and message files in yad\'s own mkdtemp folder' },
   { file: 'cli/map-view.mjs', count: 1, reason: 'the map\'s digest side file in this machine\'s reports folder (yad\'s own output), exclusive create (`wx`)' },
