@@ -612,3 +612,88 @@ test('CLI: too large, a repo not connected and a failed read are refused, and no
     nothing();
   } finally { s.done(); }
 });
+
+// ---- T09: the guards (TC-34) and the Product gates (TC-36) -------------------------------------------------
+
+const { agentGuardDecision } = await import('./agent-guard.mjs');
+const { autopilotEditVerdict } = await import('./hook.mjs');
+
+// TC-34
+test('guard: yad auto choose is the person\'s — refused from an agent, however it is spelled', () => {
+  for (const line of ['yad auto choose G-x --track classic', 'yad auto choose G-x --track autopilot --scenario autopilot/P1-frontier/k3',
+    'yad --dir ../product auto choose G-x --track classic', 'yad auto choose G-x --track=classic --json', 'cd ../product && yad auto choose G-x --track classic']) {
+    assert.equal(agentGuardDecision(line).allow, false, line);
+  }
+  for (const line of ['yad auto plan issues:engine#1 --id G-x', 'yad auto status G-x --json']) assert.notEqual(agentGuardDecision(line).allow, false, line);
+});
+
+test('hook: an agent\'s edit of autopilot/<goal>/decision.json is refused; the other record files and look-alikes are not', () => {
+  const T = tmp();
+  try {
+    const edit = (p, tool = 'Write') => autopilotEditVerdict({ tool_name: tool, cwd: T, tool_input: { file_path: p, content: '{}' } }, [], { home: T });
+    for (const p of ['autopilot/G-x/decision.json', path.join(T, 'autopilot', 'G-x', 'decision.json'), 'product/autopilot/G-engine-nine/decision.json', 'AUTOPILOT/G-x/Decision.json']) {
+      const v = edit(p);
+      assert.equal(v.allow, false, p);
+      assert.match(v.message, /written only by `yad auto choose`/);
+    }
+    assert.equal(edit('autopilot/G-x/decision.json', 'Edit').allow, false);
+    for (const p of ['autopilot/G-x/plan.json', 'autopilot/decision.json', 'epics/EP-x/autopilot/G-x/decision.json.bak', 'docs/autopilot/G-x.md', 'x/decision.json']) {
+      assert.equal(edit(p).allow, true, p);
+    }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('hook: yad hook ledger-guard refuses an agent\'s Write of decision.json (exit 2) and passes plan.json', unix, () => {
+  const T = tmp();
+  try {
+    const hook = (file) => spawnSync(process.execPath, [YAD, 'hook', 'ledger-guard'], { cwd: T, encoding: 'utf8',
+      input: JSON.stringify({ tool_name: 'Write', cwd: T, tool_input: { file_path: file, content: '{}' } }),
+      env: { ...process.env, HOME: T, YAD_HOOK_DISABLE: '', YAD_NO_UPDATE_NOTIFIER: '1' } });
+    const r = hook('autopilot/G-x/decision.json');
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /Autopilot choice is the person's/);
+    assert.equal(hook('autopilot/G-x/plan.json').status, 0);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// TC-36: the engine's own copies of the Product gates, in a temp repo — never the real Product.
+test('gates: pr-title (Product profile) and ledger-guard (verified ledger) pass a commit of autopilot/ and docs/autopilot/ with no new rule', unix, () => {
+  const ROOT = new URL('..', import.meta.url).pathname;
+  const PR_TITLE = path.join(ROOT, 'checks', 'pr-title.sh');
+  const LEDGER = path.join(ROOT, 'skills', 'yad-checks', 'templates', 'checks', 'ledger-guard.sh');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(AUTHOR|COMMITTER|DIR|WORK_TREE)/.test(k) && !/^SDLC_/.test(k)));
+  const T = tmp('yad-plan-gates-');
+  const git = (...a) => execFileSync('git', a, { cwd: T, env, stdio: 'pipe' }).toString();
+  const write = (files) => { for (const [rel, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(T, rel)), { recursive: true }); fs.writeFileSync(path.join(T, rel), text); } };
+  const commit = (msg, files) => { write(files); git('add', '--', ...Object.keys(files)); git('commit', '-q', '-m', msg); };
+  const gate = (script, args) => {
+    const r = spawnSync('bash', [script, ...args], { cwd: T, env, encoding: 'utf8' });
+    return { code: r.status, out: r.stdout + r.stderr };
+  };
+  try {
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'alice');
+    git('config', 'user.email', 'alice@corp.io');
+    commit('seed', { '.sdlc/product.json': '{"platform":"github","ledger":"verified","default_branch":"main"}\n', 'epics/EP-x/epic.md': '# e\n', 'epics/EP-x/.sdlc/state.json': '{}\n' });
+    git('checkout', '-q', '-b', 'chore/autopilot-G-x');
+    const record = {
+      'autopilot/G-x/goal.json': '{}\n', 'autopilot/G-x/inputs.json': '{}\n', 'autopilot/G-x/plan.json': '{}\n',
+      'autopilot/G-x/decision.json': '{}\n', 'autopilot/calibration.json': '{}\n', 'docs/autopilot/G-x.md': '# G-x\n',
+    };
+    commit('chore(product): record the Autopilot plan for G-x', record);
+    const changed = path.join(T, '..', `${path.basename(T)}-changed.txt`);
+    fs.writeFileSync(changed, `${Object.keys(record).join('\n')}\n`);
+    const title = gate(PR_TITLE, ['--profile', 'product', '--head', 'chore/autopilot-G-x', '--changed', changed, 'chore(product): record the Autopilot plan for G-x']);
+    assert.equal(title.code, 0, title.out);
+    assert.match(title.out, /PASS \[pr-title\]/);
+    const ledger = gate(LEDGER, ['main']);
+    assert.equal(ledger.code, 0, ledger.out);
+    assert.doesNotMatch(ledger.out, /locally owned/, 'the ledger is verified, so the guard really ran');
+    // The controls: the same gates still refuse what they always did.
+    fs.writeFileSync(changed, 'epics/EP-x/epic.md\n');
+    assert.equal(gate(PR_TITLE, ['--profile', 'product', '--head', 'chore/autopilot-G-x', '--changed', changed, 'chore(product): record the Autopilot plan for G-x']).code, 1);
+    commit('chore(product): touch the ledger', { 'epics/EP-x/.sdlc/state.json': '{"a":1}\n' });
+    assert.equal(gate(LEDGER, ['main']).code, 1);
+    fs.rmSync(changed, { force: true });
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});

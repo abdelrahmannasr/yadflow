@@ -645,6 +645,13 @@ function textAfter(input, before) {
 // EP-autopilot-S07 (R10): this clone's stop file (<git common dir>/yad-autopilot-stop) is the person's to clear, so
 // an agent's file edit of a file by that name is refused wherever it is.
 export const AUTOPILOT_STOP_EDIT_DENY = 'yad ledger guard: the Autopilot stop is the person\'s to clear, never the agent\'s: the stop file (<git common dir>/yad-autopilot-stop) is changed only by `yad auto stop`, and cleared only by the person (`yad auto stop --clear`). Tell the person what you wanted to change and why; they decide.';
+// EP-autopilot-S05 (R8): the owner's choice, autopilot/<goal-id>/decision.json, is written only by `yad auto choose`
+// (human-only), so an agent's file edit of it is refused, wherever the Product is. Compared without case (APFS).
+export const AUTOPILOT_DECISION_EDIT_DENY = 'yad ledger guard: the Autopilot choice is the person\'s: autopilot/<goal-id>/decision.json is written only by `yad auto choose`, which the person runs. Tell the person what you wanted to change and why; they decide.';
+const isDecisionFile = (abs) => {
+  const parts = abs.toLowerCase().split(/[\\/]+/);
+  return parts.length >= 3 && parts.at(-1) === 'decision.json' && parts.at(-3) === 'autopilot';
+};
 export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() } = {}) {
   const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
   const token = path.join(home, '.config', 'yadflow', 'autopilot-owner');
@@ -653,6 +660,7 @@ export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() 
     // Names compare without case: the default macOS file system (APFS) finds `YAD-AUTOPILOT-STOP` as the stop file.
     const base = path.basename(abs).toLowerCase();
     if (base === STOP_FILE) return { allow: false, message: AUTOPILOT_STOP_EDIT_DENY };
+    if (isDecisionFile(abs)) return { allow: false, message: AUTOPILOT_DECISION_EDIT_DENY };
     // By name, wherever it is: a link to the token's folder (`/tmp/y` → ~/.config/yadflow) reaches it under another path.
     if (abs.toLowerCase() === token.toLowerCase() || isAutopilotTokenPath(p) || base === 'autopilot-owner') return { allow: false, message: AUTOPILOT_EDIT_DENY };
     // A shell profile or an env file that gains a YAD_AUTOPILOT=… line turns the env part on for later commands.
