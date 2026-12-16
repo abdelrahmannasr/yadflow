@@ -32,6 +32,7 @@ import { sealedEpic } from './thread.mjs';
 import { worktreeAt, sameDir } from './worktree-record.mjs';
 import { judgedRepos } from './workspace.mjs';
 import { inboxReady, inboxBlock, haltMessage } from './inbox.mjs';
+import { actorBlock } from './auto/actor.mjs';
 
 const CODE = 'YAD-STATE-009';
 export const STORY_RE = /^EP-[a-z0-9-]+-S\d+$/;
@@ -109,10 +110,21 @@ const activeStep = (lane) => {
 // dial a person advances (#658), or an advance on its own on an `auto` dial.
 export const STEP_VIA = ['auto', 'agent', 'human'];
 
+// EP-autopilot-S09: an agent's act on Autopilot carries the contract's `actor` block. A block that is not one is
+// refused, never dropped: dropped, the agent's record would read as a person's. No flag sets it in v1; the
+// runner passes it to these functions. With none, every record is written byte for byte as before.
+function actorOf(actor) {
+  if (actor == null) return null;
+  const block = actorBlock(actor);
+  if (!block) throw err(CODE, 'the actor block is not one the contract names', 'actor: { kind: "agent", track: "autopilot", run, role, assistant, assistantVersion, model, effort, session }');
+  return block;
+}
+
 // PURE: move one step of a lane. Only the lane's active step moves, so a lane is never walked out of order.
 // `done` writes the closing record (E18) and moves `currentStep` on; `blocked` needs a reason, written as
 // the step's record. The review step is closed by `build done`, which checks every task shipped first.
-export function planStep(buildState, { story, repo, step, to, reason = null, by = null, date = null, via = 'human', run = null, task = null, automation = null }) {
+export function planStep(buildState, { story, repo, step, to, reason = null, by = null, date = null, via = 'human', run = null, task = null, automation = null, actor = null }) {
+  const agent = actorOf(actor);
   if (task != null && !TASK_RE.test(String(task))) throw err(CODE, `--task must be a task id such as T02 (got '${task}')`, '--task T02');
   if (!STEP_MOVES.includes(to)) throw err(CODE, `'${to}' is not a step state this sets`, `one of: ${STEP_MOVES.join(', ')}`);
   const bs = lanes(buildState, story);
@@ -193,7 +205,7 @@ export function planStep(buildState, { story, repo, step, to, reason = null, by 
     next.record = { reason: String(reason).trim(), by, date };
   }
   if (to === 'done') {
-    next.closed = { by, date, via, ...(run ? { run } : {}), ...(forTask ? { task: forTask } : {}) };
+    next.closed = { by, date, via, ...(run ? { run } : {}), ...(forTask ? { task: forTask } : {}), ...(agent ? { actor: agent } : {}) };
     delete next.task;
   }
   const steps = lane.steps.map((s) => (s?.id === step ? next : s));
@@ -257,7 +269,8 @@ export function planAmend(buildState, { story, repo, step, via, reason, run = nu
 }
 
 // PURE: a trust entry, checked. `signals` is { name: value } from `--signal name=value`.
-export function trustEntry({ story, repo, step, verdict, signals = {}, ranBy = 'human', note = null, date = null, lane = null, uid, task = null, automation = null }) {
+export function trustEntry({ story, repo, step, verdict, signals = {}, ranBy = 'human', note = null, date = null, lane = null, uid, task = null, automation = null, actor = null }) {
+  const agent = actorOf(actor);
   if (task != null && !TASK_RE.test(String(task))) throw err(CODE, `--task must be a task id such as T02 (got '${task}')`, '--task T02');
   if (!AUTHOR.has(step)) throw err(CODE, `'${step}' has no trust entry`, `trust is recorded for: ${[...AUTHOR].join(', ')}`);
   if (!VERDICTS.includes(verdict)) throw err(CODE, `'${verdict}' is not a verdict`, `one of: ${VERDICTS.join(', ')}`);
@@ -284,6 +297,7 @@ export function trustEntry({ story, repo, step, verdict, signals = {}, ranBy = '
     verdict, signals: out, ranBy, date,
     ...(task ? { task } : {}),
     ...(note ? { note: String(note) } : {}),
+    ...(agent ? { actor: agent } : {}),
   };
 }
 
@@ -413,7 +427,7 @@ export async function buildStart(root, { story, repo, today } = {}) {
 // With `json`, a halt also carries the `inbox` block: the halt shaped as one message for the person's
 // Plannotator Inbox, when the Product chose it and it is found where yad ran (`cwd`). yad never posts it:
 // the agent does. Nothing else changes, so with the Inbox not ready the JSON is what it was.
-export async function buildStep(root, { story, repo, step, to, reason, via = 'human', run: runUid = null, task = null, today, json = false, cwd = null, ready = inboxReady } = {}) {
+export async function buildStep(root, { story, repo, step, to, reason, via = 'human', run: runUid = null, task = null, today, json = false, cwd = null, ready = inboxReady, actor = null } = {}) {
   repoArg(repo, `yad build step ${story || '<story>'} --repo <name> <step> ${STEP_MOVES.join('|')}`);
   if (!step || !to) throw err(CODE, 'a step and the state to move it to are required', `yad build step ${story} --repo ${repo} <step> ${STEP_MOVES.join('|')}`);
   const ctx = storyContext(root, story);
@@ -441,7 +455,7 @@ export async function buildStep(root, { story, repo, step, to, reason, via = 'hu
   }
   const { buildState, already, reopened } = planStep(ctx.buildState, {
     story, repo, step, to, reason, by: recordActor(root), date: today, via, run: runUid === true ? null : runUid, task: task === true ? null : task,
-    automation: loadAutomation(root),
+    automation: loadAutomation(root), actor,
   });
   if (already) {
     ok(`${step} is already done in ${story} / ${repo} — nothing changed`);
@@ -536,7 +550,7 @@ export function pinSpecKit(root, repo, story, step = 'spec') {
   return { file: `${where}/.specify/feature.json`, featureDirectory, changed };
 }
 
-export async function buildTrust(root, { story, repo, step, verdict, signals = {}, ranBy = 'human', note = null, uid = null, task = null, today } = {}) {
+export async function buildTrust(root, { story, repo, step, verdict, signals = {}, ranBy = 'human', note = null, uid = null, task = null, today, actor = null } = {}) {
   repoArg(repo, `yad build trust ${story || '<story>'} --repo <name> <step> --verdict <${VERDICTS.join('|')}>`);
   if (!step) throw err(CODE, 'a step is required', `yad build trust ${story} --repo ${repo} <step> --verdict <v>`);
   if (!verdict || verdict === true) throw err(CODE, '--verdict is required', `one of: ${VERDICTS.join(', ')}`);
@@ -556,7 +570,7 @@ export async function buildTrust(root, { story, repo, step, verdict, signals = {
   }
   const bs = lanes(ctx.buildState, story);
   const lane = liveLane(bs, story, repo);
-  const entry = trustEntry({ story, repo, step, verdict, signals, ranBy, note, date: today, lane, uid: randomBytes(4).toString('hex'), task: task === true ? null : task, automation: loadAutomation(root) });
+  const entry = trustEntry({ story, repo, step, verdict, signals, ranBy, note, date: today, lane, uid: randomBytes(4).toString('hex'), task: task === true ? null : task, automation: loadAutomation(root), actor });
   const res = writeTrustRun(ctx.epicDir, entry);
   if (!res.written) throw err(CODE, `a trust run named ${path.basename(res.file)} is already there`, 'run it again: a new uid is drawn each time');
   ok(`trust run ${entry.uid} recorded: ${story} / ${repo} / ${step} — ${verdict}`);
@@ -768,7 +782,8 @@ function shipRefused(res, { story, task, repo }) {
   throw err(CODE, `${repo} shares a ship file name with ${res.repo || 'another repo'}`, 'repo names that differ only in punctuation cannot both ship this task');
 }
 
-export async function buildShip(root, { story, task, repo, pr, mergeCommit = null, approvers = [], followUp = false, byHand: byHandOk = true, today, fetch = true, runner = run, prReader = readPr } = {}) {
+export async function buildShip(root, { story, task, repo, pr, mergeCommit = null, approvers = [], followUp = false, byHand: byHandOk = true, today, fetch = true, runner = run, prReader = readPr, actor = null } = {}) {
+  const agent = actorOf(actor);
   if (mergeCommit && mergeCommit !== true && !/^[0-9a-f]{7,64}$/i.test(String(mergeCommit))) throw err(CODE, `--merge-commit must be a commit SHA (got '${mergeCommit}')`, 'the merge commit, 7 to 64 hex characters');
   const { ctx, where } = shipContext(root, { story, task, repo, pr, verb: 'ship' });
   let ship;
@@ -844,6 +859,7 @@ export async function buildShip(root, { story, task, repo, pr, mergeCommit = nul
       companion: { trailer: false, cards: false, chat: false }, risk: null, shippedAt: (c && c.date) || today,
     };
   }
+  if (agent) ship = { ...ship, actor: agent };
   if (followUp) return addFollowUp(root, ctx, original, ship, { story, task, repo });
   // The story's status line is written after the ship record: a story under a linked folder is refused first
   // (#235), so no ship is recorded for a story whose status cannot follow.
@@ -1027,7 +1043,7 @@ const sameSha = (a, b) => {
 
 function addFollowUp(root, ctx, original, ship, { story, task, repo }) {
   const prNo = (v) => (v == null ? null : prNumberFromUrl(String(v)) || String(v).replace(/^#/, ''));
-  const entry = { pr: ship.pr, branch: ship.branch, mergeCommit: ship.mergeCommit, date: ship.shippedAt };
+  const entry = { pr: ship.pr, branch: ship.branch, mergeCommit: ship.mergeCommit, date: ship.shippedAt, ...(ship.actor ? { actor: ship.actor } : {}) };
   const known = [original, ...(Array.isArray(original.followUps) ? original.followUps : [])];
   const bySha = (x) => sameSha(x?.mergeCommit, ship.mergeCommit);
   const dup = known.find((x) => bySha(x) || (!['local', 'none'].includes(entry.pr) && prNo(x?.pr) === prNo(entry.pr)));
