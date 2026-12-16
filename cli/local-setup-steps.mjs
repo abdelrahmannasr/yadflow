@@ -14,6 +14,7 @@
 // runs it, so nobody who can merge to the Product can run a command on every member's machine.
 
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import { readJSON, run, has } from './lib.mjs';
 import { VERSION, isVerifiedLedger, productConfigPath } from './manifest.mjs';
@@ -22,6 +23,8 @@ import { TOOLBOX, compare, parseVersion, loadChoices, toolUse, toolStatus } from
 import { detectInstalled } from './detect.mjs';
 import { gitHookState } from './plan.mjs';
 import { signingDoctorLine } from './signing.mjs';
+import { lockState } from './auto/lock.mjs';
+import { readSamples } from './auto/limits.mjs';
 
 // Bumped when the shipped steps change in a way a reader of the file should know about.
 // 2: a shipped tool's step runs its `yad toolbox connect` recipe (E185 review 1).
@@ -140,6 +143,26 @@ export function yadflowSteps(root, { cliMin = VERSION } = {}) {
   return steps;
 }
 
+// EP-autopilot-S04: the steps of THIS MACHINE only, never written to the committed file (it must be the same on
+// every machine, and the Autopilot track is hidden while its lock is off). `localSetupState` adds them to this
+// machine's view. Today one step: the status-line sampler, offered only with the lock on. It is the person's
+// (architecture D7): the line goes into their own status-line script; yad and the agent never edit Claude Code's
+// settings. The line keeps only the time and the usage numbers of the status-line input (contract:
+// usage-samples.jsonl).
+export const SAMPLER_LINE = 'mkdir -p "$HOME/.config/yadflow" && printf \'%s\' "$input" | jq -c \'{t: (now | todate), fiveHourPct: .rate_limits.five_hour.used_percentage, weekPct: .rate_limits.seven_day.used_percentage, fiveHourResetsAt: .rate_limits.five_hour.resets_at, weekResetsAt: .rate_limits.seven_day.resets_at} | select(.fiveHourPct != null and .weekPct != null)\' >> "$HOME/.config/yadflow/usage-samples.jsonl"';
+export function autopilotSteps(root, { env = process.env, home = os.homedir() } = {}) {
+  if (!lockState(root, env, home).on) return [];
+  return [step({
+    id: 'autopilot-sampler', title: 'Add the Autopilot usage sampler to your Claude Code status line', when: 'optional',
+    purpose: 'An Autopilot plan works out its share of your Claude plan\'s 5-hour and weekly limits from the usage percentages your status line shows. Without readings, the plan says "not available".',
+    impact: 'You add this one line to your own status-line script, after the line that reads its input into $input (it needs jq). Each time the status line updates, it appends the time and the two percentages to ~/.config/yadflow/usage-samples.jsonl on this machine. yad and the agent never change Claude Code\'s settings.',
+    commands: [SAMPLER_LINE],
+    check: { builtin: 'usage-samples' },
+    verify: 'tail -n 1 "$HOME/.config/yadflow/usage-samples.jsonl"',
+    person: true,
+  })];
+}
+
 // ---- the built-in checks --------------------------------------------------------------------------
 // Each answers `{ ok, why }` for this machine. They run no program a file names: only git, the platform CLI's
 // own `auth status`, and yad's own detection.
@@ -179,6 +202,11 @@ export function runBuiltinCheck(check, root, { items = null } = {}) {
     const st = toolStatus(tool, items ?? detectInstalled(root).items);
     const ok = st.state === 'installed' || st.state === 'available';
     return { ok, why: ok ? `${tool.name} is here (${st.found.join(', ')})` : `${tool.name} is ${st.state}` };
+  }
+  if (kind === 'usage-samples') {
+    const s = readSamples();
+    const ok = s.readings.length > 0;
+    return { ok, why: ok ? `the sampler has ${s.readings.length} reading(s)` : s.found ? 'the samples file holds no reading yet' : 'no samples file yet' };
   }
   return { ok: false, why: 'not a check yad knows' };
 }

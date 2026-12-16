@@ -697,10 +697,12 @@ function checkCommit(where, { story, task, repo, mergeCommit, strict = true, fet
   const named = tasksOfCommit(rec).map((x) => x.task);
   const want = `${story}-${task}`;
   // A grouped PR (#350): its merge commit names the branch's task; it ships every task the PR carries.
-  // By hand there is no PR to ask: the merge commit's own merged range is read (`group: 'range'`).
-  if (group === 'range') group = mergeRangeTasks(cwd, sha);
-  const inGroup = Array.isArray(group) && group.includes(want) && named.length && named.every((t) => group.includes(t));
-  if (!named.includes(want) && !inGroup) {
+  // By hand there is no PR to ask: the merge commit's own merged range is read (`group: 'range'`). A PR whose
+  // branch names the task is asked for its commits only when the merge commit names another (`group` a function):
+  // a squash of a grouped PR keeps the last task's `Task:` line, which may not be the branch's.
+  const groupOf = () => (group === 'range' ? mergeRangeTasks(cwd, sha) : typeof group === 'function' ? group() : group);
+  const inGroup = () => { const g = groupOf(); return Array.isArray(g) && g.includes(want) && named.length > 0 && named.every((t) => g.includes(t)); };
+  if (!named.includes(want) && !inGroup()) {
     if (strict || named.length) {
       throw err(CODE, named.length ? `${mergeCommit} names ${named.join(', ')}, not ${want}` : `${mergeCommit} does not name ${want}`,
         'the commit must name the task it ships: its Task: trailer, the task branch a merge commit brought in, or the full id in its subject');
@@ -816,7 +818,7 @@ export async function buildShip(root, { story, task, repo, pr, mergeCommit = nul
     if (got.checksRead === false) warn(`could not read the checks of PR #${pr} — gates is left empty`);
     if (!pull.ok) warn(`could not read the approvals of PR #${pr} (${pull.reason}) — engineer_review is left empty; \`yad review reconcile\` fills it later`);
     // What merged must be on the default branch, and may not name another task — the same check as by hand.
-    const c = checkCommit(where, { story, task, repo, mergeCommit: got.mergeCommit, strict: false, fetch, group: carries === 'group' ? group : null });
+    const c = checkCommit(where, { story, task, repo, mergeCommit: got.mergeCommit, strict: false, fetch, group: carries === 'group' ? group : carries === 'this' ? ownGroup(where, pr, runner) : null });
     ship = {
       story, task, repo, branch: got.branch, pr: got.url || `#${pr}`, mergeCommit: c.sha, gates: got.checks,
       ai_review: null, engineer_review: engineerReview,
@@ -910,8 +912,12 @@ export function prTasks(platform, n, { cwd, runner = run } = {}) {
 // Does PR/MR `n` (read as `got`) carry `story`-`task`? `this` — its branch names it; `group` — another task's
 // branch, but its own commits carry this one too (a grouped PR); `other` / `none` — as `branchTask`. `tasks`
 // is what its commits carry, when they were asked. One rule for `build ship` and `build merged`.
+// The tasks a PR whose branch names the task carries, read only when asked (`checkCommit`): null when its commits
+// cannot all be read, so the check stays as strict as before.
+const ownGroup = (where, n, runner) => () => { const a = prTasks(where.platform, n, { cwd: where.checkout, runner }); return a.ok && !a.partial ? a.tasks : null; };
 function prCarries(where, n, got, { story, task, runner }) {
   const byBranch = branchTask(got.branch, story, task);
+  // The branch's own task: its commits are read later, and only when the merge commit names another (`ownGroup`).
   if (byBranch === 'this') return { carries: 'this', tasks: null };
   const asked = prTasks(where.platform, n, { cwd: where.checkout, runner });
   const id = `${story}-${task}`;
@@ -1168,7 +1174,7 @@ export async function buildMerged(root, { story, task, repo, pr = null, ship = f
   // stacked parent is a refusal now, not a `merged` the ship then refuses.
   if (!got.mergeCommit) throw err(CODE, `PR/MR #${n} in ${repo} is merged, but the platform names no merge commit`, 'record it from the commit instead: yad build ship … --merge-commit <sha> with no --pr');
   // The warning for a commit naming no task is `build ship`'s to give, once, when it records; a read only asks.
-  const c = checkCommit(where, { story, task, repo, mergeCommit: got.mergeCommit, strict: false, fetch, noTask: ship ? null : 'check it ships', group: carries === 'group' ? group : null });
+  const c = checkCommit(where, { story, task, repo, mergeCommit: got.mergeCommit, strict: false, fetch, noTask: ship ? null : 'check it ships', group: carries === 'group' ? group : carries === 'this' ? ownGroup(where, n, runner) : null });
   // A ship file `build ship` would not write (another repo's of the same file name, or one it cannot read).
   const blocked = followUp ? null : shipBlocked(ctx.epicDir, { story, task, repo });
   if (blocked) shipRefused(blocked, { story, task, repo });

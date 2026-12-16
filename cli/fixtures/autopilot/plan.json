@@ -1,0 +1,2247 @@
+{
+  "breakdown": {
+    "epics": [
+      {
+        "id": "E1",
+        "stories": [
+          {
+            "id": "E1-S1",
+            "ref": "engine#730",
+            "repo": "engine",
+            "tasks": 2
+          },
+          {
+            "id": "E1-S2",
+            "ref": "engine#780",
+            "repo": "engine",
+            "tasks": 2
+          },
+          {
+            "id": "E1-S3",
+            "ref": "engine#735",
+            "repo": "engine",
+            "tasks": 2
+          },
+          {
+            "id": "E1-S4",
+            "ref": "engine#781",
+            "repo": "engine",
+            "tasks": 2
+          },
+          {
+            "id": "E1-S5",
+            "ref": "engine#784",
+            "repo": "engine",
+            "tasks": 2
+          }
+        ]
+      },
+      {
+        "id": "E2",
+        "stories": [
+          {
+            "id": "E2-S1",
+            "ref": "engine#772",
+            "repo": "engine",
+            "tasks": 2
+          },
+          {
+            "id": "E2-S2",
+            "ref": "engine#778",
+            "repo": "engine",
+            "tasks": 2
+          },
+          {
+            "id": "E2-S3",
+            "ref": "engine#785",
+            "repo": "engine",
+            "tasks": 2
+          },
+          {
+            "id": "E2-S4",
+            "ref": "engine#788",
+            "repo": "engine",
+            "tasks": 2
+          }
+        ]
+      }
+    ],
+    "route": "chore",
+    "tasksPerStory": 2
+  },
+  "calibrationVersion": 1,
+  "formulaVersion": "autopilot-model/1",
+  "inputsSha": "e9c21d39cca697905087dc83f5fcd268330b7f3f71375e159764e474214347b9",
+  "scenarios": [
+    {
+      "agents": 1,
+      "costMicroUsd": {
+        "claude": 190299289,
+        "openai": 0,
+        "total": 190299289
+      },
+      "hardStopAt": {
+        "costMicroUsd": 380598578,
+        "timeMin": 14724
+      },
+      "id": "autopilot/P1-frontier/k1",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 11522,
+      "timeMin": 7362,
+      "timeP90Min": 9821,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 2,
+      "costMicroUsd": {
+        "claude": 190299289,
+        "openai": 0,
+        "total": 190299289
+      },
+      "hardStopAt": {
+        "costMicroUsd": 380598578,
+        "timeMin": 10802
+      },
+      "id": "autopilot/P1-frontier/k2",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 11522,
+      "timeMin": 5401,
+      "timeP90Min": 7860,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 3,
+      "costMicroUsd": {
+        "claude": 190299289,
+        "openai": 0,
+        "total": 190299289
+      },
+      "hardStopAt": {
+        "costMicroUsd": 380598578,
+        "timeMin": 9552
+      },
+      "id": "autopilot/P1-frontier/k3",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 11522,
+      "timeMin": 4776,
+      "timeP90Min": 7235,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 4,
+      "costMicroUsd": {
+        "claude": 190299289,
+        "openai": 0,
+        "total": 190299289
+      },
+      "hardStopAt": {
+        "costMicroUsd": 380598578,
+        "timeMin": 9288
+      },
+      "id": "autopilot/P1-frontier/k4",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 11522,
+      "timeMin": 4644,
+      "timeP90Min": 7103,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 5,
+      "costMicroUsd": {
+        "claude": 190299289,
+        "openai": 0,
+        "total": 190299289
+      },
+      "hardStopAt": {
+        "costMicroUsd": 380598578,
+        "timeMin": 9288
+      },
+      "id": "autopilot/P1-frontier/k5",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 11522,
+      "timeMin": 4644,
+      "timeP90Min": 7103,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 6,
+      "costMicroUsd": {
+        "claude": 190299289,
+        "openai": 0,
+        "total": 190299289
+      },
+      "hardStopAt": {
+        "costMicroUsd": 380598578,
+        "timeMin": 9222
+      },
+      "id": "autopilot/P1-frontier/k6",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 11522,
+      "timeMin": 4611,
+      "timeP90Min": 7070,
+      "timeline": [
+        {
+          "critical": true,
+          "finish": 306,
+          "id": "E1-S1.T1.review",
+          "kind": "agent-review",
+          "start": 273
+        },
+        {
+          "critical": true,
+          "finish": 334,
+          "id": "E1-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 306
+        },
+        {
+          "critical": true,
+          "finish": 273,
+          "id": "E1-S1.T1.work",
+          "kind": "work",
+          "start": 96
+        },
+        {
+          "critical": true,
+          "finish": 832,
+          "id": "E1-S1.T2.review",
+          "kind": "agent-review",
+          "start": 799
+        },
+        {
+          "critical": true,
+          "finish": 860,
+          "id": "E1-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 832
+        },
+        {
+          "critical": true,
+          "finish": 799,
+          "id": "E1-S1.T2.work",
+          "kind": "work",
+          "start": 627
+        },
+        {
+          "critical": true,
+          "finish": 306,
+          "id": "E1-S2.T1.review",
+          "kind": "agent-review",
+          "start": 273
+        },
+        {
+          "critical": true,
+          "finish": 334,
+          "id": "E1-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 306
+        },
+        {
+          "critical": true,
+          "finish": 273,
+          "id": "E1-S2.T1.work",
+          "kind": "work",
+          "start": 96
+        },
+        {
+          "critical": true,
+          "finish": 832,
+          "id": "E1-S2.T2.review",
+          "kind": "agent-review",
+          "start": 799
+        },
+        {
+          "critical": true,
+          "finish": 860,
+          "id": "E1-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 832
+        },
+        {
+          "critical": true,
+          "finish": 799,
+          "id": "E1-S2.T2.work",
+          "kind": "work",
+          "start": 627
+        },
+        {
+          "critical": true,
+          "finish": 306,
+          "id": "E1-S3.T1.review",
+          "kind": "agent-review",
+          "start": 273
+        },
+        {
+          "critical": true,
+          "finish": 334,
+          "id": "E1-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 306
+        },
+        {
+          "critical": true,
+          "finish": 273,
+          "id": "E1-S3.T1.work",
+          "kind": "work",
+          "start": 96
+        },
+        {
+          "critical": true,
+          "finish": 832,
+          "id": "E1-S3.T2.review",
+          "kind": "agent-review",
+          "start": 799
+        },
+        {
+          "critical": true,
+          "finish": 860,
+          "id": "E1-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 832
+        },
+        {
+          "critical": true,
+          "finish": 799,
+          "id": "E1-S3.T2.work",
+          "kind": "work",
+          "start": 627
+        },
+        {
+          "critical": true,
+          "finish": 483,
+          "id": "E1-S4.T1.review",
+          "kind": "agent-review",
+          "start": 450
+        },
+        {
+          "critical": true,
+          "finish": 511,
+          "id": "E1-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 483
+        },
+        {
+          "critical": true,
+          "finish": 450,
+          "id": "E1-S4.T1.work",
+          "kind": "work",
+          "start": 273
+        },
+        {
+          "critical": true,
+          "finish": 1004,
+          "id": "E1-S4.T2.review",
+          "kind": "agent-review",
+          "start": 971
+        },
+        {
+          "critical": true,
+          "finish": 1032,
+          "id": "E1-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 1004
+        },
+        {
+          "critical": true,
+          "finish": 971,
+          "id": "E1-S4.T2.work",
+          "kind": "work",
+          "start": 799
+        },
+        {
+          "critical": true,
+          "finish": 483,
+          "id": "E1-S5.T1.review",
+          "kind": "agent-review",
+          "start": 450
+        },
+        {
+          "critical": true,
+          "finish": 511,
+          "id": "E1-S5.T1.stop",
+          "kind": "owner-stop",
+          "start": 483
+        },
+        {
+          "critical": true,
+          "finish": 450,
+          "id": "E1-S5.T1.work",
+          "kind": "work",
+          "start": 273
+        },
+        {
+          "critical": true,
+          "finish": 1004,
+          "id": "E1-S5.T2.review",
+          "kind": "agent-review",
+          "start": 971
+        },
+        {
+          "critical": true,
+          "finish": 1032,
+          "id": "E1-S5.T2.stop",
+          "kind": "owner-stop",
+          "start": 1004
+        },
+        {
+          "critical": true,
+          "finish": 971,
+          "id": "E1-S5.T2.work",
+          "kind": "work",
+          "start": 799
+        },
+        {
+          "critical": true,
+          "finish": 25,
+          "id": "E1.epic",
+          "kind": "author",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 48,
+          "id": "E1.epic-review",
+          "kind": "agent-gate",
+          "start": 25
+        },
+        {
+          "critical": true,
+          "finish": 73,
+          "id": "E1.stories",
+          "kind": "author",
+          "start": 48
+        },
+        {
+          "critical": true,
+          "finish": 96,
+          "id": "E1.stories-review",
+          "kind": "agent-gate",
+          "start": 73
+        },
+        {
+          "critical": true,
+          "finish": 483,
+          "id": "E2-S1.T1.review",
+          "kind": "agent-review",
+          "start": 450
+        },
+        {
+          "critical": true,
+          "finish": 511,
+          "id": "E2-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 483
+        },
+        {
+          "critical": true,
+          "finish": 450,
+          "id": "E2-S1.T1.work",
+          "kind": "work",
+          "start": 273
+        },
+        {
+          "critical": true,
+          "finish": 1004,
+          "id": "E2-S1.T2.review",
+          "kind": "agent-review",
+          "start": 971
+        },
+        {
+          "critical": true,
+          "finish": 1032,
+          "id": "E2-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 1004
+        },
+        {
+          "critical": true,
+          "finish": 971,
+          "id": "E2-S1.T2.work",
+          "kind": "work",
+          "start": 799
+        },
+        {
+          "critical": true,
+          "finish": 660,
+          "id": "E2-S2.T1.review",
+          "kind": "agent-review",
+          "start": 627
+        },
+        {
+          "critical": true,
+          "finish": 688,
+          "id": "E2-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 660
+        },
+        {
+          "critical": true,
+          "finish": 627,
+          "id": "E2-S2.T1.work",
+          "kind": "work",
+          "start": 450
+        },
+        {
+          "critical": true,
+          "finish": 1176,
+          "id": "E2-S2.T2.review",
+          "kind": "agent-review",
+          "start": 1143
+        },
+        {
+          "critical": true,
+          "finish": 1204,
+          "id": "E2-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 1176
+        },
+        {
+          "critical": true,
+          "finish": 1143,
+          "id": "E2-S2.T2.work",
+          "kind": "work",
+          "start": 971
+        },
+        {
+          "critical": true,
+          "finish": 660,
+          "id": "E2-S3.T1.review",
+          "kind": "agent-review",
+          "start": 627
+        },
+        {
+          "critical": true,
+          "finish": 688,
+          "id": "E2-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 660
+        },
+        {
+          "critical": true,
+          "finish": 627,
+          "id": "E2-S3.T1.work",
+          "kind": "work",
+          "start": 450
+        },
+        {
+          "critical": true,
+          "finish": 1176,
+          "id": "E2-S3.T2.review",
+          "kind": "agent-review",
+          "start": 1143
+        },
+        {
+          "critical": true,
+          "finish": 1204,
+          "id": "E2-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 1176
+        },
+        {
+          "critical": true,
+          "finish": 1143,
+          "id": "E2-S3.T2.work",
+          "kind": "work",
+          "start": 971
+        },
+        {
+          "critical": true,
+          "finish": 660,
+          "id": "E2-S4.T1.review",
+          "kind": "agent-review",
+          "start": 627
+        },
+        {
+          "critical": true,
+          "finish": 688,
+          "id": "E2-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 660
+        },
+        {
+          "critical": true,
+          "finish": 627,
+          "id": "E2-S4.T1.work",
+          "kind": "work",
+          "start": 450
+        },
+        {
+          "critical": true,
+          "finish": 1176,
+          "id": "E2-S4.T2.review",
+          "kind": "agent-review",
+          "start": 1143
+        },
+        {
+          "critical": true,
+          "finish": 1204,
+          "id": "E2-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 1176
+        },
+        {
+          "critical": true,
+          "finish": 1143,
+          "id": "E2-S4.T2.work",
+          "kind": "work",
+          "start": 971
+        },
+        {
+          "critical": true,
+          "finish": 25,
+          "id": "E2.epic",
+          "kind": "author",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 48,
+          "id": "E2.epic-review",
+          "kind": "agent-gate",
+          "start": 25
+        },
+        {
+          "critical": true,
+          "finish": 73,
+          "id": "E2.stories",
+          "kind": "author",
+          "start": 48
+        },
+        {
+          "critical": true,
+          "finish": 96,
+          "id": "E2.stories-review",
+          "kind": "agent-gate",
+          "start": 73
+        },
+        {
+          "critical": true,
+          "finish": 4611,
+          "id": "Z.deploy",
+          "kind": "owner-deploy",
+          "start": 1204
+        }
+      ],
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 1,
+      "costMicroUsd": {
+        "claude": 125114460,
+        "openai": 8415440,
+        "total": 133529900
+      },
+      "hardStopAt": {
+        "costMicroUsd": 267059800,
+        "timeMin": 14832
+      },
+      "id": "autopilot/P2-tiered/k1",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 7416,
+      "timeP90Min": 9875,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 2,
+      "costMicroUsd": {
+        "claude": 125114460,
+        "openai": 8415440,
+        "total": 133529900
+      },
+      "hardStopAt": {
+        "costMicroUsd": 267059800,
+        "timeMin": 10856
+      },
+      "id": "autopilot/P2-tiered/k2",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 5428,
+      "timeP90Min": 7887,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 3,
+      "costMicroUsd": {
+        "claude": 125114460,
+        "openai": 8415440,
+        "total": 133529900
+      },
+      "hardStopAt": {
+        "costMicroUsd": 267059800,
+        "timeMin": 9588
+      },
+      "id": "autopilot/P2-tiered/k3",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 4794,
+      "timeP90Min": 7253,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 4,
+      "costMicroUsd": {
+        "claude": 125114460,
+        "openai": 8415440,
+        "total": 133529900
+      },
+      "hardStopAt": {
+        "costMicroUsd": 267059800,
+        "timeMin": 9324
+      },
+      "id": "autopilot/P2-tiered/k4",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 4662,
+      "timeP90Min": 7121,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 5,
+      "costMicroUsd": {
+        "claude": 125114460,
+        "openai": 8415440,
+        "total": 133529900
+      },
+      "hardStopAt": {
+        "costMicroUsd": 267059800,
+        "timeMin": 9324
+      },
+      "id": "autopilot/P2-tiered/k5",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 4662,
+      "timeP90Min": 7121,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 6,
+      "costMicroUsd": {
+        "claude": 125114460,
+        "openai": 8415440,
+        "total": 133529900
+      },
+      "hardStopAt": {
+        "costMicroUsd": 267059800,
+        "timeMin": 9258
+      },
+      "id": "autopilot/P2-tiered/k6",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 4629,
+      "timeP90Min": 7088,
+      "timeline": [
+        {
+          "critical": true,
+          "finish": 309,
+          "id": "E1-S1.T1.review",
+          "kind": "agent-review",
+          "start": 276
+        },
+        {
+          "critical": true,
+          "finish": 337,
+          "id": "E1-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 309
+        },
+        {
+          "critical": true,
+          "finish": 276,
+          "id": "E1-S1.T1.work",
+          "kind": "work",
+          "start": 96
+        },
+        {
+          "critical": true,
+          "finish": 844,
+          "id": "E1-S1.T2.review",
+          "kind": "agent-review",
+          "start": 811
+        },
+        {
+          "critical": true,
+          "finish": 872,
+          "id": "E1-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 844
+        },
+        {
+          "critical": true,
+          "finish": 811,
+          "id": "E1-S1.T2.work",
+          "kind": "work",
+          "start": 636
+        },
+        {
+          "critical": true,
+          "finish": 309,
+          "id": "E1-S2.T1.review",
+          "kind": "agent-review",
+          "start": 276
+        },
+        {
+          "critical": true,
+          "finish": 337,
+          "id": "E1-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 309
+        },
+        {
+          "critical": true,
+          "finish": 276,
+          "id": "E1-S2.T1.work",
+          "kind": "work",
+          "start": 96
+        },
+        {
+          "critical": true,
+          "finish": 844,
+          "id": "E1-S2.T2.review",
+          "kind": "agent-review",
+          "start": 811
+        },
+        {
+          "critical": true,
+          "finish": 872,
+          "id": "E1-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 844
+        },
+        {
+          "critical": true,
+          "finish": 811,
+          "id": "E1-S2.T2.work",
+          "kind": "work",
+          "start": 636
+        },
+        {
+          "critical": true,
+          "finish": 309,
+          "id": "E1-S3.T1.review",
+          "kind": "agent-review",
+          "start": 276
+        },
+        {
+          "critical": true,
+          "finish": 337,
+          "id": "E1-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 309
+        },
+        {
+          "critical": true,
+          "finish": 276,
+          "id": "E1-S3.T1.work",
+          "kind": "work",
+          "start": 96
+        },
+        {
+          "critical": true,
+          "finish": 844,
+          "id": "E1-S3.T2.review",
+          "kind": "agent-review",
+          "start": 811
+        },
+        {
+          "critical": true,
+          "finish": 872,
+          "id": "E1-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 844
+        },
+        {
+          "critical": true,
+          "finish": 811,
+          "id": "E1-S3.T2.work",
+          "kind": "work",
+          "start": 636
+        },
+        {
+          "critical": true,
+          "finish": 489,
+          "id": "E1-S4.T1.review",
+          "kind": "agent-review",
+          "start": 456
+        },
+        {
+          "critical": true,
+          "finish": 517,
+          "id": "E1-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 489
+        },
+        {
+          "critical": true,
+          "finish": 456,
+          "id": "E1-S4.T1.work",
+          "kind": "work",
+          "start": 276
+        },
+        {
+          "critical": true,
+          "finish": 1019,
+          "id": "E1-S4.T2.review",
+          "kind": "agent-review",
+          "start": 986
+        },
+        {
+          "critical": true,
+          "finish": 1047,
+          "id": "E1-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 1019
+        },
+        {
+          "critical": true,
+          "finish": 986,
+          "id": "E1-S4.T2.work",
+          "kind": "work",
+          "start": 811
+        },
+        {
+          "critical": true,
+          "finish": 489,
+          "id": "E1-S5.T1.review",
+          "kind": "agent-review",
+          "start": 456
+        },
+        {
+          "critical": true,
+          "finish": 517,
+          "id": "E1-S5.T1.stop",
+          "kind": "owner-stop",
+          "start": 489
+        },
+        {
+          "critical": true,
+          "finish": 456,
+          "id": "E1-S5.T1.work",
+          "kind": "work",
+          "start": 276
+        },
+        {
+          "critical": true,
+          "finish": 1019,
+          "id": "E1-S5.T2.review",
+          "kind": "agent-review",
+          "start": 986
+        },
+        {
+          "critical": true,
+          "finish": 1047,
+          "id": "E1-S5.T2.stop",
+          "kind": "owner-stop",
+          "start": 1019
+        },
+        {
+          "critical": true,
+          "finish": 986,
+          "id": "E1-S5.T2.work",
+          "kind": "work",
+          "start": 811
+        },
+        {
+          "critical": true,
+          "finish": 25,
+          "id": "E1.epic",
+          "kind": "author",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 48,
+          "id": "E1.epic-review",
+          "kind": "agent-gate",
+          "start": 25
+        },
+        {
+          "critical": true,
+          "finish": 73,
+          "id": "E1.stories",
+          "kind": "author",
+          "start": 48
+        },
+        {
+          "critical": true,
+          "finish": 96,
+          "id": "E1.stories-review",
+          "kind": "agent-gate",
+          "start": 73
+        },
+        {
+          "critical": true,
+          "finish": 489,
+          "id": "E2-S1.T1.review",
+          "kind": "agent-review",
+          "start": 456
+        },
+        {
+          "critical": true,
+          "finish": 517,
+          "id": "E2-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 489
+        },
+        {
+          "critical": true,
+          "finish": 456,
+          "id": "E2-S1.T1.work",
+          "kind": "work",
+          "start": 276
+        },
+        {
+          "critical": true,
+          "finish": 1019,
+          "id": "E2-S1.T2.review",
+          "kind": "agent-review",
+          "start": 986
+        },
+        {
+          "critical": true,
+          "finish": 1047,
+          "id": "E2-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 1019
+        },
+        {
+          "critical": true,
+          "finish": 986,
+          "id": "E2-S1.T2.work",
+          "kind": "work",
+          "start": 811
+        },
+        {
+          "critical": true,
+          "finish": 669,
+          "id": "E2-S2.T1.review",
+          "kind": "agent-review",
+          "start": 636
+        },
+        {
+          "critical": true,
+          "finish": 697,
+          "id": "E2-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 669
+        },
+        {
+          "critical": true,
+          "finish": 636,
+          "id": "E2-S2.T1.work",
+          "kind": "work",
+          "start": 456
+        },
+        {
+          "critical": true,
+          "finish": 1194,
+          "id": "E2-S2.T2.review",
+          "kind": "agent-review",
+          "start": 1161
+        },
+        {
+          "critical": true,
+          "finish": 1222,
+          "id": "E2-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 1194
+        },
+        {
+          "critical": true,
+          "finish": 1161,
+          "id": "E2-S2.T2.work",
+          "kind": "work",
+          "start": 986
+        },
+        {
+          "critical": true,
+          "finish": 669,
+          "id": "E2-S3.T1.review",
+          "kind": "agent-review",
+          "start": 636
+        },
+        {
+          "critical": true,
+          "finish": 697,
+          "id": "E2-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 669
+        },
+        {
+          "critical": true,
+          "finish": 636,
+          "id": "E2-S3.T1.work",
+          "kind": "work",
+          "start": 456
+        },
+        {
+          "critical": true,
+          "finish": 1194,
+          "id": "E2-S3.T2.review",
+          "kind": "agent-review",
+          "start": 1161
+        },
+        {
+          "critical": true,
+          "finish": 1222,
+          "id": "E2-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 1194
+        },
+        {
+          "critical": true,
+          "finish": 1161,
+          "id": "E2-S3.T2.work",
+          "kind": "work",
+          "start": 986
+        },
+        {
+          "critical": true,
+          "finish": 669,
+          "id": "E2-S4.T1.review",
+          "kind": "agent-review",
+          "start": 636
+        },
+        {
+          "critical": true,
+          "finish": 697,
+          "id": "E2-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 669
+        },
+        {
+          "critical": true,
+          "finish": 636,
+          "id": "E2-S4.T1.work",
+          "kind": "work",
+          "start": 456
+        },
+        {
+          "critical": true,
+          "finish": 1194,
+          "id": "E2-S4.T2.review",
+          "kind": "agent-review",
+          "start": 1161
+        },
+        {
+          "critical": true,
+          "finish": 1222,
+          "id": "E2-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 1194
+        },
+        {
+          "critical": true,
+          "finish": 1161,
+          "id": "E2-S4.T2.work",
+          "kind": "work",
+          "start": 986
+        },
+        {
+          "critical": true,
+          "finish": 25,
+          "id": "E2.epic",
+          "kind": "author",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 48,
+          "id": "E2.epic-review",
+          "kind": "agent-gate",
+          "start": 25
+        },
+        {
+          "critical": true,
+          "finish": 73,
+          "id": "E2.stories",
+          "kind": "author",
+          "start": 48
+        },
+        {
+          "critical": true,
+          "finish": 96,
+          "id": "E2.stories-review",
+          "kind": "agent-gate",
+          "start": 73
+        },
+        {
+          "critical": true,
+          "finish": 4629,
+          "id": "Z.deploy",
+          "kind": "owner-deploy",
+          "start": 1222
+        }
+      ],
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 1,
+      "costMicroUsd": {
+        "claude": 88952412,
+        "openai": 8415440,
+        "total": 97367852
+      },
+      "hardStopAt": {
+        "costMicroUsd": 194735704,
+        "timeMin": 14922
+      },
+      "id": "autopilot/P3-lean/k1",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 7461,
+      "timeP90Min": 9920,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 2,
+      "costMicroUsd": {
+        "claude": 88952412,
+        "openai": 8415440,
+        "total": 97367852
+      },
+      "hardStopAt": {
+        "costMicroUsd": 194735704,
+        "timeMin": 10906
+      },
+      "id": "autopilot/P3-lean/k2",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 5453,
+      "timeP90Min": 7912,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 3,
+      "costMicroUsd": {
+        "claude": 88952412,
+        "openai": 8415440,
+        "total": 97367852
+      },
+      "hardStopAt": {
+        "costMicroUsd": 194735704,
+        "timeMin": 9618
+      },
+      "id": "autopilot/P3-lean/k3",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 4809,
+      "timeP90Min": 7268,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 4,
+      "costMicroUsd": {
+        "claude": 88952412,
+        "openai": 8415440,
+        "total": 97367852
+      },
+      "hardStopAt": {
+        "costMicroUsd": 194735704,
+        "timeMin": 9354
+      },
+      "id": "autopilot/P3-lean/k4",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 4677,
+      "timeP90Min": 7136,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 5,
+      "costMicroUsd": {
+        "claude": 88952412,
+        "openai": 8415440,
+        "total": 97367852
+      },
+      "hardStopAt": {
+        "costMicroUsd": 194735704,
+        "timeMin": 9354
+      },
+      "id": "autopilot/P3-lean/k5",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 4677,
+      "timeP90Min": 7136,
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 6,
+      "costMicroUsd": {
+        "claude": 88952412,
+        "openai": 8415440,
+        "total": 97367852
+      },
+      "hardStopAt": {
+        "costMicroUsd": 194735704,
+        "timeMin": 9288
+      },
+      "id": "autopilot/P3-lean/k6",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 4644,
+      "timeP90Min": 7103,
+      "timeline": [
+        {
+          "critical": true,
+          "finish": 314,
+          "id": "E1-S1.T1.review",
+          "kind": "agent-review",
+          "start": 281
+        },
+        {
+          "critical": true,
+          "finish": 342,
+          "id": "E1-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 314
+        },
+        {
+          "critical": true,
+          "finish": 281,
+          "id": "E1-S1.T1.work",
+          "kind": "work",
+          "start": 96
+        },
+        {
+          "critical": true,
+          "finish": 859,
+          "id": "E1-S1.T2.review",
+          "kind": "agent-review",
+          "start": 826
+        },
+        {
+          "critical": true,
+          "finish": 887,
+          "id": "E1-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 859
+        },
+        {
+          "critical": true,
+          "finish": 826,
+          "id": "E1-S1.T2.work",
+          "kind": "work",
+          "start": 651
+        },
+        {
+          "critical": true,
+          "finish": 314,
+          "id": "E1-S2.T1.review",
+          "kind": "agent-review",
+          "start": 281
+        },
+        {
+          "critical": true,
+          "finish": 342,
+          "id": "E1-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 314
+        },
+        {
+          "critical": true,
+          "finish": 281,
+          "id": "E1-S2.T1.work",
+          "kind": "work",
+          "start": 96
+        },
+        {
+          "critical": true,
+          "finish": 859,
+          "id": "E1-S2.T2.review",
+          "kind": "agent-review",
+          "start": 826
+        },
+        {
+          "critical": true,
+          "finish": 887,
+          "id": "E1-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 859
+        },
+        {
+          "critical": true,
+          "finish": 826,
+          "id": "E1-S2.T2.work",
+          "kind": "work",
+          "start": 651
+        },
+        {
+          "critical": true,
+          "finish": 314,
+          "id": "E1-S3.T1.review",
+          "kind": "agent-review",
+          "start": 281
+        },
+        {
+          "critical": true,
+          "finish": 342,
+          "id": "E1-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 314
+        },
+        {
+          "critical": true,
+          "finish": 281,
+          "id": "E1-S3.T1.work",
+          "kind": "work",
+          "start": 96
+        },
+        {
+          "critical": true,
+          "finish": 859,
+          "id": "E1-S3.T2.review",
+          "kind": "agent-review",
+          "start": 826
+        },
+        {
+          "critical": true,
+          "finish": 887,
+          "id": "E1-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 859
+        },
+        {
+          "critical": true,
+          "finish": 826,
+          "id": "E1-S3.T2.work",
+          "kind": "work",
+          "start": 651
+        },
+        {
+          "critical": true,
+          "finish": 499,
+          "id": "E1-S4.T1.review",
+          "kind": "agent-review",
+          "start": 466
+        },
+        {
+          "critical": true,
+          "finish": 527,
+          "id": "E1-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 499
+        },
+        {
+          "critical": true,
+          "finish": 466,
+          "id": "E1-S4.T1.work",
+          "kind": "work",
+          "start": 281
+        },
+        {
+          "critical": true,
+          "finish": 1034,
+          "id": "E1-S4.T2.review",
+          "kind": "agent-review",
+          "start": 1001
+        },
+        {
+          "critical": true,
+          "finish": 1062,
+          "id": "E1-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 1034
+        },
+        {
+          "critical": true,
+          "finish": 1001,
+          "id": "E1-S4.T2.work",
+          "kind": "work",
+          "start": 826
+        },
+        {
+          "critical": true,
+          "finish": 499,
+          "id": "E1-S5.T1.review",
+          "kind": "agent-review",
+          "start": 466
+        },
+        {
+          "critical": true,
+          "finish": 527,
+          "id": "E1-S5.T1.stop",
+          "kind": "owner-stop",
+          "start": 499
+        },
+        {
+          "critical": true,
+          "finish": 466,
+          "id": "E1-S5.T1.work",
+          "kind": "work",
+          "start": 281
+        },
+        {
+          "critical": true,
+          "finish": 1034,
+          "id": "E1-S5.T2.review",
+          "kind": "agent-review",
+          "start": 1001
+        },
+        {
+          "critical": true,
+          "finish": 1062,
+          "id": "E1-S5.T2.stop",
+          "kind": "owner-stop",
+          "start": 1034
+        },
+        {
+          "critical": true,
+          "finish": 1001,
+          "id": "E1-S5.T2.work",
+          "kind": "work",
+          "start": 826
+        },
+        {
+          "critical": true,
+          "finish": 25,
+          "id": "E1.epic",
+          "kind": "author",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 48,
+          "id": "E1.epic-review",
+          "kind": "agent-gate",
+          "start": 25
+        },
+        {
+          "critical": true,
+          "finish": 73,
+          "id": "E1.stories",
+          "kind": "author",
+          "start": 48
+        },
+        {
+          "critical": true,
+          "finish": 96,
+          "id": "E1.stories-review",
+          "kind": "agent-gate",
+          "start": 73
+        },
+        {
+          "critical": true,
+          "finish": 499,
+          "id": "E2-S1.T1.review",
+          "kind": "agent-review",
+          "start": 466
+        },
+        {
+          "critical": true,
+          "finish": 527,
+          "id": "E2-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 499
+        },
+        {
+          "critical": true,
+          "finish": 466,
+          "id": "E2-S1.T1.work",
+          "kind": "work",
+          "start": 281
+        },
+        {
+          "critical": true,
+          "finish": 1034,
+          "id": "E2-S1.T2.review",
+          "kind": "agent-review",
+          "start": 1001
+        },
+        {
+          "critical": true,
+          "finish": 1062,
+          "id": "E2-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 1034
+        },
+        {
+          "critical": true,
+          "finish": 1001,
+          "id": "E2-S1.T2.work",
+          "kind": "work",
+          "start": 826
+        },
+        {
+          "critical": true,
+          "finish": 684,
+          "id": "E2-S2.T1.review",
+          "kind": "agent-review",
+          "start": 651
+        },
+        {
+          "critical": true,
+          "finish": 712,
+          "id": "E2-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 684
+        },
+        {
+          "critical": true,
+          "finish": 651,
+          "id": "E2-S2.T1.work",
+          "kind": "work",
+          "start": 466
+        },
+        {
+          "critical": true,
+          "finish": 1209,
+          "id": "E2-S2.T2.review",
+          "kind": "agent-review",
+          "start": 1176
+        },
+        {
+          "critical": true,
+          "finish": 1237,
+          "id": "E2-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 1209
+        },
+        {
+          "critical": true,
+          "finish": 1176,
+          "id": "E2-S2.T2.work",
+          "kind": "work",
+          "start": 1001
+        },
+        {
+          "critical": true,
+          "finish": 684,
+          "id": "E2-S3.T1.review",
+          "kind": "agent-review",
+          "start": 651
+        },
+        {
+          "critical": true,
+          "finish": 712,
+          "id": "E2-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 684
+        },
+        {
+          "critical": true,
+          "finish": 651,
+          "id": "E2-S3.T1.work",
+          "kind": "work",
+          "start": 466
+        },
+        {
+          "critical": true,
+          "finish": 1209,
+          "id": "E2-S3.T2.review",
+          "kind": "agent-review",
+          "start": 1176
+        },
+        {
+          "critical": true,
+          "finish": 1237,
+          "id": "E2-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 1209
+        },
+        {
+          "critical": true,
+          "finish": 1176,
+          "id": "E2-S3.T2.work",
+          "kind": "work",
+          "start": 1001
+        },
+        {
+          "critical": true,
+          "finish": 684,
+          "id": "E2-S4.T1.review",
+          "kind": "agent-review",
+          "start": 651
+        },
+        {
+          "critical": true,
+          "finish": 712,
+          "id": "E2-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 684
+        },
+        {
+          "critical": true,
+          "finish": 651,
+          "id": "E2-S4.T1.work",
+          "kind": "work",
+          "start": 466
+        },
+        {
+          "critical": true,
+          "finish": 1209,
+          "id": "E2-S4.T2.review",
+          "kind": "agent-review",
+          "start": 1176
+        },
+        {
+          "critical": true,
+          "finish": 1237,
+          "id": "E2-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 1209
+        },
+        {
+          "critical": true,
+          "finish": 1176,
+          "id": "E2-S4.T2.work",
+          "kind": "work",
+          "start": 1001
+        },
+        {
+          "critical": true,
+          "finish": 25,
+          "id": "E2.epic",
+          "kind": "author",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 48,
+          "id": "E2.epic-review",
+          "kind": "agent-gate",
+          "start": 25
+        },
+        {
+          "critical": true,
+          "finish": 73,
+          "id": "E2.stories",
+          "kind": "author",
+          "start": 48
+        },
+        {
+          "critical": true,
+          "finish": 96,
+          "id": "E2.stories-review",
+          "kind": "agent-gate",
+          "start": 73
+        },
+        {
+          "critical": true,
+          "finish": 4644,
+          "id": "Z.deploy",
+          "kind": "owner-deploy",
+          "start": 1237
+        }
+      ],
+      "track": "autopilot",
+      "unreviewedMerges": 22
+    },
+    {
+      "agents": 1,
+      "costMicroUsd": {
+        "claude": 173468409,
+        "openai": 0,
+        "total": 173468409
+      },
+      "hardStopAt": {
+        "costMicroUsd": 346936818,
+        "timeMin": 13588
+      },
+      "id": "classic/classic-today/k1",
+      "limitShare": "not available",
+      "ownerActionsPermille": 23000,
+      "policy": "classic-today",
+      "riskScore": 522,
+      "timeMin": 6794,
+      "timeP90Min": 9258,
+      "track": "classic",
+      "unreviewedMerges": 0
+    },
+    {
+      "agents": 2,
+      "costMicroUsd": {
+        "claude": 173468409,
+        "openai": 0,
+        "total": 173468409
+      },
+      "hardStopAt": {
+        "costMicroUsd": 346936818,
+        "timeMin": 10372
+      },
+      "id": "classic/classic-today/k2",
+      "limitShare": "not available",
+      "ownerActionsPermille": 23000,
+      "policy": "classic-today",
+      "riskScore": 522,
+      "timeMin": 5186,
+      "timeP90Min": 7650,
+      "track": "classic",
+      "unreviewedMerges": 0
+    },
+    {
+      "agents": 3,
+      "costMicroUsd": {
+        "claude": 173468409,
+        "openai": 0,
+        "total": 173468409
+      },
+      "hardStopAt": {
+        "costMicroUsd": 346936818,
+        "timeMin": 9320
+      },
+      "id": "classic/classic-today/k3",
+      "limitShare": "not available",
+      "ownerActionsPermille": 23000,
+      "policy": "classic-today",
+      "riskScore": 522,
+      "timeMin": 4660,
+      "timeP90Min": 7124,
+      "timeline": [
+        {
+          "critical": true,
+          "finish": 383,
+          "id": "E1-S1.T1.review",
+          "kind": "human-review",
+          "start": 237
+        },
+        {
+          "critical": true,
+          "finish": 237,
+          "id": "E1-S1.T1.work",
+          "kind": "work",
+          "start": 60
+        },
+        {
+          "critical": true,
+          "finish": 909,
+          "id": "E1-S1.T2.review",
+          "kind": "human-review",
+          "start": 763
+        },
+        {
+          "critical": true,
+          "finish": 763,
+          "id": "E1-S1.T2.work",
+          "kind": "work",
+          "start": 591
+        },
+        {
+          "critical": true,
+          "finish": 383,
+          "id": "E1-S2.T1.review",
+          "kind": "human-review",
+          "start": 237
+        },
+        {
+          "critical": true,
+          "finish": 237,
+          "id": "E1-S2.T1.work",
+          "kind": "work",
+          "start": 60
+        },
+        {
+          "critical": true,
+          "finish": 909,
+          "id": "E1-S2.T2.review",
+          "kind": "human-review",
+          "start": 763
+        },
+        {
+          "critical": true,
+          "finish": 763,
+          "id": "E1-S2.T2.work",
+          "kind": "work",
+          "start": 591
+        },
+        {
+          "critical": true,
+          "finish": 383,
+          "id": "E1-S3.T1.review",
+          "kind": "human-review",
+          "start": 237
+        },
+        {
+          "critical": true,
+          "finish": 237,
+          "id": "E1-S3.T1.work",
+          "kind": "work",
+          "start": 60
+        },
+        {
+          "critical": true,
+          "finish": 909,
+          "id": "E1-S3.T2.review",
+          "kind": "human-review",
+          "start": 763
+        },
+        {
+          "critical": true,
+          "finish": 763,
+          "id": "E1-S3.T2.work",
+          "kind": "work",
+          "start": 591
+        },
+        {
+          "critical": true,
+          "finish": 560,
+          "id": "E1-S4.T1.review",
+          "kind": "human-review",
+          "start": 414
+        },
+        {
+          "critical": true,
+          "finish": 414,
+          "id": "E1-S4.T1.work",
+          "kind": "work",
+          "start": 237
+        },
+        {
+          "critical": true,
+          "finish": 1081,
+          "id": "E1-S4.T2.review",
+          "kind": "human-review",
+          "start": 935
+        },
+        {
+          "critical": true,
+          "finish": 935,
+          "id": "E1-S4.T2.work",
+          "kind": "work",
+          "start": 763
+        },
+        {
+          "critical": true,
+          "finish": 560,
+          "id": "E1-S5.T1.review",
+          "kind": "human-review",
+          "start": 414
+        },
+        {
+          "critical": true,
+          "finish": 414,
+          "id": "E1-S5.T1.work",
+          "kind": "work",
+          "start": 237
+        },
+        {
+          "critical": true,
+          "finish": 1081,
+          "id": "E1-S5.T2.review",
+          "kind": "human-review",
+          "start": 935
+        },
+        {
+          "critical": true,
+          "finish": 935,
+          "id": "E1-S5.T2.work",
+          "kind": "work",
+          "start": 763
+        },
+        {
+          "critical": true,
+          "finish": 25,
+          "id": "E1.epic",
+          "kind": "author",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 31,
+          "id": "E1.epic-review",
+          "kind": "human-gate",
+          "start": 25
+        },
+        {
+          "critical": true,
+          "finish": 56,
+          "id": "E1.stories",
+          "kind": "author",
+          "start": 31
+        },
+        {
+          "critical": true,
+          "finish": 60,
+          "id": "E1.stories-review",
+          "kind": "human-gate",
+          "start": 56
+        },
+        {
+          "critical": true,
+          "finish": 560,
+          "id": "E2-S1.T1.review",
+          "kind": "human-review",
+          "start": 414
+        },
+        {
+          "critical": true,
+          "finish": 414,
+          "id": "E2-S1.T1.work",
+          "kind": "work",
+          "start": 237
+        },
+        {
+          "critical": true,
+          "finish": 1081,
+          "id": "E2-S1.T2.review",
+          "kind": "human-review",
+          "start": 935
+        },
+        {
+          "critical": true,
+          "finish": 935,
+          "id": "E2-S1.T2.work",
+          "kind": "work",
+          "start": 763
+        },
+        {
+          "critical": true,
+          "finish": 737,
+          "id": "E2-S2.T1.review",
+          "kind": "human-review",
+          "start": 591
+        },
+        {
+          "critical": true,
+          "finish": 591,
+          "id": "E2-S2.T1.work",
+          "kind": "work",
+          "start": 414
+        },
+        {
+          "critical": true,
+          "finish": 1253,
+          "id": "E2-S2.T2.review",
+          "kind": "human-review",
+          "start": 1107
+        },
+        {
+          "critical": true,
+          "finish": 1107,
+          "id": "E2-S2.T2.work",
+          "kind": "work",
+          "start": 935
+        },
+        {
+          "critical": true,
+          "finish": 737,
+          "id": "E2-S3.T1.review",
+          "kind": "human-review",
+          "start": 591
+        },
+        {
+          "critical": true,
+          "finish": 591,
+          "id": "E2-S3.T1.work",
+          "kind": "work",
+          "start": 414
+        },
+        {
+          "critical": true,
+          "finish": 1253,
+          "id": "E2-S3.T2.review",
+          "kind": "human-review",
+          "start": 1107
+        },
+        {
+          "critical": true,
+          "finish": 1107,
+          "id": "E2-S3.T2.work",
+          "kind": "work",
+          "start": 935
+        },
+        {
+          "critical": true,
+          "finish": 737,
+          "id": "E2-S4.T1.review",
+          "kind": "human-review",
+          "start": 591
+        },
+        {
+          "critical": true,
+          "finish": 591,
+          "id": "E2-S4.T1.work",
+          "kind": "work",
+          "start": 414
+        },
+        {
+          "critical": true,
+          "finish": 1253,
+          "id": "E2-S4.T2.review",
+          "kind": "human-review",
+          "start": 1107
+        },
+        {
+          "critical": true,
+          "finish": 1107,
+          "id": "E2-S4.T2.work",
+          "kind": "work",
+          "start": 935
+        },
+        {
+          "critical": true,
+          "finish": 25,
+          "id": "E2.epic",
+          "kind": "author",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 31,
+          "id": "E2.epic-review",
+          "kind": "human-gate",
+          "start": 25
+        },
+        {
+          "critical": true,
+          "finish": 56,
+          "id": "E2.stories",
+          "kind": "author",
+          "start": 31
+        },
+        {
+          "critical": true,
+          "finish": 60,
+          "id": "E2.stories-review",
+          "kind": "human-gate",
+          "start": 56
+        },
+        {
+          "critical": true,
+          "finish": 4660,
+          "id": "Z.deploy",
+          "kind": "owner-deploy",
+          "start": 1253
+        }
+      ],
+      "track": "classic",
+      "unreviewedMerges": 0
+    },
+    {
+      "agents": 4,
+      "costMicroUsd": {
+        "claude": 173468409,
+        "openai": 0,
+        "total": 173468409
+      },
+      "hardStopAt": {
+        "costMicroUsd": 346936818,
+        "timeMin": 9320
+      },
+      "id": "classic/classic-today/k4",
+      "limitShare": "not available",
+      "ownerActionsPermille": 23000,
+      "policy": "classic-today",
+      "riskScore": 522,
+      "timeMin": 4660,
+      "timeP90Min": 7124,
+      "track": "classic",
+      "unreviewedMerges": 0
+    },
+    {
+      "agents": 5,
+      "costMicroUsd": {
+        "claude": 173468409,
+        "openai": 0,
+        "total": 173468409
+      },
+      "hardStopAt": {
+        "costMicroUsd": 346936818,
+        "timeMin": 9320
+      },
+      "id": "classic/classic-today/k5",
+      "limitShare": "not available",
+      "ownerActionsPermille": 23000,
+      "policy": "classic-today",
+      "riskScore": 522,
+      "timeMin": 4660,
+      "timeP90Min": 7124,
+      "track": "classic",
+      "unreviewedMerges": 0
+    },
+    {
+      "agents": 6,
+      "costMicroUsd": {
+        "claude": 173468409,
+        "openai": 0,
+        "total": 173468409
+      },
+      "hardStopAt": {
+        "costMicroUsd": 346936818,
+        "timeMin": 9320
+      },
+      "id": "classic/classic-today/k6",
+      "limitShare": "not available",
+      "ownerActionsPermille": 23000,
+      "policy": "classic-today",
+      "riskScore": 522,
+      "timeMin": 4660,
+      "timeP90Min": 7124,
+      "track": "classic",
+      "unreviewedMerges": 0
+    }
+  ],
+  "tracks": {
+    "autopilot": {
+      "balanced": "autopilot/P2-tiered/k6",
+      "cheapest": "autopilot/P3-lean/k6",
+      "fastest": "autopilot/P1-frontier/k6",
+      "pareto": [
+        "autopilot/P1-frontier/k6",
+        "autopilot/P2-tiered/k6",
+        "autopilot/P3-lean/k6"
+      ]
+    },
+    "classic": {
+      "balanced": "classic/classic-today/k3",
+      "cheapest": "classic/classic-today/k3",
+      "fastest": "classic/classic-today/k3",
+      "pareto": [
+        "classic/classic-today/k3"
+      ]
+    }
+  }
+}

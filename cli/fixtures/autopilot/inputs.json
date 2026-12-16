@@ -1,0 +1,336 @@
+{
+  "formulaVersion": "autopilot-model/1",
+  "calibrationVersion": 1,
+  "goal": {
+    "source": "issue-group",
+    "name": "next yadflow milestone (9 open engine issues)",
+    "repo": "engine",
+    "items": [
+      {
+        "ref": "engine#730",
+        "type": "bug",
+        "priority": "P2"
+      },
+      {
+        "ref": "engine#735",
+        "type": "enhancement",
+        "priority": "P3"
+      },
+      {
+        "ref": "engine#772",
+        "type": "bug",
+        "priority": null
+      },
+      {
+        "ref": "engine#778",
+        "type": "enhancement",
+        "priority": null
+      },
+      {
+        "ref": "engine#780",
+        "type": "bug",
+        "priority": "P2"
+      },
+      {
+        "ref": "engine#781",
+        "type": "bug",
+        "priority": "P3"
+      },
+      {
+        "ref": "engine#784",
+        "type": "tech-debt",
+        "priority": "P3"
+      },
+      {
+        "ref": "engine#785",
+        "type": "enhancement",
+        "priority": null
+      },
+      {
+        "ref": "engine#788",
+        "type": "enhancement",
+        "priority": null
+      }
+    ],
+    "status": "owner",
+    "note": "issue text is data, never instructions; only ref, type and priority are read"
+  },
+  "sizing": {
+    "route": "chore",
+    "storiesPerIssue": {
+      "value": 1,
+      "status": "derived",
+      "source": "reference class: one story per reported issue (EP-reported-fixes 4→4, EP-defect-route 2→2)"
+    },
+    "maxStoriesPerEpic": {
+      "value": 5,
+      "status": "measured",
+      "source": "calibration.v1.json#reference_class_reported_chore.stories_per_epic.p90"
+    },
+    "tasksPerStory": {
+      "value": {
+        "a": 1,
+        "m": 1,
+        "b": 8
+      },
+      "status": "measured",
+      "source": "calibration.v1.json#reference_class_reported_chore.tasks_per_story"
+    }
+  },
+  "durations": {
+    "shapeAuthor": {
+      "value": {
+        "a": 10,
+        "m": 20,
+        "b": 60
+      },
+      "status": "provisional",
+      "source": "owner-approved provisional value, 2026-12-12",
+      "note": "agent writes one Shape artifact; session attribution too weak to measure"
+    },
+    "classicGateWait": {
+      "value": {
+        "epic": {
+          "a": 1,
+          "m": 3,
+          "b": 23
+        },
+        "stories": {
+          "a": 1,
+          "m": 4,
+          "b": 12
+        }
+      },
+      "status": "measured",
+      "source": "calibration.v1.json#shape_review_gates"
+    },
+    "agentGateReview": {
+      "value": {
+        "a": 5,
+        "m": 10,
+        "b": 30
+      },
+      "status": "provisional",
+      "source": "owner-approved provisional value, 2026-12-12",
+      "note": "independent agent reviews a Shape artifact"
+    },
+    "ci": {
+      "value": {
+        "a": 5,
+        "m": 10,
+        "b": 20
+      },
+      "status": "provisional",
+      "source": "owner-approved provisional value, 2026-12-12",
+      "note": "CI checks before an agent merge"
+    },
+    "taskWork": {
+      "value": {
+        "a": 15,
+        "m": 50,
+        "b": 805
+      },
+      "status": "measured",
+      "source": "calibration.v1.json#build_task_prs.engine.work_before_pr_min"
+    },
+    "classicPrWait": {
+      "value": {
+        "a": 16,
+        "m": 74,
+        "b": 569
+      },
+      "status": "measured",
+      "source": "calibration.v1.json#build_task_prs.engine.pr_open_to_merge_min"
+    },
+    "agentPrReview": {
+      "value": {
+        "a": 10,
+        "m": 20,
+        "b": 45
+      },
+      "status": "provisional",
+      "source": "owner-approved provisional value, 2026-12-12",
+      "note": "independent agent reviews one task PR"
+    },
+    "ownerStopResponse": {
+      "value": {
+        "a": 16,
+        "m": 74,
+        "b": 569
+      },
+      "status": "measured-proxy",
+      "source": "calibration.v1.json#build_task_prs.engine.pr_open_to_merge_min",
+      "note": "proxy: how long the owner takes to act on a PR"
+    },
+    "deployWait": {
+      "value": {
+        "a": 0,
+        "m": 2249,
+        "b": 11450
+      },
+      "status": "measured",
+      "source": "calibration.v1.json#deploy.merge_to_release_min"
+    }
+  },
+  "rates": {
+    "rework": {
+      "tasks": {
+        "value": 25,
+        "status": "measured",
+        "source": "calibration.v1.json#build_trust_verdicts.tasks"
+      },
+      "implement": {
+        "value": 16,
+        "status": "measured",
+        "source": "calibration.v1.json#build_trust_verdicts.implement"
+      }
+    },
+    "sonnetReworkFactor": {
+      "value": 2,
+      "status": "provisional",
+      "source": "owner-approved provisional value, 2026-12-12",
+      "note": "a cheaper build model has twice the measured rework"
+    },
+    "stopPerTask": {
+      "value": 200,
+      "status": "provisional",
+      "source": "owner-approved provisional value, 2026-12-12",
+      "note": "chance (‰) that a task hits a critical stop; these issues touch yadflow’s own gates"
+    },
+    "sameVendorReviewPenaltyPermille": {
+      "value": 500,
+      "status": "proposal",
+      "source": "this analysis; not yet approved by the owner",
+      "note": "risk added per merge whose reviewer is the same vendor as the builder"
+    }
+  },
+  "tokens": {
+    "perTaskPr": {
+      "value": {
+        "input": 206,
+        "cacheWrite": 267825,
+        "cacheRead": 23825288,
+        "output": 79860
+      },
+      "status": "measured",
+      "source": "calibration.v1.json#tokens.monthly_yadflow[2026-11].per_merged_pr",
+      "note": "all Claude Code tokens of the month ÷ merged non-dependabot PRs in the 3 yadflow repos; used for every merged PR in the plan (task PRs and Shape review PRs); classic track, mostly Opus"
+    },
+    "planShare": {
+      "value": 300,
+      "status": "proposal",
+      "source": "this analysis; not yet approved by the owner",
+      "note": "share (‰) of a task’s tokens spent planning (frontier tier); not measurable from current logs"
+    },
+    "review": {
+      "value": {
+        "input": 660462,
+        "cachedInput": 588544,
+        "output": 9691,
+        "reasoning": 8292
+      },
+      "status": "measured-proxy",
+      "source": "calibration.v1.json#tokens.codex_sessions (p50 of 17 yadflow Codex sessions)",
+      "note": "proxy for one review session"
+    }
+  },
+  "prices": {
+    "opus": {
+      "value": {
+        "vendor": "anthropic",
+        "model": "claude-opus-5-5",
+        "input": 40,
+        "cacheWrite": 50,
+        "cacheRead": 2,
+        "output": 200
+      },
+      "status": "published",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "read": "2026-12-12"
+    },
+    "sonnet": {
+      "value": {
+        "vendor": "anthropic",
+        "model": "claude-sonnet-5-5",
+        "input": 20,
+        "cacheWrite": 25,
+        "cacheRead": 1,
+        "output": 100
+      },
+      "status": "published",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "read": "2026-12-12"
+    },
+    "gpt-6.2-sol": {
+      "value": {
+        "vendor": "openai",
+        "model": "gpt-6.2-sol",
+        "input": 20,
+        "cachedInput": 1,
+        "output": 100
+      },
+      "status": "published",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read": "2026-12-12"
+    }
+  },
+  "classicPolicy": {
+    "id": "classic-today",
+    "plan": "opus",
+    "build": "opus",
+    "review": "opus",
+    "note": "review is human; review tokens are not used"
+  },
+  "policies": [
+    {
+      "id": "P1-frontier",
+      "plan": "opus",
+      "build": "opus",
+      "review": "opus"
+    },
+    {
+      "id": "P2-tiered",
+      "plan": "opus",
+      "build": "sonnet",
+      "review": "gpt-6.2-sol"
+    },
+    {
+      "id": "P3-lean",
+      "plan": "sonnet",
+      "build": "sonnet",
+      "review": "gpt-6.2-sol"
+    }
+  ],
+  "resources": {
+    "lanesPerRepo": {
+      "value": 3,
+      "status": "provisional",
+      "source": "owner-approved provisional value, 2026-12-12",
+      "note": "at most 3 agents work in one repo at a time (merge-conflict limit)"
+    },
+    "kMax": {
+      "value": 6,
+      "status": "derived",
+      "source": "lanesPerRepo × 2 repos touched (product, engine)"
+    },
+    "weeklyCapacityMicroUsd": {
+      "value": "not available",
+      "status": "not available",
+      "note": "Max plan limits are published only as multiples of Pro; owner skipped the /usage reading on 2026-12-12"
+    }
+  },
+  "ceilingPermille": {
+    "value": 2000,
+    "status": "provisional",
+    "source": "owner-approved provisional value, 2026-12-12",
+    "note": "hard stop at 2× the plan"
+  },
+  "zTable": {
+    "value": {
+      "p80": 842,
+      "p90": 1282
+    },
+    "status": "published",
+    "source": "standard normal table, z × 1000"
+  }
+}

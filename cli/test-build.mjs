@@ -1493,6 +1493,7 @@ test('a task branch whose words start with "followup" is the task\'s own until i
 
 // A grouped PR's branch in `api`: two commits, T01 and T02, merged into main as PR #20 with a merge commit.
 // `trailer: false` squashes it to a commit that names no task, as a platform's squash button does.
+// `trailer: 'T02'` squashes it keeping only the last commit's Task: line, as a squash of the whole message does.
 function groupedMerge(api, { merge = true, trailer = true } = {}) {
   git(api, 'checkout', '-q', '-b', 'feat/EP-l-S01-T01-small-fixes');
   for (const t of ['T01', 'T02']) {
@@ -1504,7 +1505,7 @@ function groupedMerge(api, { merge = true, trailer = true } = {}) {
   if (merge) git(api, 'merge', '-q', '--no-ff', '-m', 'Merge pull request #20 from o/feat/EP-l-S01-T01-small-fixes', 'feat/EP-l-S01-T01-small-fixes');
   else {
     git(api, 'merge', '-q', '--squash', 'feat/EP-l-S01-T01-small-fixes');
-    git(api, 'commit', '-q', '-m', `fix: small fixes (#20)${trailer ? '\n\nTask: EP-l-S01-T01' : ''}`);
+    git(api, 'commit', '-q', '-m', `fix: small fixes (#20)${trailer ? `\n\nTask: EP-l-S01-${trailer === true ? 'T01' : trailer}` : ''}`);
   }
   git(api, 'push', '-q', 'origin', 'main');
   return git(api, 'rev-parse', 'HEAD');
@@ -1752,6 +1753,37 @@ test('yad build sync: a squash-merged grouped PR ships every task of the story i
     // Asked again: nothing new.
     r = await buildSync(P, opts);
     assert.equal(r.recorded.length, 0);
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
+
+test('yad build ship: the branch\'s own task ships from a squash of its grouped PR whose last Task: line names another of its tasks', async () => {
+  const { buildShip } = await import('./build.mjs');
+  const { W, P, dir, api } = workspace({ merged: [] });
+  try {
+    write(P, { '.sdlc/repos.json': JSON.stringify({ repos: [{ name: 'api', path: '../api', platform: 'github', default_branch: 'main', git_url: 'https://github.com/o/api.git' }, { name: 'web', path: '../web' }] }) });
+    yad(P, 'build', 'start', 'EP-l-S01', '--repo', 'api');
+    const m = groupedMerge(api, { merge: false, trailer: 'T02' });
+    const view = { state: 'MERGED', mergedAt: '2026-10-20T10:00:00Z', mergeCommit: { oid: m }, headRefName: 'feat/EP-l-S01-T01-small-fixes', url: 'https://github.com/o/api/pull/20', body: '', statusCheckRollup: [] };
+    const commits = ['T01', 'T02'].map((t) => ({ commit: { message: `fix: small ${t}\n\nTask: EP-l-S01-${t}` } }));
+    let commitsAnswer = { ok: true, stdout: JSON.stringify(commits), stderr: '' };
+    let asked = 0;
+    const runner = (cmd, args) => {
+      if (cmd === 'which' || (cmd === 'gh' && args[0] === 'auth')) return { ok: true, stdout: '', stderr: '' };
+      if (cmd === 'gh' && args[0] === 'api' && args[1].startsWith('repos/{owner}/{repo}/pulls/20/commits')) { asked++; return commitsAnswer; }
+      if (cmd === 'gh' && args[1] === 'view' && args[2] === '20') return { ok: true, stdout: JSON.stringify(view), stderr: '' };
+      return { ok: false, stdout: '', stderr: 'x' };
+    };
+    const opts = (task) => ({ story: 'EP-l-S01', task, repo: 'api', pr: '20', today: '2026-10-21', runner, prReader: () => ({ ok: true, reviews: [] }) });
+    // The PR's commits cannot be read: T01 is refused as before, never shipped on a guess.
+    commitsAnswer = { ok: false, stdout: '', stderr: 'denied' };
+    await assert.rejects(() => buildShip(P, opts('T01')), /names EP-l-S01-T02, not EP-l-S01-T01/);
+    assert.equal(fs.existsSync(path.join(dir, '.sdlc/build-log/EP-l-S01-T01-api.json')), false);
+    // Read: the branch's task ships from the squash, the PR's commits read once.
+    commitsAnswer = { ok: true, stdout: JSON.stringify(commits), stderr: '' };
+    asked = 0;
+    await buildShip(P, opts('T01'));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.sdlc/build-log/EP-l-S01-T01-api.json'), 'utf8')).mergeCommit, m);
+    assert.equal(asked, 1);
   } finally { fs.rmSync(W, { recursive: true, force: true }); }
 });
 
