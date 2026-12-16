@@ -91,8 +91,10 @@ export const SERVED_END = '<!--SERVED:end-->';
 // One HTML file with everything inline, and a CSP that allows exactly the inline blocks it holds (by hash)
 // and no network at all. `shell` is the served page: its `<script src>` tags sit between the SERVED markers
 // and are cut out by them (never by matching HTML with a pattern), its stylesheet link becomes a <style>, and
-// `<!--SCRIPTS-->` becomes the data block followed by each script.
-export function inlineSnapshot({ shell, scripts, css, dataId, data }) {
+// `<!--SCRIPTS-->` becomes the data block followed by each script. `module: true` writes the scripts as module
+// scripts (EP-autopilot-S06: the plan report inlines model.mjs as it is, `export` words and all); the default
+// output is unchanged.
+export function inlineSnapshot({ shell, scripts, css, dataId, data, module = false }) {
   // A script's own text must not hold `</script`, or the file would end it early: checked here, so a future
   // file that holds one fails loudly instead of breaking the page.
   for (const s of scripts) if (/<\/script/i.test(s)) throw new Error('an inline script holds </script');
@@ -111,7 +113,7 @@ export function inlineSnapshot({ shell, scripts, css, dataId, data }) {
     .replace(/<link rel="stylesheet"[^>]*>/, () => `<style>${css}</style>`)
     .replace('<!--SCRIPTS-->', () => [
       `<script type="application/json" id="${dataId}">${scriptSafeJSON(data)}</script>`,
-      ...scripts.map((s) => `<script>${s}</script>`),
+      ...scripts.map((s) => `<script${module ? ' type="module"' : ''}>${s}</script>`),
     ].join('\n'));
   return body
     .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, () => `<meta http-equiv="Content-Security-Policy" content="${csp}">`);
