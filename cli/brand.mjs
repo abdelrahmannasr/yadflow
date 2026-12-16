@@ -264,20 +264,33 @@ export function brandAssets(root, brand, origin) {
         const type = FONT_TYPES[path.extname(full).toLowerCase()];
         if (!type) continue; // a brand never breaks a page
         const [mime, format] = type;
-        const weight = f.weight ?? weightInName(rel);
-        try { fonts.push({ family: f.family, src: dataUri(mime, fs.readFileSync(full)), format, ...(weight ? { weight } : {}) }); } catch { /* left out */ }
+        // The file's own name wins over the slot's weight (a slot may hold its 400 and its 800 files); a variable file
+        // with no range in its name gets no weight at all, so it serves every weight.
+        const named = faceInName(rel);
+        const weight = named.weight ?? (named.variable ? null : f.weight ?? null);
+        try { fonts.push({ family: f.family, src: dataUri(mime, fs.readFileSync(full)), format, ...(weight ? { weight } : {}), ...(named.italic ? { italic: true } : {}) }); } catch { /* left out */ }
       }
     }
   }
   return { mark, fonts, ...(markNight ? { markNight } : {}) };
 }
 
-// A font file's weight in its name, as font packages name their cuts (`bricolage-grotesque-latin-800-normal.woff2`,
-// `Inter_700.ttf`): one 100…900 between separators. → the weight, or null.
-export function weightInName(rel) {
-  const m = /(?:^|[-_. ])([1-9]00)(?=[-_. ]|$)/.exec(path.basename(String(rel)).replace(/\.[a-z0-9]+$/i, ''));
-  return m ? Number(m[1]) : null;
+// What a font file's name says of its face, as font packages name their files:
+//   weight   `…-latin-800-normal.woff2`, `Inter_700.ttf` → 800, 700; a range `Inter-Variable-100-900.woff2` → '100 900'
+//            (a variable file); else null;
+//   variable the name says `variable`, `[wght]` or `VF` (then with no range no weight is written: it serves them all);
+//   italic   the name says `italic`.
+export function faceInName(rel) {
+  const name = path.basename(String(rel)).replace(/\.[a-z0-9]+$/i, '');
+  const variable = /variable|\[wght|(?:^|[-_. ])VF(?=[-_. ]|$)/i.test(name);
+  const italic = /italic/i.test(name);
+  const range = /(?:^|[-_. ])([1-9]00)[-_. ]([1-9]00)(?=[-_. ]|$)/.exec(name);
+  if (range && Number(range[1]) < Number(range[2])) return { weight: `${range[1]} ${range[2]}`, variable: true, italic };
+  const one = variable ? null : /(?:^|[-_. ])([1-9]00)(?=[-_. ]|$)/.exec(name);
+  return { weight: one ? Number(one[1]) : null, variable, italic };
 }
+// The weight alone (null for a range or none), kept for callers that read one number.
+export const weightInName = (rel) => { const w = faceInName(rel).weight; return typeof w === 'number' ? w : null; };
 
 const familyStack = (f, system) => (f ? `"${f.family}", ${system}` : system);
 // The brand as CSS: @font-face for embedded fonts, then every role as a variable, light and dark both named
@@ -285,8 +298,13 @@ const familyStack = (f, system) => (f ? `"${f.family}", ${system}` : system);
 export function brandCss(brand, assets) {
   const lines = [];
   // A face with a known weight says it (finding 7), so the browser uses that cut instead of making a bolder one.
-  const weight = (f) => (Number.isInteger(f.weight) && f.weight >= 1 && f.weight <= 1000 ? `;font-weight:${f.weight}` : '');
-  for (const f of assets.fonts) lines.push(`@font-face{font-family:"${f.family}";src:url(${f.src}) format("${f.format}")${weight(f)};font-display:swap}`);
+  const ok = (n) => Number.isInteger(n) && n >= 1 && n <= 1000;
+  const weight = (f) => {
+    if (ok(f.weight)) return `;font-weight:${f.weight}`;
+    const r = /^(\d{3}) (\d{3})$/.exec(String(f.weight ?? ''));
+    return r && ok(Number(r[1])) && ok(Number(r[2])) ? `;font-weight:${r[1]} ${r[2]}` : '';
+  };
+  for (const f of assets.fonts) lines.push(`@font-face{font-family:"${f.family}";src:url(${f.src}) format("${f.format}")${weight(f)}${f.italic === true ? ';font-style:italic' : ''};font-display:swap}`);
   const vars = [];
   for (const role of ROLES) vars.push(`--brand-${role}:${brand.colors.light[role]}`, `--brand-dark-${role}:${brand.colors.dark[role]}`);
   vars.push(`--brand-font-heading:${familyStack(brand.fonts?.heading || brand.fonts?.body, SYSTEM_SANS)}`);

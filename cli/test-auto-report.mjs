@@ -103,6 +103,37 @@ test('finding 7: a bad weight or a dark mark outside the Product is a problem, a
   } finally { p.done(); }
 });
 
+test('faceInName: a range is a variable weight, a variable name with no range has none, italic is read', () => {
+  assert.deepEqual(B.faceInName('fonts/Inter-Variable-100-900.woff2'), { weight: '100 900', variable: true, italic: false });
+  assert.deepEqual(B.faceInName('fonts/InterVariable.woff2'), { weight: null, variable: true, italic: false });
+  assert.deepEqual(B.faceInName('fonts/Inter[wght].woff2'), { weight: null, variable: true, italic: false });
+  assert.deepEqual(B.faceInName('fonts/Inter-VF-700.woff2'), { weight: null, variable: true, italic: false }, 'a VF file: no single weight');
+  assert.deepEqual(B.faceInName('fonts/Fern-700-Italic.woff2'), { weight: 700, variable: false, italic: true });
+  assert.deepEqual(B.faceInName('fonts/FernSans.woff2'), { weight: null, variable: false, italic: false });
+});
+
+test('the @font-face rules: a range, a variable file, the file name over the slot weight, italic; a plain name unchanged', () => {
+  const files = { 'f/Inter-Variable-100-900.woff2': 'v', 'f/InterVariable.woff2': 'w', 'f/Inter[wght].woff2': 'x', 'f/A-400.woff2': 'a4', 'f/A-800.woff2': 'a8', 'f/A-700-Italic.woff2': 'ai', 'f/Plain.woff2': 'p' };
+  const p = brandProduct({ ...FERN, fonts: {
+    heading: { family: 'Inter', files: ['f/Inter-Variable-100-900.woff2', 'f/InterVariable.woff2', 'f/Inter[wght].woff2'], weight: 800 },
+    body: { family: 'Ays', files: ['f/A-400.woff2', 'f/A-800.woff2', 'f/A-700-Italic.woff2'], weight: 800 },
+    mono: { family: 'Plain', files: ['f/Plain.woff2'] },
+  } }, { ...FERN_FILES, ...files });
+  try {
+    const r = B.readBrand(p.root);
+    assert.equal(r.origin, 'product', JSON.stringify(r.problems));
+    const css = B.brandCss(r.brand, B.brandAssets(p.root, r.brand, r.origin));
+    const face = (b) => new RegExp(`@font-face\\{font-family:"[^"]+";src:url\\(data:font/woff2;base64,${b64(b)}\\) format\\("woff2"\\)([^}]*)\\}`).exec(css)?.[1];
+    assert.equal(face('v'), ';font-weight:100 900;font-display:swap', 'a range: the variable weights, not Thin');
+    assert.equal(face('w'), ';font-display:swap', 'a variable name with no range: no weight, even with the slot\'s 800');
+    assert.equal(face('x'), ';font-display:swap', '[wght]: no weight');
+    assert.equal(face('a4'), ';font-weight:400;font-display:swap', 'the file name wins over the slot\'s weight');
+    assert.equal(face('a8'), ';font-weight:800;font-display:swap');
+    assert.equal(face('ai'), ';font-weight:700;font-style:italic;font-display:swap');
+    assert.equal(face('p'), ';font-display:swap', 'a plain name, no slot weight: as before');
+  } finally { p.done(); }
+});
+
 test('weightInName: a 100…900 between separators, else null', () => {
   assert.equal(B.weightInName('design/fonts/bricolage-grotesque-latin-800-normal.woff2'), 800);
   assert.equal(B.weightInName('Inter_700.ttf'), 700);
