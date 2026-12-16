@@ -14,6 +14,7 @@ process.env.YAD_CAPTURE = '0';
 const S = await import('./auto/stops.mjs');
 const R = await import('./auto/record.mjs');
 const N = await import('./auto/notify.mjs');
+const P = await import('./auto/preflight.mjs');
 
 const tmp = (name = 'yad-stops-') => fs.mkdtempSync(path.join(os.tmpdir(), name));
 const NOW = Date.UTC(2026, 11, 16, 9, 0, 0);
@@ -385,4 +386,82 @@ test('notice text: bad ids never reach it; money and shares are whole-number ari
   const t = N.noticeText({ goalId: 'G-x; rm -rf /', ref: 'stop-2', rule: 'S9', run: 'r/../x', numbers: {} });
   assert.equal(t, 'Autopilot stopped (stop-2): S9 hotfix or gate skip · goal the goal · cost not available, time not available so far · yad auto status <goal-id>');
   assert.match(N.noticeText({ goalId: 'G-x', ref: 'stop-1', rule: 'S99' }), /: a rule ·/);
+});
+
+// ---- T05: the preflight ----------------------------------------------------------------------------------
+
+// A Product whose lock is fully on (flag in its settings, env, token in a temp home).
+function lockedProduct() {
+  const T = tmp();
+  const home = path.join(T, 'home');
+  fs.mkdirSync(path.join(T, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(T, '.sdlc', 'product.json'), JSON.stringify({ autopilot: true }));
+  fs.mkdirSync(path.join(home, '.config', 'yadflow'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.config', 'yadflow', 'autopilot-owner'), '');
+  return { T, home, env: { YAD_AUTOPILOT: '1' } };
+}
+const okRow = (id) => ({ id, status: 'ok', message: `${id} ok` });
+const gapRow = (id, steps) => ({ id, status: 'gap', message: `${id} gap`, fix: { actor: 'person', where: 'settings', url: `https://example.test/${id}`, steps } });
+// `yad ci check`'s answer, every row passing unless replaced.
+const ciReport = ({ code = [okRow('required-checks')], product = [okRow('protected'), okRow('force-push')] } = {}) => () => ({
+  repos: [{ name: 'Product', kind: 'product', findings: product }, { name: 'engine', kind: 'code', findings: code }, { name: 'yadflow-site', kind: 'code', findings: [okRow('required-checks')] }],
+});
+const noP0 = () => ({ read: true, refs: [], why: null });
+
+test('TC-53: the preflight passes when every condition holds', () => {
+  const { T, home, env } = lockedProduct();
+  try {
+    assert.deepEqual(P.preflight(T, { ci: ciReport(), p0: noP0, env, home }), { ok: true, failed: [] });
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-53: each failing condition alone refuses YAD-AUTO-PREFLIGHT, listing it with the exact steps from yad ci check', () => {
+  const steps = ['In the branch ruleset, turn on "Require status checks to pass".', 'Then run `yad ci check` again.'];
+  const cases = [
+    ['checks-required', { ci: ciReport({ code: [gapRow('required-checks', steps)] }) }, steps],
+    ['main-protected', { ci: ciReport({ product: [gapRow('protected', steps), okRow('force-push')] }) }, steps],
+    ['main-protected', { ci: ciReport({ product: [okRow('protected'), gapRow('force-push', steps)] }) }, steps],
+    ['no-p0', { p0: () => ({ read: true, refs: ['engine#12'], why: null }) }, null],
+    ['no-p0', { p0: () => ({ read: false, refs: [], why: 'gh is not logged in' }) }, null],
+    ['not-stopped', { kill: true }, null],
+    ['lock-on', { env: {} }, null],
+  ];
+  for (const [condition, opt, wantSteps] of cases) {
+    const { T, home, env } = lockedProduct();
+    try {
+      if (opt.kill) fs.writeFileSync(path.join(T, '.sdlc', 'automation.json'), JSON.stringify({ kill: { on: true, reason: 'x', date: '2026-12-16' } }));
+      const r = P.preflight(T, { ci: opt.ci ?? ciReport(), p0: opt.p0 ?? noP0, env: opt.env ?? env, home });
+      assert.equal(r.ok, false, condition);
+      assert.equal(r.code, 'YAD-AUTO-PREFLIGHT');
+      assert.equal(r.rule, 'S8');
+      assert.deepEqual(r.failed.map((f) => f.condition), [condition]);
+      assert.match(r.message, new RegExp(condition));
+      assert.ok(r.failed[0].steps.length > 0);
+      if (wantSteps) {
+        assert.deepEqual(r.failed[0].steps, wantSteps, 'word for word');
+        assert.match(r.failed[0].url, /^https:\/\/example\.test\//);
+      }
+    } finally { fs.rmSync(T, { recursive: true, force: true }); }
+  }
+});
+
+test('preflight: an unknown or missing row fails; every failure is listed in the table\'s order; a missing Product fails', () => {
+  const { T, home } = lockedProduct();
+  try {
+    const unknown = P.preflight(T, { ci: ciReport({ code: [{ id: 'required-checks', status: 'unknown', message: 'not read' }], product: [okRow('protected')] }), p0: noP0, env: { YAD_AUTOPILOT: '1' }, home });
+    assert.deepEqual(unknown.failed.map((f) => [f.condition, f.row]), [['checks-required', 'required-checks'], ['main-protected', 'force-push']]);
+    assert.match(unknown.failed[1].message, /missing/);
+    const all = P.preflight(T, { ci: () => ({ repos: [] }), p0: () => null, env: {}, home });
+    assert.deepEqual(all.failed.map((f) => f.condition), ['main-protected', 'no-p0', 'lock-on']);
+    assert.deepEqual(all.failed[2].parts, ['env']);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('readP0: a Product with no engine repo is not read (so the preflight fails safe)', () => {
+  const T = tmp();
+  try {
+    const r = P.readP0(T, { env: { PATH: '' } });
+    assert.equal(r.read, false);
+    assert.deepEqual(r.refs, []);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });

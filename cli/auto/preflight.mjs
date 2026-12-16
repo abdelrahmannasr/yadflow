@@ -1,0 +1,82 @@
+// EP-autopilot-S08 — the preflight: the start conditions of an Autopilot run (architecture: the `preflight.mjs` row;
+// the S8 rule of cli/auto/stops.mjs). Built and tested here as a function; its caller is `yad auto run`, in the next
+// epic. It refuses with YAD-AUTO-PREFLIGHT and lists each failed condition, with the exact settings steps that
+// `yad ci check` gives for it, when:
+//   checks-required — a code repo's expected checks are not required before a merge (ciCheck's `required-checks` row);
+//   main-protected  — the Product's main branch is not protected (its `protected` and `force-push` rows);
+//   no-p0           — an `engine` P0 bug is open, or the engine tracker could not be read;
+//   not-stopped     — the stop switch is on (S07's stop file or the committed kill switch);
+//   lock-on         — a part of the lock is off.
+// A row that is `unknown` or missing fails too: a start condition that is not known to hold is not met.
+import os from 'node:os';
+import { ciCheck } from '../ci-check.mjs';
+import { buildIssues } from '../issues.mjs';
+import { lockState, partsOff, stopState } from './lock.mjs';
+import { PRECONDITIONS, preconditionRule } from './stops.mjs';
+
+export const P0_REPO = 'engine';
+
+// The open P0 bugs of the engine repo, from the issue read: { read, refs, why }. Refs only, never titles.
+export function readP0(root, { repo = P0_REPO, runner, env } = {}) {
+  const r = buildIssues(root, { ...(runner ? { runner } : {}), ...(env ? { env } : {}) });
+  const seen = r.repos.find((x) => x.label === repo);
+  if (!seen || !seen.read) return { read: false, refs: [], why: seen ? seen.why : `${repo} is not a registered repo` };
+  const refs = r.items.filter((i) => i.repo === repo && i.state === 'open' && i.priority === 'P0' && i.type === 'bug').map((i) => i.ref).sort();
+  return { read: true, refs, why: null };
+}
+
+// One failed condition from a `yad ci check` row: its message, url and steps, word for word.
+function fromRow(condition, repo, rowId, row) {
+  if (!row) {
+    return { condition, repo, row: rowId, message: `${repo}: the \`${rowId}\` row of \`yad ci check\` is missing`, steps: ['Run `yad ci check` and fix what it lists.'] };
+  }
+  return { condition, repo, row: rowId, status: row.status, message: `${repo}: ${row.message}`,
+    ...(row.fix?.url ? { url: row.fix.url } : {}), steps: Array.isArray(row.fix?.steps) && row.fix.steps.length ? [...row.fix.steps] : ['Run `yad ci check` and fix what it lists.'] };
+}
+
+// → { ok: true, failed: [] } or { ok: false, code: 'YAD-AUTO-PREFLIGHT', message, hint, failed: [{ condition, … }] }.
+// `ci(root)` and `p0(root)` are injectable (tests: no platform call); `env` and `home` are the lock's.
+export function preflight(root, { ci = (r) => ciCheck(r), p0 = (r) => readP0(r), env = process.env, home = os.homedir() } = {}) {
+  const details = [];
+  const facts = Object.fromEntries(PRECONDITIONS.map((c) => [c, true]));
+  const fail = (d) => { facts[d.condition] = false; details.push(d); };
+
+  const report = ci(root) ?? {};
+  const repos = Array.isArray(report.repos) ? report.repos : [];
+  const row = (r, id) => (Array.isArray(r.findings) ? r.findings.find((f) => f.id === id) : null) ?? null;
+  for (const r of repos.filter((x) => x.kind === 'code')) {
+    const f = row(r, 'required-checks');
+    if (f?.status !== 'ok') fail(fromRow('checks-required', r.name, 'required-checks', f));
+  }
+  const product = repos.find((x) => x.kind === 'product');
+  if (!product) fail({ condition: 'main-protected', repo: 'Product', message: 'the Product was not checked by `yad ci check`', steps: ['Run `yad ci check` in the Product and fix what it lists.'] });
+  else for (const id of ['protected', 'force-push']) {
+    const f = row(product, id);
+    if (f?.status !== 'ok') fail(fromRow('main-protected', product.name, id, f));
+  }
+
+  const bugs = p0(root) ?? { read: false, refs: [], why: 'no answer' };
+  if (!bugs.read) fail({ condition: 'no-p0', repo: P0_REPO, message: `the ${P0_REPO} issues could not be read (${bugs.why ?? 'no answer'}), so an open P0 bug is not ruled out`, steps: ['Fix the platform read (`yad issues --json` shows why), then run the preflight again.'] });
+  else if (bugs.refs.length) fail({ condition: 'no-p0', repo: P0_REPO, refs: [...bugs.refs], message: `${bugs.refs.length} open ${P0_REPO} P0 bug(s): ${bugs.refs.join(', ')}`, steps: ['Fix or close the open P0 bug(s) first, then run the preflight again.'] });
+
+  const stop = stopState(root);
+  if (stop.stopped) {
+    fail({ condition: 'not-stopped', message: stop.source === 'kill' ? 'the committed kill switch is on' : 'Autopilot is stopped on this clone',
+      steps: [stop.source === 'kill' ? '`yad unkill` turns the kill switch off (the person\'s decision).' : 'Only the person clears it: `yad auto stop --clear`.'] });
+  }
+
+  const lock = lockState(root, env, home);
+  if (!lock.on) fail({ condition: 'lock-on', parts: partsOff(lock), message: `the lock is not fully on: ${partsOff(lock).join(', ')} off`, steps: ['Turn every lock part on (the person\'s acts): `"autopilot": true` in .sdlc/product.json, `YAD_AUTOPILOT=1`, and ~/.config/yadflow/autopilot-owner.'] });
+
+  // The table decides which conditions failed (S8); the details say why and what to do.
+  const s8 = preconditionRule(facts);
+  if (!s8) return { ok: true, failed: [] };
+  const order = (d) => PRECONDITIONS.indexOf(d.condition);
+  const failed = details.filter((d) => s8.failed.includes(d.condition)).sort((a, b) => order(a) - order(b));
+  return {
+    ok: false, code: 'YAD-AUTO-PREFLIGHT', rule: 'S8',
+    message: `Autopilot cannot start: ${s8.failed.join(', ')}`,
+    hint: 'each failed condition lists its steps; a platform setting is the person\'s to change. Then run it again.',
+    failed,
+  };
+}
