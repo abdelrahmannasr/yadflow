@@ -12,6 +12,7 @@ import { plan as runModel, stableStringify, sha256, NA } from './model.mjs';
 import { readGoal, intakeLine } from './intake.mjs';
 import { buildInputs, readPlanLimits, checkProposals, unknownAccepts } from './inputs.mjs';
 import { goalIdOk, recordDir, pagePath, writePlanRecord, writeDecision, readPlanRecord, readRunLog } from './record.mjs';
+import { CHECK_IDS } from './stops.mjs';
 import { CALIBRATION_FILE } from './calibrate.mjs';
 import { saveReportPage } from './report.mjs';
 import { stopState } from './lock.mjs';
@@ -210,8 +211,8 @@ export function runStatus(root, goalId, { lock, stopped = false, json = false } 
     return refuse(`${forTerminal(goalId)} has no plan yet`, `plan it first: yad auto plan <goal> --id ${goalIdOk(goalId) ? goalId : 'G-<name>'}`,
       { code: 'YAD-AUTO-NO-PLAN', json, message: `${forTerminal(goalId)} has no plan yet`, goalId: forTerminal(goalId) });
   }
-  const RULE = /^[WS][1-9]$/;
-  const checks = [...new Set(readRunLog(root, goalId).filter((r) => (r.type === 'warning' || r.type === 'stop') && RULE.test(r.rule)).map((r) => r.rule))].sort();
+  // The W and S ids come from the rule table (S08), the one place they are written.
+  const checks = [...new Set(readRunLog(root, goalId).filter((r) => (r.type === 'warning' || r.type === 'stop') && CHECK_IDS.includes(r.rule)).map((r) => r.rule))].sort();
   const answer = {
     goalId, planSha: rec.planSha, decision: rec.decision, stopped: !!stopped,
     lock: { flag: !!lock?.flag, env: !!lock?.env, token: !!lock?.token }, actuals: null, checks,

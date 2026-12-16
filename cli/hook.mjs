@@ -34,6 +34,7 @@ import { isVerifiedLedger, mirrorDrift, productConfigPath, HOOK_PROJECT_DIR_ENVS
 import { DISCOVERY_EPIC, FOUNDATION_DIR, FOUNDATION_EPIC } from './epic-state.mjs';
 import { payloadCommand, isCursorPayload, JUDGE_BUDGET_MS, isAutopilotTokenPath } from './agent-guard.mjs';
 import { inRun, STOP_FILE } from './auto/lock.mjs';
+import { goalIdOk, runIdOk } from './auto/record.mjs';
 import { findProduct } from './find-product.mjs';
 
 // The CI-owned files, exactly as `templates/checks/ledger-guard.sh` lists them. NOT `contract-lock.json`
@@ -695,6 +696,21 @@ export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() 
   }
   return { allow: true };
 }
+// EP-autopilot-S08 (R11): a goal's run log, autopilot/<goal-id>/run-log.jsonl, is written only by yad, so an agent's
+// file edit of it is refused, by its name and by where a link lands, wherever the Product is. Compared without case.
+export const AUTOPILOT_RUN_LOG_EDIT_DENY = 'yad ledger guard: an Autopilot run log, autopilot/<goal-id>/run-log.jsonl, is written only by yad itself: its stops, warnings and notices are the record the owner reads. Tell the person what you wanted to change and why; they decide.';
+const isRunLogFile = (abs) => {
+  const parts = abs.toLowerCase().split(/[\\/]+/);
+  return parts.length >= 3 && parts.at(-1) === 'run-log.jsonl' && parts.at(-3) === 'autopilot' && /^g-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(parts.at(-2));
+};
+export function autopilotRunLogEditVerdict(payload, paths = [], { home = os.homedir() } = {}) {
+  const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+  for (const p of [...new Set([...payloadPaths(payload), ...paths])]) {
+    const abs = path.resolve(cwd, p.replace(/^~(?=\/|$)/, home));
+    if (isRunLogFile(abs) || isRunLogFile(landsAt(abs))) return { allow: false, message: AUTOPILOT_RUN_LOG_EDIT_DENY };
+  }
+  return { allow: true };
+}
 
 export function runLedgerGuardHook({ paths = [], format = 'exit' } = {}) {
   // Only read stdin when there is nothing else to go on. A caller that passes `--path` (the documented
@@ -703,7 +719,8 @@ export function runLedgerGuardHook({ paths = [], format = 'exit' } = {}) {
   // going on. Every agent tool call would pay that wait.
   const payload = paths.length ? null : readPayload();
   const all = isReadOnlyCall(payload) ? [...paths] : [...new Set([...payloadPaths(payload), ...paths])];
-  const lock = isReadOnlyCall(payload) || process.env.YAD_HOOK_DISABLE ? { allow: true } : autopilotEditVerdict(payload, paths);
+  const lock0 = isReadOnlyCall(payload) || process.env.YAD_HOOK_DISABLE ? { allow: true } : autopilotEditVerdict(payload, paths);
+  const lock = !lock0.allow || isReadOnlyCall(payload) || process.env.YAD_HOOK_DISABLE ? lock0 : autopilotRunLogEditVerdict(payload, paths);
   const verdict = !lock.allow ? lock : ledgerGuardDecision(all, {
     // `cwd` is what the harness says this tool call ran in, and it is what a relative path in the same
     // payload is relative to. It was already being parsed and thrown away.
@@ -756,7 +773,12 @@ export async function runAgentGuardHook({ format = null } = {}) {
   // No command to judge (no payload, or none in it) fails open without a worker, as before.
   const command = payloadCommand(payload);
   const skip = process.env.YAD_HOOK_DISABLE || typeof command !== 'string' || !command.trim();
-  const { verdict, pre } = skip ? { verdict: { allow: true }, pre: null } : await judgeInWorker(command, preapproval, { inRun: guardRunFor(command, root) });
+  // EP-autopilot-S08: inside a run, the run's context (null outside one: the marker is not set, or the lock is off).
+  const ran = skip ? { ctx: null } : runContextOrRefusal(root, preapproval?.cwd ?? (typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : root));
+  const runCtx = ran.ctx;
+  const { verdict, pre } = skip ? { verdict: { allow: true }, pre: null } : ran.refusal ? { verdict: ran.refusal, pre: null }
+    : await judgeInWorker(command, preapproval, { inRun: runCtx !== null, run: runCtx });
+  if (!verdict.allow && verdict.stop && runCtx) await recordGuardStop(verdict.stop, runCtx);
   if (cursor) {
     process.stdout.write(`${verdict.allow ? CURSOR_ALLOW : cursorDeny(verdict.message)}\n`);
     if (!verdict.allow) console.error(verdict.message);
@@ -783,6 +805,67 @@ export function guardRunFor(command, root, env = process.env, home = os.homedir(
   return inRun(product, env, home);
 }
 
+// EP-autopilot-S08 (R12): the context the command rules need inside a run, or null outside one (S07's test: the
+// lock on and YAD_AUTOPILOT_RUN set, both from the hook's OWN environment). From the marker `<goal-id>/<run-id>`:
+// the goal and run ids, each checked (a bad marker still applies the rules, and writes no record). The repo is the
+// registered repo the command runs in (by its path, then by its `origin` URL), or `Product`; its branch, whether the
+// branch is pushed (an upstream, or a remote-tracking branch of the same name; null when git cannot tell) and its
+// default branch, from git and the registry. Local git reads only: no network.
+const normUrl = (u) => String(u ?? '').trim().toLowerCase().replace(/\.git$/, '').replace(/\/+$/, '').replace(/^(?:https?:\/\/|ssh:\/\/)?(?:[^@/]+@)?/, '').replace(/:(?!\d)/, '/');
+export function guardRunContext(root, cwd = root, env = process.env, home = os.homedir(), runner = run) {
+  if (!guardRunFor(null, root, env, home)) return null;
+  let product = root;
+  try { product = findProduct(root)?.root ?? root; } catch { /* the folder itself */ }
+  const [g, r, ...more] = String(env.YAD_AUTOPILOT_RUN).split('/');
+  const goalId = !more.length && goalIdOk(g) ? g : null;
+  const runId = !more.length && runIdOk(r) ? r : null;
+  const here = path.resolve(cwd || root);
+  const within = (dir) => here === dir || here.startsWith(`${dir}${path.sep}`);
+  const reg = readJSON(path.join(product, PROJECT_FILES.reposRegistry), null);
+  const entries = (Array.isArray(reg?.repos) ? reg.repos : []).filter((e) => e && typeof e.name === 'string' && e.name);
+  let entry = entries.find((e) => typeof e.path === 'string' && e.path && within(path.resolve(product, e.path))) ?? null;
+  const git = (...args) => runner('git', ['-C', here, ...args]);
+  if (!entry) {
+    const origin = git('remote', 'get-url', 'origin');
+    if (origin.ok && origin.stdout) entry = entries.find((e) => typeof e.git_url === 'string' && normUrl(e.git_url) === normUrl(origin.stdout)) ?? null;
+  }
+  const repo = entry ? entry.name : within(path.resolve(product)) ? 'Product' : null;
+  const head = git('rev-parse', '--abbrev-ref', 'HEAD');
+  const branch = head.ok && head.stdout && head.stdout !== 'HEAD' ? head.stdout : null;
+  let pushed = null;
+  if (branch) {
+    if (git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}').ok || git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`).ok) pushed = true;
+    else if (git('rev-parse', '--git-dir').ok) pushed = false;
+  }
+  const defaultBranch = typeof entry?.default_branch === 'string' && entry.default_branch ? entry.default_branch : 'main';
+  return { goalId, runId, product, repo, branch, pushed, defaultBranch };
+}
+
+// EP-autopilot-S08 (review): the run context, failing closed. With the marker set, a context that cannot be worked
+// out (any error) refuses the command: a run whose rules cannot be applied must not go on. With no marker, nothing
+// is read and nothing changes. → { ctx } or { ctx: null, refusal }.
+export const RUN_CONTEXT_REFUSAL = 'yad agent guard: inside an Autopilot run, the run\'s context could not be worked out, so its stop rules cannot be applied and the command is refused. Tell the person; they decide.';
+export function runContextOrRefusal(root, cwd, env = process.env, home = os.homedir(), runner = run, make = guardRunContext) {
+  try { return { ctx: make(root, cwd, env, home, runner) }; } catch (e) {
+    if (typeof env?.YAD_AUTOPILOT_RUN === 'string' && env.YAD_AUTOPILOT_RUN !== '') return { ctx: null, refusal: { allow: false, message: `${RUN_CONTEXT_REFUSAL} (${e?.message ?? e})` } };
+    return { ctx: null };
+  }
+}
+
+// EP-autopilot-S08 (R12): a command the guard stopped inside a run → one `stop` record in the goal's run log, and
+// its notice (terminal, run log, desktop). Never throws: the command is refused whatever happens here. `desktop` is
+// the real osascript runner unless a test passes another.
+export async function recordGuardStop(stop, ctx, { desktop, out } = {}) {
+  if (!stop || !ctx?.goalId) return null;
+  try {
+    const N = await import('./auto/notify.mjs');
+    return N.fireStop(ctx.product, ctx.goalId, { rule: stop.rule, trigger: stop.trigger, run: ctx.runId, desktop: desktop === undefined ? N.desktopRunner : desktop, ...(out ? { out } : {}) });
+  } catch (e) {
+    note(`yad agent guard: the Autopilot stop could not be recorded (${e?.message ?? e}); the command was refused anyway`);
+    return null;
+  }
+}
+
 // The worker's limits: well above what the longest ordinary line takes (about 400 MB, under a second), and a
 // wall clock past two of the guard's own 5 s budgets (pre-approval judges the line again), with slack. Past it
 // with a verdict given, the verdict stands, not pre-approved; with none, the line is refused.
@@ -790,7 +873,7 @@ export const GUARD_HEAP_MB = 1024;
 export const GUARD_WALL_MS = 2 * JUDGE_BUDGET_MS + 2000;
 const NOT_JUDGED = (why) => ({ allow: false, message: `yad agent guard: this command could not be judged (${why}). Run it as separate commands, shorter, or ask the person to run it.` });
 // The verdict (and pre-approval) for `command`, judged in a worker; a refusal when the worker does not answer.
-export function judgeInWorker(command, preapproval, { heapMb = GUARD_HEAP_MB, wallMs = GUARD_WALL_MS, inRun: inside = false } = {}) {
+export function judgeInWorker(command, preapproval, { heapMb = GUARD_HEAP_MB, wallMs = GUARD_WALL_MS, inRun: inside = false, run: runCtx = null } = {}) {
   return new Promise((resolve) => {
     let done = false;
     let worker = null;
@@ -806,7 +889,7 @@ export function judgeInWorker(command, preapproval, { heapMb = GUARD_HEAP_MB, wa
       resolve(answer);
     };
     try {
-      worker = new Worker(new URL('./agent-guard-worker.mjs', import.meta.url), { workerData: { command, preapproval, inRun: inside === true }, resourceLimits: { maxOldGenerationSizeMb: heapMb } });
+      worker = new Worker(new URL('./agent-guard-worker.mjs', import.meta.url), { workerData: { command, preapproval, inRun: inside === true, run: runCtx && typeof runCtx === 'object' ? runCtx : null }, resourceLimits: { maxOldGenerationSizeMb: heapMb } });
     } catch (e) {
       finish({ verdict: NOT_JUDGED(e?.message ?? String(e)), pre: null });
       return;

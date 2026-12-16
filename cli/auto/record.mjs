@@ -5,8 +5,12 @@
 //
 // Every write is atomic and never follows a linked folder (lib.mjs writeFileAtomic). JSON is written in the stable
 // form of S02's model (sorted keys, two spaces, one final newline), so a file's sha256 is the plan's own hash.
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { readPlainFile, writeFileAtomic } from '../lib.mjs';
+import { readPlainFile, refuseLinkedWrite, removeFile, writeFileAtomic } from '../lib.mjs';
+import { maskTrigger } from './stops.mjs';
+import { stopFilePath } from './lock.mjs';
 import { stableStringify, sha256 } from './model.mjs';
 
 export const RECORD_DIR = 'autopilot';
@@ -95,4 +99,143 @@ export function readRunLog(root, goalId) {
     try { const o = JSON.parse(line); if (o && typeof o === 'object' && !Array.isArray(o)) out.push(o); } catch { /* not a record */ }
   }
   return out;
+}
+
+// EP-autopilot-S08 — the run-log append (contract: Events, `run-log.jsonl`). Every line of a goal's run log is
+// written here, by yad only (the guard and the file-edit hook refuse an agent's write of the file). This epic
+// writes three record types; the runner's `step` and `summary` records come in the next epic (architecture D10),
+// so they are refused here.
+export const RUN_LOG_TYPES = Object.freeze(['warning', 'stop', 'notice']);
+export const NOTICE_CHANNELS = Object.freeze(['terminal', 'log', 'desktop']);
+// The longest trigger kept: a command or a path list, cut so a long line does not fill the log.
+export const TRIGGER_MAX = 200;
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const runIdOk = (id) => typeof id === 'string' && RUN_ID.test(id);
+const wholeOrNa = (v) => (Number.isSafeInteger(v) && v >= 0) || v === 'not available';
+
+// The record as it is written, or a reason it is refused (a string).
+function runLogRecord(rec) {
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return 'not an object';
+  if (!RUN_LOG_TYPES.includes(rec.type)) return `type ${JSON.stringify(rec.type)} is not written in this epic (${RUN_LOG_TYPES.join(', ')})`;
+  if (rec.type === 'warning') {
+    if (!/^W[1-3]$/.test(rec.rule)) return 'a warning needs rule W1-W3';
+    if (!wholeOrNa(rec.measured) || !wholeOrNa(rec.planned)) return 'a warning needs whole-number measured and planned';
+    return { type: 'warning', rule: rec.rule, measured: rec.measured, planned: rec.planned };
+  }
+  if (rec.type === 'stop') {
+    if (!/^stop-[1-9][0-9]*$/.test(rec.id)) return 'a stop needs an id stop-<n>';
+    if (!/^S[1-9]$/.test(rec.rule)) return 'a stop needs rule S1-S9';
+    if (typeof rec.trigger !== 'string' && !(Array.isArray(rec.trigger) && rec.trigger.every((p) => typeof p === 'string'))) return 'a stop needs a trigger (the command or the paths)';
+    if (!wholeOrNa(rec.costSoFar) || !wholeOrNa(rec.timeSoFar)) return 'a stop needs whole-number costSoFar and timeSoFar';
+    if (rec.run !== undefined && rec.run !== null && !runIdOk(rec.run)) return 'a stop\'s run is not a run id';
+    if (rec.step !== undefined && rec.step !== null && typeof rec.step !== 'string') return 'a stop\'s step is not text';
+    // The owner's decision (2026-12-16): an S4 trigger holds only program names, never an argument, value or path.
+    const trigger = rec.rule === 'S4'
+      ? (typeof rec.trigger === 'string' ? maskTrigger(rec.trigger) : `${rec.trigger.length} path(s) … [masked]`).slice(0, TRIGGER_MAX)
+      : typeof rec.trigger === 'string' ? rec.trigger.slice(0, TRIGGER_MAX) : rec.trigger.slice(0, 50).map((p) => p.slice(0, TRIGGER_MAX));
+    return { type: 'stop', id: rec.id, rule: rec.rule, ...(rec.run ? { run: rec.run } : {}), ...(rec.step ? { step: rec.step.slice(0, 64) } : {}),
+      trigger, costSoFar: rec.costSoFar, timeSoFar: rec.timeSoFar };
+  }
+  if (!NOTICE_CHANNELS.includes(rec.channel)) return `a notice needs a channel (${NOTICE_CHANNELS.join(', ')})`;
+  if (typeof rec.ref !== 'string' || !/^(?:stop-[1-9][0-9]*|W[1-3])$/.test(rec.ref)) return 'a notice needs a ref (a stop id or a warning rule)';
+  return { type: 'notice', channel: rec.channel, ref: rec.ref };
+}
+
+// The lock around a run log's read-then-append (nextStopId, then the stop): a file made with O_EXCL, OUTSIDE the
+// committed folder, so it can never be committed: in the clone's git common dir (where S07's stop file lives), or,
+// for a folder in no git repo, the system's temp folder under a name from the folder's path. A lock older than
+// LOCK_STALE_MS is taken as left by a process that died; a waiter waits longer than that (LOCK_WAIT_MS), so a live
+// holder is never broken by a waiter that gave up early. A stale lock is renamed away first and checked again, so
+// two waiters cannot both remove a fresh lock; the holder removes only its own lock (its token inside).
+export const LOCK_STALE_MS = 10_000;
+export const LOCK_WAIT_MS = 15_000;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const runLogRel = (goalId) => `${recordDir(goalId)}/${RECORD_FILES.runLog}`;
+export function runLogLockPath(root, goalId) {
+  must(goalId);
+  const stop = stopFilePath(root);
+  if (stop) return path.join(path.dirname(stop), `yad-autopilot-runlog-${goalId}.lock`);
+  let real = root;
+  try { real = fs.realpathSync(root); } catch { /* as given */ }
+  return path.join(os.tmpdir(), `yad-autopilot-runlog-${sha256(real).slice(0, 16)}-${goalId}.lock`);
+}
+let lockSeq = 0;
+const readLock = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+export function withRunLogLock(root, goalId, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS, lockPath } = {}) {
+  must(goalId);
+  const dir = abs(root, recordDir(goalId));
+  refuseLinkedWrite(path.join(dir, RECORD_FILES.runLog), root);
+  fs.mkdirSync(dir, { recursive: true });
+  refuseLinkedWrite(path.join(dir, RECORD_FILES.runLog), root);
+  const lock = lockPath ?? runLogLockPath(root, goalId);
+  const within = path.dirname(lock);
+  const token = `${process.pid}-${Date.now()}-${++lockSeq}`;
+  const until = Date.now() + waitMs;
+  for (;;) {
+    let fd;
+    try { fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o644); } catch (e) {
+      if (e?.code !== 'EEXIST') throw e;
+      let age;
+      try { age = Date.now() - fs.lstatSync(lock).mtimeMs; } catch { continue; }
+      if (age > staleMs) {
+        const aside = `${lock}.stale-${token}`;
+        try { fs.renameSync(lock, aside); } catch { continue; /* another waiter moved it first */ }
+        let asideAge = 0;
+        try { asideAge = Date.now() - fs.lstatSync(aside).mtimeMs; } catch { /* gone */ }
+        // What was moved is fresh (a new holder took the lock in between): put it back if the place is free.
+        if (asideAge <= staleMs) { try { fs.linkSync(aside, lock); } catch { /* the place is taken */ } }
+        try { removeFile(aside, { within }); } catch { /* gone already */ }
+        continue;
+      }
+      if (Date.now() > until) throw new Error(`record: the run log of ${goalId} is locked by another process (${lock})`, { cause: e });
+      sleep(5);
+      continue;
+    }
+    try { fs.writeSync(fd, token); } finally { fs.closeSync(fd); }
+    break;
+  }
+  try { return fn(); } finally {
+    if (readLock(lock) === token) { try { removeFile(lock, { within }); } catch { /* gone already */ } }
+  }
+}
+
+// Append one record to `autopilot/<goal-id>/run-log.jsonl`, with `t` (UTC, from `now`) and `goalId` first: one
+// write to a file opened with O_APPEND (and O_NOFOLLOW, after the no-linked-folder check), so two writers never lose
+// a line. Inside the run-log lock unless `locked` says the caller holds it. → the record as written.
+export function appendRunLog(root, goalId, record, { now = Date.now(), locked = false } = {}) {
+  must(goalId);
+  const rec = runLogRecord(record);
+  if (typeof rec === 'string') throw new Error(`record: run-log: ${rec}`);
+  const line = { t: new Date(now).toISOString(), goalId, ...rec };
+  const write = () => {
+    const p = abs(root, runLogRel(goalId));
+    refuseLinkedWrite(p, root);
+    const fd = fs.openSync(p, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o644);
+    try {
+      if (!fs.fstatSync(fd).isFile()) throw new Error(`record: ${runLogRel(goalId)} is not a plain file`);
+      // A last line with no newline (a hand edit) is ended first, in the same write.
+      const size = fs.fstatSync(fd).size;
+      let lead = '';
+      if (size > 0) {
+        const b = Buffer.alloc(1);
+        const r = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+        try { fs.readSync(r, b, 0, 1, size - 1); } finally { fs.closeSync(r); }
+        if (b[0] !== 0x0a) lead = '\n';
+      }
+      fs.writeSync(fd, `${lead}${JSON.stringify(line)}\n`);
+    } finally { fs.closeSync(fd); }
+  };
+  if (locked) write();
+  else withRunLogLock(root, goalId, write);
+  return line;
+}
+
+// The id the next stop of a goal takes: `stop-<n>`, one more than the highest already in its run log.
+export function nextStopId(records = []) {
+  let n = 0;
+  for (const r of records) {
+    const m = r?.type === 'stop' && typeof r.id === 'string' ? /^stop-([1-9][0-9]*)$/.exec(r.id) : null;
+    if (m) n = Math.max(n, Number(m[1]));
+  }
+  return `stop-${n + 1}`;
 }

@@ -1,0 +1,133 @@
+// EP-autopilot-S08 — notices, and the acts that fire a rule (contract: Events, "Notices"; architecture flow 3).
+// A notice goes to the terminal, to the goal's run log (a `notice` record per channel) and, on macOS only, to a
+// desktop notification through `osascript`.
+//
+// What a notice holds: only ids (the goal, the run, the stop), the rule's id and its name from the table, whole
+// numbers, and the command that shows the goal. Never the trigger, code, diff text or issue text: the notice is
+// built from those parts alone, so nothing else can reach it.
+//
+// While Autopilot is stopped (S07's stop file or the committed kill switch), nothing is sent, except the notice of a
+// stop record itself.
+//
+// The desktop runner has NO real default: with none given, no desktop notice is sent. Only the hook, in a run,
+// passes the real one (`desktopRunner`), so no test can send a real notification by forgetting to inject it.
+import os from 'node:os';
+import { run } from '../lib.mjs';
+import { autopilotStopped } from './lock.mjs';
+import { appendRunLog, goalIdOk, nextStopId, readPlanRecord, readRunLog, runIdOk, withRunLogLock } from './record.mjs';
+import { readSamples } from './limits.mjs';
+import { ruleById, runTotals, usageRules } from './stops.mjs';
+
+export const NOTICE_TITLE = 'yadflow Autopilot';
+const NA = 'not available';
+const isInt = (v) => Number.isSafeInteger(v) && v >= 0;
+
+// µ$ as dollars with two decimals, in whole-number arithmetic.
+export const dollars = (micro) => (isInt(micro) ? `$${Math.floor(micro / 1_000_000)}.${String(Math.floor((micro % 1_000_000) / 10_000)).padStart(2, '0')}` : NA);
+const minutes = (m) => (isInt(m) ? `${m} min` : NA);
+const share = (p) => (isInt(p) ? `${Math.floor(p / 10)}%` : NA);
+
+// The notice's one line. `ref` is a stop id (`stop-<n>`) or a warning's rule id; `rule` a rule id of the table.
+export function noticeText({ goalId, ref, rule, run: runId, numbers = {} }) {
+  const r = ruleById(rule);
+  const goal = goalIdOk(goalId) ? goalId : 'the goal';
+  const parts = [];
+  if (/^stop-[1-9][0-9]*$/.test(ref)) parts.push(`Autopilot stopped (${ref}): ${r ? `${r.id} ${r.name}` : 'a rule'}`);
+  else parts.push(`Autopilot warning: ${r ? `${r.id} ${r.name}` : 'a rule'}`);
+  parts.push(`goal ${goal}`);
+  if (runIdOk(runId)) parts.push(`run ${runId}`);
+  if (rule === 'W3') parts.push(`window ${share(numbers.measured)} used`);
+  else if (rule === 'W2') parts.push(`time ${minutes(numbers.measured)} of ${minutes(numbers.planned)} planned`);
+  else if (rule === 'W1') parts.push(`cost ${dollars(numbers.measured)} of ${dollars(numbers.planned)} planned`);
+  else parts.push(`cost ${dollars(numbers.costSoFar)}, time ${minutes(numbers.timeSoFar)} so far`);
+  parts.push(goalIdOk(goalId) ? `yad auto status ${goalId}` : 'yad auto status <goal-id>');
+  return parts.join(' · ');
+}
+
+// The real desktop runner: osascript with the text as an argument (never inside the script), so no quoting can
+// break out of it. Passed only by the hook.
+export const desktopRunner = (text) => run('osascript', ['-e', 'on run argv', '-e', `display notification (item 1 of argv) with title "${NOTICE_TITLE}"`, '-e', 'end run', text]);
+
+// Send one notice. → { sent: [channels], held, text }.
+// `stopped`: true/false, or undefined to read it (autopilotStopped). `desktop(text)`: the desktop runner, none by
+// default. `out(line)`: the terminal, stderr by default. `platform`: process.platform by default.
+export function notify(root, goalId, ref, { rule, run: runId, numbers = {}, stopped, desktop = null, out, platform = process.platform, now = Date.now() } = {}) {
+  const isStop = /^stop-[1-9][0-9]*$/.test(String(ref));
+  const halted = stopped === undefined ? autopilotStopped(root) : stopped === true;
+  if (halted && !isStop) return { sent: [], held: true, text: null };
+  const text = noticeText({ goalId, ref, rule, run: runId, numbers });
+  const sent = [];
+  const record = (channel) => { appendRunLog(root, goalId, { type: 'notice', channel, ref }, { now }); sent.push(channel); };
+  (out ?? ((line) => process.stderr.write(`${line}\n`)))(text);
+  record('terminal');
+  record('log');
+  if (platform === 'darwin' && typeof desktop === 'function') {
+    let r;
+    try { r = desktop(text); } catch { r = null; }
+    if (r && r.ok !== false) record('desktop');
+  }
+  return { sent, held: false, text };
+}
+
+// A stop fires: its record goes to the run log, with the run's totals so far, and its notice is sent.
+// → { record, notice }.
+export function fireStop(root, goalId, { rule, trigger, run: runId, step, now = Date.now(), ...send } = {}) {
+  // The id and the append under one lock, so two stops at once never share an id or lose a line.
+  const record = withRunLogLock(root, goalId, () => {
+    const records = readRunLog(root, goalId);
+    const totals = runTotals(records);
+    return appendRunLog(root, goalId, {
+      type: 'stop', id: nextStopId(records), rule, trigger,
+      ...(runIdOk(runId) ? { run: runId } : {}), ...(typeof step === 'string' && step ? { step } : {}),
+      costSoFar: totals.costMicroUsd, timeSoFar: totals.timeMin,
+    }, { now, locked: true });
+  });
+  const notice = notify(root, goalId, record.id, { ...send, rule, run: runId, now, numbers: { costSoFar: record.costSoFar, timeSoFar: record.timeSoFar } });
+  return { record, notice };
+}
+
+// The chosen scenario of a goal's plan, or null.
+function chosenScenario(rec) {
+  const want = rec?.decision?.scenario;
+  const list = Array.isArray(rec?.plan?.scenarios) ? rec.plan.scenarios : [];
+  return typeof want === 'string' ? list.find((s) => s && s.id === want) ?? null : null;
+}
+
+// The newest sampler reading of each window, in ‰.
+function windowsNow(readings = []) {
+  const last = (k) => { for (let i = readings.length - 1; i >= 0; i--) if (typeof readings[i]?.[k] === 'number') return Math.round(readings[i][k] * 10); return null; };
+  return { fiveHourPermille: last('fiveHourPct'), weekPermille: last('weekPct') };
+}
+
+// The usage check after a step (the runner calls it in the next epic): the run's totals from the run log, the plan
+// from the chosen scenario, and the newest sampler reading. Each W rule writes a `warning` once per goal; S6 and S7
+// fire a stop once per goal. → { fired: [ids written], skipped: [ids already in the log], reason? }.
+// `readings`: the sampler readings (default: this machine's file under `home`).
+export function checkUsage(root, goalId, { readings, home = os.homedir(), run: runId, now = Date.now(), ...send } = {}) {
+  const rec = readPlanRecord(root, goalId);
+  const scenario = chosenScenario(rec);
+  if (!scenario) return { fired: [], skipped: [], reason: rec ? 'no scenario chosen' : 'no plan' };
+  const records = readRunLog(root, goalId);
+  const totals = runTotals(records);
+  const win = windowsNow(readings ?? readSamples(home).readings);
+  const planned = { costMicroUsd: scenario.costMicroUsd?.total, timeMin: scenario.timeMin };
+  const hits = usageRules({ measured: { costMicroUsd: totals.costMicroUsd, timeMin: totals.timeMin, ...win }, planned, halts: totals.halts });
+  const fired = [];
+  const skipped = [];
+  for (const h of hits) {
+    const type = h.effect === 'stop' ? 'stop' : 'warning';
+    if (records.some((r) => r?.type === type && r.rule === h.id)) { skipped.push(h.id); continue; }
+    if (type === 'stop') {
+      fireStop(root, goalId, { ...send, rule: h.id, trigger: h.trigger, run: runId, now });
+    } else {
+      const winKey = (win.fiveHourPermille ?? -1) >= (win.weekPermille ?? -1) ? 'fiveHourPermille' : 'weekPermille';
+      const plannedShare = scenario.limitShare?.[winKey];
+      const [measured, plan] = h.id === 'W1' ? [totals.costMicroUsd, planned.costMicroUsd] : h.id === 'W2' ? [totals.timeMin, planned.timeMin]
+        : [win[winKey], isInt(plannedShare) ? plannedShare : NA];
+      appendRunLog(root, goalId, { type: 'warning', rule: h.id, measured, planned: isInt(plan) ? plan : NA }, { now });
+      notify(root, goalId, h.id, { ...send, rule: h.id, run: runId, now, numbers: { measured, planned: plan } });
+    }
+    fired.push(h.id);
+  }
+  return { fired, skipped };
+}

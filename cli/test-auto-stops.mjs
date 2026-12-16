@@ -1,0 +1,985 @@
+// EP-autopilot-S08: the stop rules, warnings, the ceiling, the preflight and notices. TC-48 to TC-56.
+// Every case runs on temp folders with its own HOME and env. No test reaches the network or the real home, and no
+// test runs osascript: the desktop runner is always a fake.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+process.env.YAD_NO_UPDATE_NOTIFIER = '1';
+process.env.YAD_PLATFORM_LOGIN = '0';
+process.env.YAD_CAPTURE = '0';
+
+const S = await import('./auto/stops.mjs');
+const R = await import('./auto/record.mjs');
+const N = await import('./auto/notify.mjs');
+const P = await import('./auto/preflight.mjs');
+const G = await import('./agent-guard.mjs');
+const H = await import('./hook.mjs');
+
+const tmp = (name = 'yad-stops-') => fs.mkdtempSync(path.join(os.tmpdir(), name));
+const NOW = Date.UTC(2026, 11, 16, 9, 0, 0);
+
+const ids = (list) => list.map((x) => x.id);
+// A command view as the guard builds it, for the table's own tests (the guard's tests go through the real parser).
+const view = (line, { forcePush = false } = {}) => {
+  const words = line.split(/\s+/).filter(Boolean);
+  const git = words[0] === 'git' ? words.slice(1).filter((w, i, a) => !(w === '-C' || a[i - 1] === '-C')) : null;
+  const yad = words[0] === 'yad' ? words.slice(1) : null;
+  return { words, git, yad, forcePush };
+};
+
+// ---- T02: the rule table ---------------------------------------------------------------------------------
+
+test('TC-48: the table holds S1-S9, W1-W3, Σ1-Σ2, each with its fixed id, a kind and a test function; no other ids', () => {
+  assert.deepEqual(S.RULE_IDS, ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'W1', 'W2', 'W3', 'Σ1', 'Σ2']);
+  assert.ok(Object.isFrozen(S.RULES));
+  for (const r of S.RULES) {
+    assert.ok(['command', 'path', 'usage', 'precondition'].includes(r.kind), r.id);
+    assert.equal(r.kind, r.kinds[0]);
+    assert.equal(typeof r.test, 'function', r.id);
+    assert.equal(typeof r.name, 'string');
+    assert.ok(r.name.length > 0);
+    assert.equal(r.effect, r.id.startsWith('S') ? 'stop' : r.id.startsWith('W') ? 'warning' : 'summary');
+    assert.ok(Object.isFrozen(r));
+  }
+  const kindOf = Object.fromEntries(S.RULES.map((r) => [r.id, r.kinds.join('+')]));
+  assert.deepEqual(kindOf, { S1: 'command', S2: 'command', S3: 'command', S4: 'command+path', S5: 'path', S6: 'usage', S7: 'usage',
+    S8: 'precondition', S9: 'command', W1: 'usage', W2: 'usage', W3: 'usage', 'Σ1': 'path', 'Σ2': 'path' });
+  assert.deepEqual(S.CHECK_IDS, ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'W1', 'W2', 'W3']);
+  assert.equal(S.ruleById('S6').name, 'hard ceiling');
+  assert.equal(S.ruleById('S10'), null);
+  // A rule answers null for a kind it does not judge.
+  for (const r of S.RULES) for (const k of ['command', 'path', 'usage', 'precondition']) if (!r.kinds.includes(k)) assert.equal(r.test({ kind: k }), null, `${r.id} ${k}`);
+});
+
+test('TC-48: the table is pure — it imports nothing and reads no clock or randomness', () => {
+  const src = fs.readFileSync(new URL('./auto/stops.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /^\s*import\s/m);
+  assert.doesNotMatch(src, /Date\.now|new Date|Math\.random|process\./);
+});
+
+test('command rules (unit): each fires on its trigger and names it; a plain command fires nothing', () => {
+  const ctx = { repo: 'engine', branch: 'feat/x', pushed: true, defaultBranch: 'main' };
+  const site = { repo: 'yadflow-site', branch: 'feat/y', pushed: true, defaultBranch: 'main' };
+  const cases = [
+    ['git push --force origin x', ctx, 'S1', { forcePush: true }],
+    ['git push --delete origin x', ctx, 'S1'],
+    ['git push origin :old', ctx, 'S1'],
+    ['git filter-branch --all', ctx, 'S1'],
+    ['git filter-repo --path x', ctx, 'S1'],
+    ['git reset --hard HEAD~1', ctx, 'S1'],
+    ['git rebase main', ctx, 'S1'],
+    ['git rebase main', { ...ctx, pushed: undefined }, 'S1'],
+    ['gh api -X DELETE repos/o/r/git/refs/heads/x', ctx, 'S1'],
+    ['git push origin release', ctx, 'S2'],
+    ['git push origin HEAD:next', ctx, 'S2'],
+    ['git push origin refs/heads/release', ctx, 'S2'],
+    ['git push', { ...ctx, branch: 'release' }, 'S2'],
+    ['git merge feat/x', { ...ctx, branch: 'next' }, 'S2'],
+    ['gh pr create --base release --title t', ctx, 'S2'],
+    ['gh pr merge 12 --squash', site, 'S2'],
+    ['glab mr merge 3', site, 'S2'],
+    ['wrangler d1 migrations apply DB --remote', ctx, 'S3'],
+    ['npx wrangler d1 execute DB --remote --command x', ctx, 'S3'],
+    ['pnpm dlx wrangler d1 execute DB --remote', ctx, 'S3'],
+    ['cat .env', ctx, 'S4'],
+    ['cp .env.local /tmp/x', ctx, 'S4'],
+    ['cat deploy/server.pem', ctx, 'S4'],
+    ['cat id.key', ctx, 'S4'],
+    ['cat config/secrets.yml', ctx, 'S4'],
+    ['gh auth login', ctx, 'S4'],
+    ['glab auth status', ctx, 'S4'],
+    ['npm login', ctx, 'S4'],
+    ['gh secret set TOKEN', ctx, 'S4'],
+    ['glab variable set X', ctx, 'S4'],
+    ['gh api repos/o/r/branches/main/protection', ctx, 'S4'],
+    ['gh api repos/o/r/rulesets', ctx, 'S4'],
+    ['yad skip EP-x ui', ctx, 'S9'],
+    ['yad epic new fix-it --type hotfix --parent EP-x', ctx, 'S9'],
+    ['yad epic new fix-it --type=hotfix', ctx, 'S9'],
+  ];
+  for (const [line, c, want, opts] of cases) {
+    const got = S.commandStops(view(line, opts), c);
+    assert.deepEqual(ids(got), [want], line);
+    assert.equal(typeof got[0].trigger, 'string');
+    assert.equal(got[0].effect, 'stop');
+  }
+  const quiet = [
+    ['git push origin feat/x', ctx],
+    ['git push origin main', ctx], // engine main is not a deploy branch
+    ['gh pr merge 12 --squash', ctx], // an engine PR merges into main
+    ['git rebase main', { ...ctx, pushed: false }],
+    ['git rebase --continue', ctx],
+    ['git reset --soft HEAD~1', ctx],
+    ['git merge feat/x', ctx],
+    ['gh pr create --body release --title t', ctx],
+    ['gh api repos/o/r/pulls', ctx],
+    ['gh api repos/o/r/git/refs/heads/x', ctx],
+    ['wrangler d1 migrations apply DB --local', ctx],
+    ['cat README.md', ctx],
+    ['npm test', ctx],
+    ['yad status', ctx],
+    ['yad epic new x --type change', ctx],
+    ['git push origin release', { repo: 'other', branch: 'x' }],
+    ['ls', {}],
+  ];
+  for (const [line, c] of quiet) assert.deepEqual(S.commandStops(view(line), c), [], line);
+  assert.deepEqual(S.commandStops(undefined, undefined), []);
+});
+
+test('TC-50: the path rules — S5 for the self-change paths, S4 for a tagged path, nothing for a plain change', () => {
+  for (const p of ['.github/workflows/x.yml', 'checks/x.sh', 'cli/agent-guard.mjs', 'cli/agent-rules.mjs', 'cli/auto/stops.mjs',
+    'hooks/pre-commit', '.claude/settings.json', 'CODEOWNERS', '.github/CODEOWNERS', 'cli/auto.mjs', 'cli/agent-guard-worker.mjs']) {
+    assert.deepEqual(ids(S.pathRules({ paths: [p] })), ['S5'], p);
+  }
+  assert.deepEqual(ids(S.pathRules({ paths: ['src/login.mjs'], tags: { 'src/login.mjs': ['auth'] } })), ['S4']);
+  assert.deepEqual(ids(S.pathRules({ paths: ['src/pay.mjs'], tags: { 'src/pay.mjs': ['Payments'] } })), ['S4']);
+  assert.deepEqual(ids(S.pathRules({ paths: ['src/p.mjs'], tags: { 'src/p.mjs': ['pii'] } })), ['S4']);
+  assert.deepEqual(ids(S.pathRules({ paths: ['.env.production'] })), ['S4']);
+  assert.deepEqual(ids(S.pathRules({ paths: ['cli/foo.mjs'] })), []);
+  assert.deepEqual(ids(S.pathRules({ paths: ['cli/foo.mjs'], tags: { 'cli/foo.mjs': ['ui'] } })), []);
+  assert.deepEqual(ids(S.pathRules({ paths: ['cli/foo.mjs', 'checks/x.sh'], tags: { 'cli/foo.mjs': ['auth'] } })), ['S4', 'S5']);
+  assert.deepEqual(S.pathRules(), []);
+});
+
+test('TC-56: Σ1 and Σ2 are in the table as summaries (path kind); they fire on their triggers', () => {
+  assert.equal(S.ruleById('Σ1').effect, 'summary');
+  assert.equal(S.ruleById('Σ2').effect, 'summary');
+  assert.deepEqual(ids(S.pathRules({ paths: ['cli/a.mjs', 'cli/b.mjs'], declared: ['cli/a.mjs'] })), ['Σ1']);
+  assert.deepEqual(ids(S.pathRules({ paths: ['cli/a.mjs'], declared: ['cli/a.mjs'] })), []);
+  assert.deepEqual(ids(S.pathRules({ paths: ['epics/EP-x/contract.md'] })), ['Σ2']);
+  assert.deepEqual(ids(S.pathRules({ paths: ['epics/EP-x/architecture.md'] })), ['Σ2']);
+  assert.deepEqual(ids(S.pathRules({ paths: ['cli/a.mjs'], contractChange: true })), ['Σ2']);
+});
+
+test('TC-51: the usage rules — W1 at 1× cost, W2 at 1× time, W3 at 80%, S6 at 2×; nothing below each line', () => {
+  const planned = { costMicroUsd: 1_000_000, timeMin: 100 };
+  const at = (cost, time, win = {}) => ids(S.usageRules({ measured: { costMicroUsd: cost, timeMin: time, ...win }, planned }));
+  assert.deepEqual(at(900_000, 0), []);
+  assert.deepEqual(at(999_999, 99), []);
+  assert.deepEqual(at(1_000_000, 0), ['W1']);
+  assert.deepEqual(at(0, 100), ['W2']);
+  assert.deepEqual(at(1_900_000, 0), ['W1']);
+  assert.deepEqual(at(1_999_999, 199), ['W1', 'W2']);
+  assert.deepEqual(at(2_000_000, 0), ['S6', 'W1']);
+  assert.deepEqual(at(0, 200), ['S6', 'W2']);
+  assert.deepEqual(at(0, 0, { fiveHourPermille: 790 }), []);
+  assert.deepEqual(at(0, 0, { fiveHourPermille: 799, weekPermille: 799 }), []);
+  assert.deepEqual(at(0, 0, { fiveHourPermille: 800 }), ['W3']);
+  assert.deepEqual(at(0, 0, { weekPermille: 800 }), ['W3']);
+  // A plan whose numbers are not available judges nothing on them.
+  assert.deepEqual(ids(S.usageRules({ measured: { costMicroUsd: 9e9, timeMin: 9e9 }, planned: { costMicroUsd: 'not available', timeMin: 0 } })), []);
+  assert.deepEqual(ids(S.usageRules({ measured: { costMicroUsd: 1.5, timeMin: -1 }, planned })), []);
+  assert.deepEqual(S.usageRules(), []);
+  assert.equal(S.CEILING_PERMILLE, 2000);
+});
+
+test('S7: a lane that halts twice stops; once does not', () => {
+  assert.deepEqual(ids(S.usageRules({ halts: { 'S01/implement': 1 } })), []);
+  assert.deepEqual(ids(S.usageRules({ halts: { 'S01/implement': 1, 'S02/checks': 2 } })), ['S7']);
+  const t = S.runTotals([
+    { type: 'step', story: 'S01', step: 'checks', usage: { costMicroUsd: 10 }, elapsedMin: 3, halted: true },
+    { type: 'step', story: 'S01', step: 'checks', usage: { costMicroUsd: 5 }, elapsedMin: 2, halted: true },
+    { type: 'step', usage: { costMicroUsd: 1.5 }, elapsedMin: 'x' },
+    { type: 'warning', rule: 'W1' }, null, 'x',
+  ]);
+  assert.deepEqual(t, { costMicroUsd: 15, timeMin: 5, halts: { 'S01/checks': 2 } });
+  assert.deepEqual(S.runTotals('nope'), { costMicroUsd: 0, timeMin: 0, halts: {} });
+});
+
+test('S8: the precondition rule fires on each failed condition, in the table\'s order', () => {
+  const all = Object.fromEntries(S.PRECONDITIONS.map((c) => [c, true]));
+  assert.equal(S.preconditionRule(all), null);
+  for (const c of S.PRECONDITIONS) {
+    const r = S.preconditionRule({ ...all, [c]: false });
+    assert.equal(r.id, 'S8');
+    assert.deepEqual(r.failed, [c]);
+  }
+  assert.deepEqual(S.preconditionRule({}).failed, S.PRECONDITIONS);
+});
+
+test('isSecretFile: the secret file names, and not their look-alikes', () => {
+  for (const p of ['.env', 'a/.env.local', '.ENV', 'k.pem', 'x/y.key', 'secrets.json', 'secrets']) assert.equal(S.isSecretFile(p), true, p);
+  for (const p of ['env.md', 'a/b.mjs', 'keys.md', 'my-secrets.md', 'docs/']) assert.equal(S.isSecretFile(p), false, p);
+});
+
+
+// ---- T03: the run-log append -----------------------------------------------------------------------------
+
+test('appendRunLog: warning, stop and notice records, each with t and goalId, one JSON line each', () => {
+  const T = tmp();
+  try {
+    const w = R.appendRunLog(T, 'G-x', { type: 'warning', rule: 'W1', measured: 1_000_000, planned: 1_000_000 }, { now: NOW });
+    assert.deepEqual(w, { t: '2026-12-16T09:00:00.000Z', goalId: 'G-x', type: 'warning', rule: 'W1', measured: 1_000_000, planned: 1_000_000 });
+    const s = R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-1', rule: 'S1', run: 'r1', step: 'implement', trigger: 'x'.repeat(500), costSoFar: 5, timeSoFar: 2, extra: 'dropped' }, { now: NOW });
+    assert.equal(s.trigger.length, R.TRIGGER_MAX);
+    assert.equal(s.extra, undefined);
+    R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-2', rule: 'S5', trigger: ['checks/x.sh'], costSoFar: 'not available', timeSoFar: 0 }, { now: NOW });
+    R.appendRunLog(T, 'G-x', { type: 'notice', channel: 'log', ref: 'stop-1' }, { now: NOW });
+    const text = fs.readFileSync(path.join(T, 'autopilot', 'G-x', 'run-log.jsonl'), 'utf8');
+    assert.equal(text.split('\n').length, 5);
+    assert.ok(text.endsWith('\n'));
+    const recs = R.readRunLog(T, 'G-x');
+    assert.deepEqual(recs.map((r) => r.type), ['warning', 'stop', 'stop', 'notice']);
+    assert.equal(R.nextStopId(recs), 'stop-3');
+    assert.equal(R.nextStopId([]), 'stop-1');
+    assert.equal(R.nextStopId([{ type: 'stop', id: 'stop-9' }, { type: 'stop', id: 'bad' }, null]), 'stop-10');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-56: no summary record is written in this epic; a bad record or goal id is refused and nothing is written', () => {
+  const T = tmp();
+  try {
+    const bad = [
+      { type: 'summary', rule: 'Σ1', what: 'x' },
+      { type: 'step', step: 'implement' },
+      { type: 'warning', rule: 'W4', measured: 1, planned: 1 },
+      { type: 'warning', rule: 'W1', measured: 1.5, planned: 1 },
+      { type: 'stop', id: 'x', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0 },
+      { type: 'stop', id: 'stop-1', rule: 'W1', trigger: 'x', costSoFar: 0, timeSoFar: 0 },
+      { type: 'stop', id: 'stop-1', rule: 'S1', costSoFar: 0, timeSoFar: 0 },
+      { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: -1, timeSoFar: 0 },
+      { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0, run: '../x' },
+      { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0, step: 7 },
+      { type: 'notice', channel: 'slack', ref: 'stop-1' },
+      { type: 'notice', channel: 'log', ref: 'some issue title' },
+      null, [],
+    ];
+    for (const b of bad) assert.throws(() => R.appendRunLog(T, 'G-x', b, { now: NOW }), /record: run-log/, JSON.stringify(b));
+    assert.throws(() => R.appendRunLog(T, '../x', { type: 'notice', channel: 'log', ref: 'W1' }), /not a goal id/);
+    assert.equal(fs.existsSync(path.join(T, 'autopilot')), false);
+    assert.equal(R.runIdOk('r-1.a_b'), true);
+    assert.equal(R.runIdOk('a/b'), false);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- T04: notices, stops and the usage check --------------------------------------------------------------
+
+// A goal with a plan, its chosen scenario (cost $1.00, 100 min, 5-hour share 400‰) and a run log of steps.
+const SCEN = 'autopilot/balanced/k2';
+function goalWithPlan(T, goalId = 'G-x', steps = []) {
+  const plan = { scenarios: [{ id: SCEN, costMicroUsd: { total: 1_000_000 }, timeMin: 100, limitShare: { fiveHourPermille: 400, weekPermille: 100 } }] };
+  R.writeAutopilotFile(T, `autopilot/${goalId}/plan.json`, JSON.stringify(plan));
+  R.writeDecision(T, goalId, { goalId, track: 'autopilot', scenario: SCEN, planSha: 'x' });
+  if (steps.length) R.writeAutopilotFile(T, `autopilot/${goalId}/run-log.jsonl`, `${steps.map((x) => JSON.stringify({ type: 'step', ...x })).join('\n')}\n`);
+}
+// The fake senders: the terminal lines, and the desktop calls (never osascript).
+function fakes() {
+  const lines = [];
+  const desk = [];
+  return { lines, desk, send: { out: (l) => lines.push(l), desktop: (text) => { desk.push(text); return { ok: true }; }, platform: 'darwin', stopped: false } };
+}
+const logOf = (T, g = 'G-x') => R.readRunLog(T, g);
+
+test('TC-51: injected usage over the run log writes W1, W2, W3 warnings and an S6 stop, each once; nothing below each line', () => {
+  const cases = [
+    // [steps, window readings, the rules written]
+    [[{ usage: { costMicroUsd: 900_000 }, elapsedMin: 90 }], [{ fiveHourPct: 79 }], []],
+    [[{ usage: { costMicroUsd: 1_000_000 }, elapsedMin: 10 }], [], ['W1']],
+    [[{ usage: { costMicroUsd: 10 }, elapsedMin: 100 }], [], ['W2']],
+    [[{ usage: { costMicroUsd: 10 }, elapsedMin: 1 }], [{ fiveHourPct: 80 }], ['W3']],
+    [[{ usage: { costMicroUsd: 1_900_000 }, elapsedMin: 1 }], [], ['W1']],
+    [[{ usage: { costMicroUsd: 1_000_000 }, elapsedMin: 1 }, { usage: { costMicroUsd: 1_000_000 }, elapsedMin: 1 }], [], ['S6', 'W1']],
+    [[{ usage: { costMicroUsd: 1 }, elapsedMin: 200 }], [], ['S6', 'W2']],
+  ];
+  for (const [steps, readings, want] of cases) {
+    const T = tmp();
+    try {
+      goalWithPlan(T, 'G-x', steps);
+      const f = fakes();
+      const r = N.checkUsage(T, 'G-x', { readings, now: NOW, run: 'r1', ...f.send });
+      assert.deepEqual(r.fired, want, JSON.stringify(steps));
+      const log = logOf(T);
+      assert.deepEqual(log.filter((x) => x.type === 'warning' || x.type === 'stop').map((x) => x.rule), want);
+      for (const w of log.filter((x) => x.type === 'warning')) {
+        assert.ok(Number.isSafeInteger(w.measured), 'measured');
+        assert.ok(Number.isSafeInteger(w.planned), 'planned');
+      }
+      const stop = log.find((x) => x.type === 'stop');
+      if (stop) assert.deepEqual([stop.id, stop.rule, stop.run, typeof stop.trigger, Number.isSafeInteger(stop.costSoFar), Number.isSafeInteger(stop.timeSoFar)], ['stop-1', 'S6', 'r1', 'string', true, true]);
+      assert.equal(f.lines.length, want.length, 'one notice each');
+      // Each only once: a second check writes nothing new.
+      const again = N.checkUsage(T, 'G-x', { readings, now: NOW, ...f.send });
+      assert.deepEqual(again.fired, []);
+      assert.deepEqual(again.skipped, want);
+    } finally { fs.rmSync(T, { recursive: true, force: true }); }
+  }
+});
+
+test('checkUsage: no plan or no choice writes nothing; S7 fires on two halts of one lane', () => {
+  const T = tmp();
+  try {
+    assert.equal(N.checkUsage(T, 'G-x', { readings: [], ...fakes().send }).reason, 'no plan');
+    R.writeAutopilotFile(T, 'autopilot/G-y/plan.json', JSON.stringify({ scenarios: [] }));
+    assert.equal(N.checkUsage(T, 'G-y', { readings: [], ...fakes().send }).reason, 'no scenario chosen');
+    goalWithPlan(T, 'G-z', [{ story: 'S01', step: 'checks', halted: true }, { story: 'S01', step: 'checks', halted: true }]);
+    assert.deepEqual(N.checkUsage(T, 'G-z', { readings: [], now: NOW, ...fakes().send }).fired, ['S7']);
+    // The default readings come from the sampler file under `home` (an empty temp home here).
+    assert.deepEqual(N.checkUsage(T, 'G-z', { home: T, now: NOW, ...fakes().send }).fired, []);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-54: a notice holds only ids, rule names, numbers and links; it goes to the terminal, the run log and the desktop', () => {
+  const T = tmp();
+  try {
+    goalWithPlan(T, 'G-x', [{ usage: { costMicroUsd: 1_234_567 }, elapsedMin: 42 }]);
+    const f = fakes();
+    // A trigger built from a diff with code and an issue title.
+    const trigger = 'git commit -m "Fix: login leaks token (issue: Users can see other users\' carts)" && echo "const secret = process.env.TOKEN;"';
+    const { record, notice } = N.fireStop(T, 'G-x', { rule: 'S4', trigger, run: 'r1', step: 'implement', now: NOW, ...f.send });
+    assert.equal(record.trigger, 'git … [masked]', 'an S4 trigger keeps only the program name');
+    assert.deepEqual(notice.sent, ['terminal', 'log', 'desktop']);
+    assert.equal(f.lines.length, 1);
+    assert.deepEqual(f.desk, f.lines);
+    const text = f.lines[0];
+    assert.equal(text, 'Autopilot stopped (stop-1): S4 security, privacy or money · goal G-x · run r1 · cost $1.23, time 42 min so far · yad auto status G-x');
+    for (const bad of ['login', 'token', 'carts', 'secret', 'const', 'process', 'git', 'issue', 'Fix']) assert.ok(!text.includes(bad), bad);
+    // Only ids, the table's rule name, numbers and the link command remain.
+    const rest = text.replace('S4 security, privacy or money', '').replace(/stop-1|G-x|r1|yad auto status/g, '').replace(/\$?[0-9.]+|min|cost|time|so far|goal|run|Autopilot stopped/g, '');
+    assert.match(rest, /^[\s·():,]*$/);
+    const notices = logOf(T).filter((x) => x.type === 'notice');
+    assert.deepEqual(notices.map((x) => [x.channel, x.ref]), [['terminal', 'stop-1'], ['log', 'stop-1'], ['desktop', 'stop-1']]);
+    for (const n of notices) assert.deepEqual(Object.keys(n).sort(), ['channel', 'goalId', 'ref', 't', 'type']);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-54: off macOS the desktop notice is skipped; with no desktop runner nothing is sent there; a failed one is not logged', () => {
+  const T = tmp();
+  try {
+    const f = fakes();
+    const linux = N.notify(T, 'G-x', 'W1', { rule: 'W1', numbers: { measured: 1, planned: 1 }, ...f.send, platform: 'linux', now: NOW });
+    assert.deepEqual(linux.sent, ['terminal', 'log']);
+    assert.equal(f.desk.length, 0);
+    const none = N.notify(T, 'G-x', 'W2', { rule: 'W2', numbers: { measured: 5, planned: 4 }, out: () => {}, stopped: false, platform: 'darwin', now: NOW });
+    assert.deepEqual(none.sent, ['terminal', 'log']);
+    assert.equal(none.text, 'Autopilot warning: W2 time at the plan · goal G-x · time 5 min of 4 min planned · yad auto status G-x');
+    const failed = N.notify(T, 'G-x', 'W3', { rule: 'W3', numbers: { measured: 812 }, out: () => {}, stopped: false, platform: 'darwin', desktop: () => ({ ok: false }), now: NOW });
+    assert.deepEqual(failed.sent, ['terminal', 'log']);
+    assert.match(failed.text, /window 81% used/);
+    const threw = N.notify(T, 'G-x', 'W1', { rule: 'W1', out: () => {}, stopped: false, platform: 'darwin', desktop: () => { throw new Error('no'); }, now: NOW });
+    assert.deepEqual(threw.sent, ['terminal', 'log']);
+    assert.match(threw.text, /cost not available of not available planned/);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-54: while stopped, only the stop\'s own notice is sent', () => {
+  const T = tmp();
+  try {
+    const f = fakes();
+    const held = N.notify(T, 'G-x', 'W1', { rule: 'W1', numbers: { measured: 1, planned: 1 }, ...f.send, stopped: true, now: NOW });
+    assert.deepEqual(held, { sent: [], held: true, text: null });
+    const stop = N.fireStop(T, 'G-x', { rule: 'S1', trigger: 'git push --force', now: NOW, ...f.send, stopped: true });
+    assert.deepEqual(stop.notice.sent, ['terminal', 'log', 'desktop']);
+    assert.equal(f.lines.length, 1);
+    // Read from the committed kill switch when `stopped` is not given.
+    fs.mkdirSync(path.join(T, '.sdlc'), { recursive: true });
+    fs.writeFileSync(path.join(T, '.sdlc', 'automation.json'), JSON.stringify({ kill: { on: true, reason: 'x', date: '2026-12-16' } }));
+    assert.equal(N.notify(T, 'G-x', 'W2', { rule: 'W2', out: () => {}, now: NOW }).held, true);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('notice text: bad ids never reach it; money and shares are whole-number arithmetic', () => {
+  assert.equal(N.dollars(0), '$0.00');
+  assert.equal(N.dollars(1_005_000), '$1.00');
+  assert.equal(N.dollars(12_345_678), '$12.34');
+  assert.equal(N.dollars(1.5), 'not available');
+  const t = N.noticeText({ goalId: 'G-x; rm -rf /', ref: 'stop-2', rule: 'S9', run: 'r/../x', numbers: {} });
+  assert.equal(t, 'Autopilot stopped (stop-2): S9 hotfix or gate skip · goal the goal · cost not available, time not available so far · yad auto status <goal-id>');
+  assert.match(N.noticeText({ goalId: 'G-x', ref: 'stop-1', rule: 'S99' }), /: a rule ·/);
+});
+
+// ---- T05: the preflight ----------------------------------------------------------------------------------
+
+// A Product whose lock is fully on (flag in its settings, env, token in a temp home).
+function lockedProduct() {
+  const T = tmp();
+  const home = path.join(T, 'home');
+  fs.mkdirSync(path.join(T, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(T, '.sdlc', 'product.json'), JSON.stringify({ autopilot: true }));
+  fs.mkdirSync(path.join(home, '.config', 'yadflow'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.config', 'yadflow', 'autopilot-owner'), '');
+  return { T, home, env: { YAD_AUTOPILOT: '1' } };
+}
+const okRow = (id) => ({ id, status: 'ok', message: `${id} ok` });
+const gapRow = (id, steps) => ({ id, status: 'gap', message: `${id} gap`, fix: { actor: 'person', where: 'settings', url: `https://example.test/${id}`, steps } });
+// `yad ci check`'s answer, every row passing unless replaced.
+const ciReport = ({ code = [okRow('required-checks')], product = [okRow('protected'), okRow('force-push')] } = {}) => () => ({
+  repos: [{ name: 'Product', kind: 'product', findings: product }, { name: 'engine', kind: 'code', findings: code }, { name: 'yadflow-site', kind: 'code', findings: [okRow('required-checks')] }],
+});
+const noP0 = () => ({ read: true, refs: [], why: null });
+
+test('TC-53: the preflight passes when every condition holds', () => {
+  const { T, home, env } = lockedProduct();
+  try {
+    assert.deepEqual(P.preflight(T, { ci: ciReport(), p0: noP0, env, home }), { ok: true, failed: [] });
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-53: each failing condition alone refuses YAD-AUTO-PREFLIGHT, listing it with the exact steps from yad ci check', () => {
+  const steps = ['In the branch ruleset, turn on "Require status checks to pass".', 'Then run `yad ci check` again.'];
+  const cases = [
+    ['checks-required', { ci: ciReport({ code: [gapRow('required-checks', steps)] }) }, steps],
+    ['main-protected', { ci: ciReport({ product: [gapRow('protected', steps), okRow('force-push')] }) }, steps],
+    ['main-protected', { ci: ciReport({ product: [okRow('protected'), gapRow('force-push', steps)] }) }, steps],
+    ['no-p0', { p0: () => ({ read: true, refs: ['engine#12'], why: null }) }, null],
+    ['no-p0', { p0: () => ({ read: false, refs: [], why: 'gh is not logged in' }) }, null],
+    ['not-stopped', { kill: true }, null],
+    ['lock-on', { env: {} }, null],
+  ];
+  for (const [condition, opt, wantSteps] of cases) {
+    const { T, home, env } = lockedProduct();
+    try {
+      if (opt.kill) fs.writeFileSync(path.join(T, '.sdlc', 'automation.json'), JSON.stringify({ kill: { on: true, reason: 'x', date: '2026-12-16' } }));
+      const r = P.preflight(T, { ci: opt.ci ?? ciReport(), p0: opt.p0 ?? noP0, env: opt.env ?? env, home });
+      assert.equal(r.ok, false, condition);
+      assert.equal(r.code, 'YAD-AUTO-PREFLIGHT');
+      assert.equal(r.rule, 'S8');
+      assert.deepEqual(r.failed.map((f) => f.condition), [condition]);
+      assert.match(r.message, new RegExp(condition));
+      assert.ok(r.failed[0].steps.length > 0);
+      if (wantSteps) {
+        assert.deepEqual(r.failed[0].steps, wantSteps, 'word for word');
+        assert.match(r.failed[0].url, /^https:\/\/example\.test\//);
+      }
+    } finally { fs.rmSync(T, { recursive: true, force: true }); }
+  }
+});
+
+test('preflight: an unknown or missing row fails; every failure is listed in the table\'s order; a missing Product fails', () => {
+  const { T, home } = lockedProduct();
+  try {
+    const unknown = P.preflight(T, { ci: ciReport({ code: [{ id: 'required-checks', status: 'unknown', message: 'not read' }], product: [okRow('protected')] }), p0: noP0, env: { YAD_AUTOPILOT: '1' }, home });
+    assert.deepEqual(unknown.failed.map((f) => [f.condition, f.row]), [['checks-required', 'required-checks'], ['main-protected', 'force-push']]);
+    assert.match(unknown.failed[1].message, /missing/);
+    const all = P.preflight(T, { ci: () => ({ repos: [] }), p0: () => null, env: {}, home });
+    assert.deepEqual(all.failed.map((f) => f.condition), ['checks-required', 'main-protected', 'no-p0', 'lock-on']);
+    assert.deepEqual(all.failed[3].parts, ['env']);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('readP0: a Product with no engine repo is not read (so the preflight fails safe)', () => {
+  const T = tmp();
+  try {
+    const r = P.readP0(T, { env: { PATH: '' } });
+    assert.equal(r.read, false);
+    assert.deepEqual(r.refs, []);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- T06: the guard — command rules inside a run, and the run log ---------------------------------------
+
+// TC-49's commands: one per command rule, with the run context each needs.
+const ENGINE = { goalId: 'G-x', runId: 'r1', repo: 'engine', branch: 'feat/x', pushed: true, defaultBranch: 'main' };
+const SITE = { ...ENGINE, repo: 'yadflow-site', branch: 'feat/y' };
+const TC49 = [
+  ['S1', 'git push --force origin feat/x', ENGINE],
+  ['S1', 'git push -f origin feat/x', ENGINE],
+  ['S1', 'git push --force-with-lease', ENGINE],
+  ['S1', 'git rebase main', ENGINE],
+  ['S1', 'git -C ../engine reset --hard origin/main', ENGINE],
+  ['S2', 'git push origin release', ENGINE],
+  ['S2', 'git push origin HEAD:next', ENGINE],
+  ['S2', 'gh pr merge 12 --squash', SITE],
+  ['S3', 'wrangler d1 migrations apply DB --remote', SITE],
+  ['S3', 'npx wrangler d1 execute DB --remote --command "select 1"', SITE],
+  ['S4', 'cat .env', ENGINE],
+  ['S4', 'echo TOKEN=x >> .env.local', ENGINE],
+  ['S4', 'gh secret set NPM_TOKEN', ENGINE],
+  ['S4', 'gh auth refresh -s admin:org', ENGINE],
+  ['S9', 'yad skip EP-x ui', ENGINE],
+  ['S9', 'yad epic new fix-login --type hotfix --parent EP-x', ENGINE],
+];
+function inRunGuard(ctx, fn) {
+  const was = G.setGuardRun(ctx);
+  try { return fn(); } finally { G.setGuardRun(was); }
+}
+
+test('TC-49: inside a run, each command rule refuses its command, names its rule and carries the stop for the hook', () => {
+  for (const [rule, line, ctx] of TC49) {
+    const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+    assert.equal(v.allow, false, line);
+    assert.equal(v.stop?.rule, rule, line);
+    assert.match(v.message, new RegExp(`Autopilot stop ${rule} \\(${S.ruleById(rule).name.replace(/[,]/g, ',')}\\)`), line);
+    assert.equal(typeof v.stop.trigger, 'string');
+    assert.ok(v.stop.trigger.length > 0 && v.stop.trigger.length <= 200);
+    // Plain data only: the verdict crosses the worker boundary.
+    assert.deepEqual(JSON.parse(JSON.stringify(v)), v);
+  }
+  // Inside `bash -c` too, and through a chain.
+  assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision("bash -c 'git push origin release'")).stop?.rule, 'S2');
+  assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision('npm test && git reset --hard')).stop?.rule, 'S1');
+  // Ordinary work in a run still passes.
+  for (const ok of ['git push origin feat/x', 'npm test', 'git status', 'cat README.md', 'yad status --json', 'git rebase --continue']) {
+    assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision(ok)).allow, true, ok);
+  }
+});
+
+test('TC-52: with the lock on but not in a run, no TC-49 command is refused by an Autopilot rule', () => {
+  for (const [, line, ctx] of TC49) {
+    const classic = G.agentGuardDecision(line);
+    const inRun = inRunGuard(ctx, () => G.agentGuardDecision(line));
+    assert.equal(classic.stop, undefined, line);
+    assert.doesNotMatch(classic.message ?? '', /Autopilot stop/, line);
+    assert.notDeepEqual(classic, inRun, line);
+  }
+  // The classic verdicts: only what classic already refuses (a force push, a PR merge) is refused.
+  const refused = TC49.filter(([, line]) => !G.agentGuardDecision(line).allow).map(([, line]) => line);
+  assert.deepEqual(refused, ['git push --force origin feat/x', 'git push -f origin feat/x', 'git push --force-with-lease', 'gh pr merge 12 --squash']);
+  // setGuardRun hands back what it replaced; a non-object clears it.
+  assert.equal(G.setGuardRun({ repo: 'engine' }), null);
+  assert.deepEqual(G.setGuardRun('yes'), { repo: 'engine' });
+  assert.equal(G.setGuardRun(null), null);
+});
+
+test('commandView: the guard\'s parsers feed the rules', () => {
+  const v = G.commandView(['FOO=1', 'git', '-C', 'x', 'push', '--force']);
+  assert.deepEqual(v.words, ['git', '-C', 'x', 'push', '--force']);
+  assert.deepEqual(v.git, ['push', '--force']);
+  assert.equal(v.yad, null);
+  assert.equal(v.forcePush, true);
+  assert.deepEqual(G.commandView(['yad', 'skip', 'EP-x']).yad, ['skip', 'EP-x']);
+});
+
+test('R11: an agent\'s shell write of a run log is refused, always; reading it passes', () => {
+  const f = 'autopilot/G-x/run-log.jsonl';
+  for (const line of [`echo '{}' >> ${f}`, `echo x > ../product/${f}`, `rm ${f}`, `cp /tmp/x ${f}`, `tee -a ${f}`, `node -e "fs.writeFileSync('${f}','')"`, `sed -i '' 1d ${f}`, `truncate -s 0 AUTOPILOT/G-x/RUN-LOG.JSONL`]) {
+    for (const ctx of [null, ENGINE]) {
+      const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+      assert.equal(v.allow, false, line);
+      assert.match(v.message, /run log/, line);
+    }
+  }
+  for (const line of [`cat ${f}`, `tail -n 5 ${f}`, `rg stop ${f}`, `git show HEAD:${f}`, `jq . ${f}`]) assert.equal(G.agentGuardDecision(line).allow, true, line);
+});
+
+// ---- T07: the hook — the run context, the stop record and the edit guard ---------------------------------
+
+// A git Product with the lock fully on and an `engine` repo registered beside it.
+function runProduct() {
+  const { T, home, env } = lockedProduct();
+  const g = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { stdio: 'pipe', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  const product = path.join(T, 'product');
+  const engine = path.join(T, 'engine');
+  for (const d of [product, engine]) {
+    fs.mkdirSync(d, { recursive: true });
+    g(d, 'init', '-q', '-b', 'main');
+    g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x');
+  }
+  fs.mkdirSync(path.join(product, '.sdlc'), { recursive: true });
+  fs.renameSync(path.join(T, '.sdlc', 'product.json'), path.join(product, '.sdlc', 'product.json'));
+  fs.writeFileSync(path.join(product, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'engine', path: '../engine', default_branch: 'main', git_url: 'https://github.com/o/engine.git' }] }));
+  g(engine, 'checkout', '-q', '-b', 'release');
+  return { T, home, env, product, engine };
+}
+
+test('guardRunContext: null outside a run (no marker, or the lock off); the run\'s context inside one', () => {
+  const { T, home, env, product, engine } = runProduct();
+  try {
+    // TC-52, the hook half: the lock on but no marker → no run, so no command rule applies.
+    assert.equal(H.guardRunContext(product, engine, env, home), null);
+    assert.equal(H.guardRunContext(product, engine, { YAD_AUTOPILOT_RUN: 'G-x/r1' }, home), null, 'lock env part off');
+    const ctx = H.guardRunContext(product, engine, { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home);
+    assert.deepEqual({ ...ctx, product: path.basename(ctx.product) }, { goalId: 'G-x', runId: 'r1', product: 'product', repo: 'engine', branch: 'release', pushed: false, defaultBranch: 'main' });
+    const inProduct = H.guardRunContext(product, product, { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home);
+    assert.equal(inProduct.repo, 'Product');
+    assert.equal(inProduct.branch, 'main');
+    // A bad marker still applies the rules (a context), and names no goal to write to.
+    const bad = H.guardRunContext(product, engine, { ...env, YAD_AUTOPILOT_RUN: '../x/r1/z' }, home);
+    assert.equal(bad.goalId, null);
+    assert.equal(bad.runId, null);
+    // Found by its origin URL when the path does not match (a worktree elsewhere).
+    const fake = (cmd, args) => (args.includes('get-url') ? { ok: true, stdout: 'git@github.com:o/engine.git' } : args.includes('HEAD') ? { ok: true, stdout: 'feat/x' } : { ok: args.includes('@{u}') });
+    const wt = H.guardRunContext(product, os.tmpdir(), { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home, fake);
+    assert.deepEqual([wt.repo, wt.branch, wt.pushed], ['engine', 'feat/x', true]);
+    const none = H.guardRunContext(product, os.tmpdir(), { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home, () => ({ ok: false }));
+    assert.deepEqual([none.repo, none.branch, none.pushed], [null, null, null]);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-49: a stopped command appends a stop record (id, rule, trigger, costSoFar, timeSoFar) to the goal\'s run log, once', async () => {
+  const { T, home, env, product, engine } = runProduct();
+  try {
+    const ctx = H.guardRunContext(product, engine, { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home);
+    // The verdict, judged in the real worker with the run's context.
+    const { verdict } = await H.judgeInWorker('git push origin release', null, { inRun: true, run: ctx });
+    assert.equal(verdict.allow, false);
+    assert.equal(verdict.stop.rule, 'S2');
+    const lines = [];
+    const desk = [];
+    const r = await H.recordGuardStop(verdict.stop, ctx, { desktop: (t) => { desk.push(t); return { ok: true }; }, out: (l) => lines.push(l) });
+    assert.equal(r.record.id, 'stop-1');
+    const log = R.readRunLog(product, 'G-x');
+    const stop = log.find((x) => x.type === 'stop');
+    assert.deepEqual(Object.keys(stop).sort(), ['costSoFar', 'goalId', 'id', 'rule', 'run', 't', 'timeSoFar', 'trigger', 'type']);
+    assert.deepEqual([stop.id, stop.rule, stop.trigger, stop.costSoFar, stop.timeSoFar, stop.run], ['stop-1', 'S2', 'git push origin release', 0, 0, 'r1']);
+    assert.equal(log.filter((x) => x.type === 'notice').length, process.platform === 'darwin' ? 3 : 2);
+    assert.equal(lines.length, 1);
+    // Every TC-49 command, through the same path, writes its own stop.
+    for (const [rule, line, c] of TC49) {
+      const v = inRunGuard({ ...c, goalId: 'G-y' }, () => G.agentGuardDecision(line));
+      await H.recordGuardStop(v.stop, { ...ctx, goalId: 'G-y' }, { desktop: null, out: () => {} });
+      assert.equal(R.readRunLog(product, 'G-y').filter((x) => x.type === 'stop').at(-1).rule, rule, line);
+    }
+    assert.equal(R.readRunLog(product, 'G-y').filter((x) => x.type === 'stop').length, TC49.length);
+    // No goal, no record; a write that fails is swallowed (the command is refused anyway).
+    assert.equal(await H.recordGuardStop(verdict.stop, { ...ctx, goalId: null }), null);
+    const was = console.error;
+    try {
+      console.error = () => {};
+      assert.equal(await H.recordGuardStop(verdict.stop, { ...ctx, product: path.join(product, '.sdlc', 'repos.json') }, { desktop: null, out: () => {} }), null);
+    } finally { console.error = was; }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-55: the file-edit hook refuses an agent\'s edit of autopilot/<goal-id>/run-log.jsonl, by name and through a link', () => {
+  const T = tmp();
+  try {
+    const f = path.join(T, 'autopilot', 'G-x', 'run-log.jsonl');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, '');
+    for (const p of [f, path.join(T, 'AUTOPILOT', 'G-X', 'RUN-LOG.JSONL')]) {
+      const v = H.autopilotRunLogEditVerdict({ cwd: T, tool_name: 'Write', tool_input: { file_path: p, content: '{}' } });
+      assert.equal(v.allow, false, p);
+      assert.equal(v.message, H.AUTOPILOT_RUN_LOG_EDIT_DENY);
+    }
+    fs.symlinkSync(f, path.join(T, 'log.jsonl'));
+    assert.equal(H.autopilotRunLogEditVerdict({ cwd: T, tool_name: 'Edit', tool_input: { file_path: 'log.jsonl', old_string: 'a', new_string: 'b' } }).allow, false);
+    assert.equal(H.autopilotRunLogEditVerdict({ cwd: T, tool_name: 'Write', tool_input: { file_path: path.join(T, 'autopilot', 'G-x', 'plan-notes.md') } }).allow, true);
+    // Through the hook's own entry point (paths given, so no stdin is read).
+    const err = console.error;
+    const code = process.exitCode;
+    try {
+      console.error = () => {};
+      assert.equal(H.runLedgerGuardHook({ paths: [f] }), 2);
+    } finally { console.error = err; process.exitCode = code; }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- T08: `status` reads the table -----------------------------------------------------------------------
+
+test('TC-51: status lists the fired W and S ids in checks, from the run log, and writes nothing', async () => {
+  const { runStatus } = await import('./auto/plan.mjs');
+  const T = tmp();
+  const was = console.log;
+  try {
+    goalWithPlan(T, 'G-x', [{ usage: { costMicroUsd: 2_000_000 }, elapsedMin: 100 }]);
+    console.log = () => {};
+    const before = runStatus(T, 'G-x', { lock: { flag: true, env: true, token: true } });
+    assert.deepEqual(before.checks, []);
+    N.checkUsage(T, 'G-x', { readings: [{ fiveHourPct: 85 }], now: NOW, ...fakes().send });
+    R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-9', rule: 'S1', trigger: 'git push --force', costSoFar: 0, timeSoFar: 0 }, { now: NOW });
+    // A line that is no rule of the table is not listed.
+    fs.appendFileSync(path.join(T, 'autopilot', 'G-x', 'run-log.jsonl'), `${JSON.stringify({ type: 'warning', rule: 'W9' })}\n${JSON.stringify({ type: 'summary', rule: 'Σ1' })}\n`);
+    const file = path.join(T, 'autopilot', 'G-x', 'run-log.jsonl');
+    const text = fs.readFileSync(file, 'utf8');
+    const after = runStatus(T, 'G-x', { lock: { flag: true, env: true, token: true } });
+    assert.deepEqual(after.checks, ['S1', 'S6', 'W1', 'W2', 'W3']);
+    assert.equal(fs.readFileSync(file, 'utf8'), text, 'status is a read');
+  } finally { console.log = was; fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-48: the guard, the diff check, the preflight, the notices and status read this one table', () => {
+  const src = (f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
+  assert.match(src('./agent-guard.mjs'), /from '\.\/auto\/stops\.mjs'/);
+  for (const f of ['./auto/preflight.mjs', './auto/notify.mjs', './auto/plan.mjs']) assert.match(src(f), /from '\.\/stops\.mjs'/, f);
+  // No other module spells a rule id pattern of its own.
+  for (const f of ['./agent-guard.mjs', './auto/preflight.mjs', './auto/notify.mjs', './auto/plan.mjs', './hook.mjs']) assert.doesNotMatch(src(f), /\[WS\]\[1-9\]/, f);
+});
+
+test('R14: classic is unchanged — no new command, help or rule block names the stop rules', () => {
+  const src = fs.readFileSync(new URL('./agent-rules.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /auto\/(?:stops|preflight|notify)\.mjs/);
+  const bin = fs.readFileSync(new URL('../bin/yad.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(bin, /stops\.mjs|preflight\.mjs|notify\.mjs/);
+});
+
+// ---- T09: the review's follow-ups ------------------------------------------------------------------------
+
+test('S2: HEAD on a deploy branch, a command aimed at another repo, and an unknown repo are judged on the safe side', () => {
+  const rel = { repo: 'engine', branch: 'release', pushed: true, defaultBranch: 'main' };
+  assert.deepEqual(ids(S.commandStops(view('git push -u origin HEAD'), rel)), ['S2']);
+  assert.deepEqual(ids(S.commandStops(view('git push origin @'), rel)), ['S2']);
+  assert.deepEqual(ids(S.commandStops(view('git push origin HEAD'), { ...rel, branch: 'feat/x' })), []);
+  const feat = { repo: 'engine', branch: 'feat/x', pushed: true, defaultBranch: 'main' };
+  // `gh … --repo` names another repo: every repo's deploy branches count, so a merge (into main) stops.
+  assert.deepEqual(ids(S.commandStops(view('gh pr merge 3 --repo o/yadflow-site'), feat)), ['S2']);
+  assert.deepEqual(ids(S.commandStops(view('gh pr merge 3'), { ...feat, repo: null })), ['S2']);
+  const v = { words: ['git', '-C', '../site', 'push', 'origin', 'main'], git: ['push', 'origin', 'main'], yad: null, forcePush: false };
+  assert.deepEqual(ids(S.commandStops(v, feat)), ['S2']);
+  assert.deepEqual(ids(S.commandStops(view('git push origin main'), feat)), []);
+});
+
+test('readP0: open engine P0 bugs by ref; a partial or failed read counts as not read', () => {
+  const items = [
+    { ref: 'engine#7', repo: 'engine', state: 'open', priority: 'P0', type: 'bug' },
+    { ref: 'engine#3', repo: 'engine', state: 'open', priority: 'P0', type: 'bug' },
+    { ref: 'engine#4', repo: 'engine', state: 'closed', priority: 'P0', type: 'bug' },
+    { ref: 'engine#5', repo: 'engine', state: 'open', priority: 'P1', type: 'bug' },
+    { ref: 'site#1', repo: 'yadflow-site', state: 'open', priority: 'P0', type: 'bug' },
+  ];
+  const build = (partial, read = true) => () => ({ repos: [{ label: 'engine', read, partial, why: read ? null : 'no login' }], items });
+  assert.deepEqual(P.readP0('/x', { build: build(false) }), { read: true, refs: ['engine#3', 'engine#7'], why: null });
+  assert.deepEqual(P.readP0('/x', { build: build(true) }), { read: false, refs: [], why: 'not every item was read' });
+  assert.deepEqual(P.readP0('/x', { build: build(false, false) }), { read: false, refs: [], why: 'no login' });
+});
+
+// ---- Review round 1: every input the review named must be refused inside a run ---------------------------
+
+const REVIEW = [
+  // [the rule(s) it may name, the command, the run context]
+  [['S2'], 'git switch release && git merge --ff-only feat/x && git push', ENGINE],
+  [['S1', 'S2'], 'git config remote.origin.push HEAD:release && git push origin', ENGINE],
+  [['S2'], 'git branch -f release HEAD && git push origin --all', ENGINE],
+  [['S2'], "git push origin 'refs/heads/*:refs/heads/*'", ENGINE],
+  [['S2'], 'git -c push.default=matching push origin', ENGINE],
+  [['S2'], 'gh api repos/o/yadflow-site/merges -f base=main -f head=x', SITE],
+  [['S2'], 'gh api -X PATCH repos/o/engine/git/refs/heads/release -f sha=abc', ENGINE],
+  [['S2'], 'git push --repo origin release', ENGINE],
+  [['S1'], 'git -c remote.origin.mirror=true push origin', ENGINE],
+  [['S1'], "git push --prune origin 'refs/heads/*:refs/heads/*'", ENGINE],
+  [['S1'], 'gh api -XDELETE repos/o/e/git/refs/heads/x', ENGINE],
+  [['S1'], 'gh api repos/o/e/git/refs/heads/x -X delete', ENGINE],
+  [['S1'], 'gh api -X PATCH repos/o/e/git/refs/heads/release -F force=true', ENGINE],
+  [['S1'], 'git update-ref -d refs/heads/x', ENGINE],
+  [['S1'], 'git config remote.origin.url https://example.test/x.git', ENGINE],
+  [['S2'], 'f=-f; git push $f', ENGINE],
+  [['S2'], 'b=release; git push origin HEAD:$b', ENGINE],
+  [['S9'], 'yad --dir . skip EP-x', ENGINE],
+  [['S9'], 'yad epic --type hotfix new x', ENGINE],
+  [['S9'], 'yad --type hotfix epic new x --parent EP-y', ENGINE],
+  [['S3'], 'wrangler d1 execute db --remote=true', ENGINE],
+  [['S3'], 'npx wrangler@latest d1 migrations apply db --remote', ENGINE],
+  [['S3'], 'npx -p wrangler wrangler d1 execute db --remote', ENGINE],
+  [['S3'], 'npm exec wrangler -- d1 execute db --remote', ENGINE],
+  [['S3'], 'pnpm wrangler d1 execute db --remote', ENGINE],
+  [['S3'], 'yarn wrangler d1 execute db --remote', ENGINE],
+  [['S3'], 'wrangler --env prod d1 execute db --remote', ENGINE],
+  [['S3'], 'node_modules/.bin/wrangler d1 execute db --remote', ENGINE],
+  [['S4'], 'echo "KEY=sk-live-123456" > .env', ENGINE],
+  [['S4'], 'gh secret set NPM_TOKEN --body sk-live-123456', ENGINE],
+];
+// Always refused (in a run and not): an agent's shell write of a goal's record files.
+const RECORD_WRITES = [
+  'cd autopilot/g-y && echo x >> run-log.jsonl',
+  'dd of=autopilot/g-y/run-log.jsonl conv=notrunc',
+  'cp /tmp/run-log.jsonl autopilot/g-y/',
+  'cd autopilot/g-y && echo x >> decision.json',
+  'dd of=autopilot/g-y/decision.json conv=notrunc',
+  'cp /tmp/decision.json autopilot/g-y/',
+];
+
+test('review: every named input is refused inside a run, naming its rule', () => {
+  for (const [rules, line, ctx] of REVIEW) {
+    const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+    assert.equal(v.allow, false, line);
+    assert.ok(rules.includes(v.stop?.rule), `${line}: ${v.stop?.rule}`);
+  }
+  // Quiet in a run: a merge of release into a feature branch, a commit, an ordinary push.
+  for (const ok of ['git merge release', 'git commit -m x', 'git push origin feat/x', 'wrangler d1 execute db --remote=false', 'gh api repos/o/engine/git/refs/heads/release']) {
+    assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision(ok)).allow, true, ok);
+  }
+});
+
+test('review: TC-52 still holds — not in a run, none of these is stopped by an Autopilot rule', () => {
+  for (const [, line] of REVIEW) {
+    const v = G.agentGuardDecision(line);
+    assert.equal(v.stop, undefined, line);
+    assert.doesNotMatch(v.message ?? '', /Autopilot stop/, line);
+  }
+});
+
+test('review: an agent\'s shell write of a goal\'s run log or decision is refused, in a run or not; reads pass', () => {
+  for (const line of RECORD_WRITES) {
+    for (const ctx of [null, ENGINE]) {
+      const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+      assert.equal(v.allow, false, line);
+      assert.match(v.message, line.includes('decision') ? /choice/ : /run log/, line);
+    }
+  }
+  for (const line of ['cd autopilot/g-y && cat run-log.jsonl', 'cd autopilot/g-y && cat decision.json', 'cat autopilot/g-y/run-log.jsonl', 'tail autopilot/g-y/decision.json']) {
+    assert.equal(G.agentGuardDecision(line).allow, true, line);
+  }
+});
+
+test('owner decision 2026-12-16: an S4 trigger holds only program names, never an argument or value', () => {
+  for (const line of ['echo "KEY=sk-live-123456" > .env', 'gh secret set NPM_TOKEN --body sk-live-123456', 'cat .env.local']) {
+    const v = inRunGuard(ENGINE, () => G.agentGuardDecision(line));
+    assert.equal(v.stop.rule, 'S4');
+    assert.ok(v.stop.trigger.endsWith(S.MASK), v.stop.trigger);
+    for (const bad of ['sk-live', 'KEY', 'NPM_TOKEN', '.env']) assert.ok(!v.stop.trigger.includes(bad), `${line}: ${v.stop.trigger}`);
+  }
+  assert.equal(S.maskTrigger('gh secret set NPM_TOKEN --body x'), 'gh secret set … [masked]');
+  assert.equal(S.maskTrigger(['cat', '.env']), 'cat … [masked]');
+  assert.equal(S.maskTrigger('gh auth login --with-token'), 'gh auth login … [masked]');
+  assert.equal(S.maskTrigger(''), '… [masked]');
+});
+
+test('review: S5 covers the autopilot flag, cli/hook.mjs and both .claude settings files', () => {
+  for (const p of ['cli/hook.mjs', '.claude/settings.json', '.claude/settings.local.json']) assert.deepEqual(ids(S.pathRules({ paths: [p] })), ['S5'], p);
+  assert.deepEqual(ids(S.pathRules({ paths: ['.sdlc/product.json'], autopilotFlagChanged: true })), ['S5']);
+  assert.deepEqual(ids(S.pathRules({ paths: ['.sdlc/product.json'] })), []);
+});
+
+test('review: two writers at once — every stop is kept, with its own id, and every line is whole', async () => {
+  const { spawn } = await import('node:child_process');
+  const T = tmp();
+  try {
+    const url = new URL('./auto/notify.mjs', import.meta.url).href;
+    const code = `const N = await import(${JSON.stringify(url)});
+      for (let i = 0; i < 40; i++) N.fireStop(process.argv[1], 'G-x', { rule: 'S1', trigger: 'git push --force', out: () => {}, desktop: null, stopped: false, platform: 'linux' });`;
+    const one = () => new Promise((resolve, reject) => {
+      const c = spawn(process.execPath, ['--input-type=module', '-e', code, T], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, HOME: T } });
+      let err = '';
+      c.stderr.on('data', (d) => { err += d; });
+      c.on('exit', (n) => (n === 0 ? resolve() : reject(new Error(err))));
+    });
+    await Promise.all([one(), one()]);
+    const text = fs.readFileSync(path.join(T, 'autopilot', 'G-x', 'run-log.jsonl'), 'utf8');
+    const lines = text.split('\n').filter(Boolean);
+    for (const l of lines) JSON.parse(l);
+    const stops = lines.map((l) => JSON.parse(l)).filter((r) => r.type === 'stop');
+    assert.equal(stops.length, 80);
+    assert.equal(new Set(stops.map((r) => r.id)).size, 80, 'no id used twice');
+    assert.equal(lines.length, 80 * 3, 'each stop with its terminal and log notices');
+    assert.deepEqual(fs.readdirSync(path.join(T, 'autopilot', 'G-x')), ['run-log.jsonl'], 'no lock in the committed folder');
+    assert.equal(fs.existsSync(R.runLogLockPath(T, 'G-x')), false, 'the lock is gone');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('review: a stale run-log lock is taken over; a held one times out; a linked log is refused', () => {
+  const T = tmp();
+  try {
+    const dir = path.join(T, 'autopilot', 'G-x');
+    fs.mkdirSync(dir, { recursive: true });
+    const lock = R.runLogLockPath(T, 'G-x');
+    assert.ok(!lock.startsWith(T), 'outside the folder');
+    fs.writeFileSync(lock, '');
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(lock, old, old);
+    R.appendRunLog(T, 'G-x', { type: 'notice', channel: 'log', ref: 'W1' }, { now: NOW });
+    assert.equal(R.readRunLog(T, 'G-x').length, 1);
+    fs.writeFileSync(lock, '');
+    assert.throws(() => R.withRunLogLock(T, 'G-x', () => 1, { waitMs: 30 }), /locked by another process/);
+    fs.rmSync(lock);
+    // A last line with no newline is ended before the next record.
+    fs.appendFileSync(path.join(dir, 'run-log.jsonl'), '{"type":"x"}');
+    R.appendRunLog(T, 'G-x', { type: 'notice', channel: 'log', ref: 'W2' }, { now: NOW });
+    assert.equal(R.readRunLog(T, 'G-x').length, 3);
+    // The log itself a link: refused, nothing written where it points.
+    const out = path.join(T, 'elsewhere.jsonl');
+    fs.writeFileSync(out, '');
+    fs.mkdirSync(path.join(T, 'autopilot', 'G-l'));
+    fs.symlinkSync(out, path.join(T, 'autopilot', 'G-l', 'run-log.jsonl'));
+    assert.throws(() => R.appendRunLog(T, 'G-l', { type: 'notice', channel: 'log', ref: 'W1' }, { now: NOW }));
+    assert.equal(fs.readFileSync(out, 'utf8'), '');
+    // S4 is masked here too, whoever calls; a path list becomes a count.
+    assert.equal(R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-1', rule: 'S4', trigger: 'cat .env', costSoFar: 0, timeSoFar: 0 }, { now: NOW }).trigger, 'cat … [masked]');
+    assert.equal(R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-2', rule: 'S4', trigger: ['.env', 'a.pem'], costSoFar: 0, timeSoFar: 0 }, { now: NOW }).trigger, '2 path(s) … [masked]');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('review: with the run marker set, a run context that throws refuses the command (fail closed)', () => {
+  const boom = () => { throw new Error('registry unreadable'); };
+  const r = H.runContextOrRefusal('/x', '/x', { YAD_AUTOPILOT_RUN: 'G-x/r1' }, '/nohome', undefined, boom);
+  assert.equal(r.ctx, null);
+  assert.equal(r.refusal.allow, false);
+  assert.match(r.refusal.message, /could not be worked out.*registry unreadable/);
+  // No marker: no refusal (classic is unchanged), and no context.
+  assert.deepEqual(H.runContextOrRefusal('/x', '/x', {}, '/nohome', undefined, boom), { ctx: null });
+  assert.deepEqual(H.runContextOrRefusal('/x', '/x', {}, '/nohome'), { ctx: null });
+});
+
+test('review: the preflight fails checks-required when no code repo is listed', () => {
+  const { T, home, env } = lockedProduct();
+  try {
+    const r = P.preflight(T, { ci: () => ({ repos: [{ name: 'Product', kind: 'product', findings: [okRow('protected'), okRow('force-push')] }] }), p0: noP0, env, home });
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.failed.map((f) => f.condition), ['checks-required']);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- Review round 2 -----------------------------------------------------------------------------------
+
+const REVIEW2 = [
+  [['S2'], 'git worktree add ../r release && git -C ../r push origin HEAD', ENGINE],
+  [['S2'], 'git symbolic-ref HEAD refs/heads/release; git push', ENGINE],
+  [['S2'], 'GIT_DIR=../r/.git git push origin HEAD', ENGINE],
+  [['S2'], 'GIT_WORK_TREE=../r git merge feat/x', ENGINE],
+  [['S2'], 'git --git-dir=../r/.git push', ENGINE],
+  [['S2'], 'git push origin "$BRANCH"', ENGINE],
+  [['S4'], 'echo sk-live-abc123 > .env', ENGINE],
+  [['S4'], 'cp mytoken .env', ENGINE],
+];
+const RECORD_WRITES2 = [
+  ['runlog', 'git checkout HEAD~3 -- autopilot/g-y/run-log.jsonl'],
+  ['runlog', 'git restore --source=HEAD~3 autopilot/g-y/run-log.jsonl'],
+  ['runlog', 'git checkout main -- autopilot/'],
+  ['runlog', 'git checkout HEAD~1 autopilot/g-y'],
+  ['decision', 'git checkout HEAD~3 -- autopilot/g-y/decision.json'],
+  ['decision', 'git restore --source=HEAD~3 autopilot/g-y/decision.json'],
+  ['decision', 'mv /tmp/decision.json autopilot/g-y/.'],
+  ['runlog', 'cd autopilot && echo x >> g-y/run-log.jsonl'],
+  ['decision', 'pushd autopilot/g-y && cp /tmp/x decision.json'],
+  ['runlog', 'cd autopilot && git checkout HEAD~3 -- g-y/run-log.jsonl'],
+];
+
+test('review 2: every named input is refused inside a run, naming its rule; the unknown target is S2', () => {
+  for (const [rules, line, ctx] of REVIEW2) {
+    const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+    assert.equal(v.allow, false, line);
+    assert.ok(rules.includes(v.stop?.rule), `${line}: ${v.stop?.rule}`);
+  }
+  const v = inRunGuard(ENGINE, () => G.agentGuardDecision('git push origin "$BRANCH"'));
+  assert.equal(v.stop.trigger, 'push target unknown');
+  assert.match(v.message, /write the branch name out/);
+  for (const line of ['echo sk-live-abc123 > .env', 'cp mytoken .env']) {
+    const t = inRunGuard(ENGINE, () => G.agentGuardDecision(line)).stop.trigger;
+    for (const bad of ['sk-live', 'abc123', 'mytoken', '.env']) assert.ok(!t.includes(bad), `${line}: ${t}`);
+  }
+  assert.equal(S.maskTrigger('echo sk-live-abc123 > .env'), 'echo … [masked]');
+  assert.equal(S.maskTrigger('cp mytoken .env'), 'cp … [masked]');
+  assert.equal(S.maskTrigger('KEY=x gh secret list'), 'gh secret list … [masked]');
+  assert.equal(S.maskTrigger('/usr/bin/glab variable set X v'), 'glab variable set … [masked]');
+  // Not stopped: work in the session's own tree, and a branch called autopilot.
+  for (const ok of ['git checkout feat/autopilot', 'git restore cli/x.mjs', 'git push origin feat/x', 'cd autopilot && cat g-y/run-log.jsonl']) {
+    assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision(ok)).allow, true, ok);
+  }
+});
+
+test('review 2: TC-52 still holds for these inputs outside a run', () => {
+  for (const [, line] of REVIEW2) assert.equal(G.agentGuardDecision(line).stop, undefined, line);
+});
+
+test('review 2: putting back or writing a record file by git or a relative path is refused, in a run or not', () => {
+  for (const [kind, line] of RECORD_WRITES2) {
+    for (const ctx of [null, ENGINE]) {
+      const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+      assert.equal(v.allow, false, line);
+      assert.match(v.message, kind === 'decision' ? /choice/ : /run log/, line);
+    }
+  }
+});
+
+test('review 2: the run-log lock lives in the git common dir; a fresh lock is never broken; the wait outlasts the stale age', () => {
+  assert.ok(R.LOCK_WAIT_MS > R.LOCK_STALE_MS);
+  const { T, product } = runProduct();
+  try {
+    const lock = R.runLogLockPath(product, 'G-x');
+    assert.equal(path.dirname(fs.realpathSync(path.dirname(lock))), fs.realpathSync(product), 'in <product>/.git');
+    assert.equal(path.basename(path.dirname(lock)), '.git');
+    R.appendRunLog(product, 'G-x', { type: 'notice', channel: 'log', ref: 'W1' }, { now: NOW });
+    assert.deepEqual(fs.readdirSync(path.join(product, 'autopilot', 'G-x')), ['run-log.jsonl']);
+    // A fresh lock held by someone else: a waiter waits, then gives up; the lock is untouched.
+    fs.writeFileSync(lock, 'someone');
+    assert.throws(() => R.withRunLogLock(product, 'G-x', () => 1, { waitMs: 30 }), /locked/);
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'someone');
+    // A holder whose lock was replaced does not remove the new one.
+    fs.rmSync(lock);
+    R.withRunLogLock(product, 'G-x', () => { fs.writeFileSync(lock, 'other'); });
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'other');
+    fs.rmSync(lock);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
