@@ -1560,7 +1560,7 @@ async function main() {
     }
     case 'auto': {
       // EP-autopilot: hidden. Every action but `stop` refuses while the lock is off (cli/auto.mjs).
-      result = commands.runAuto(o.dir, o._[1], { json: !!o.json });
+      result = commands.runAuto(o.dir, o._[1], { json: !!o.json, reason: o.reason ?? null, clear: !!o.clear, today });
       break;
     }
     case 'reports': {
