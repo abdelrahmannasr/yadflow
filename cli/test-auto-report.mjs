@@ -641,3 +641,117 @@ test('pageScript: the page imports only the model, once; the model imports nothi
   assert.ok(script.includes('const Model = __yadModel;'));
   assert.equal(/<\/script/i.test(script), false);
 });
+
+// ---- T07: `yad auto plan … --html` saves the report ------------------------------------------------------------
+
+const A = await import('./auto.mjs');
+const L = await import('./auto/lock.mjs');
+const lib = await import('./lib.mjs');
+const { execFileSync } = await import('node:child_process');
+const NOW = Date.parse('2026-12-16T09:00:00Z');
+
+// A temp git Product with the Autopilot lock on (flag, env, token in its own home), the engine repo connected, the
+// worked example's calibration, a reports folder of its own, and a fake platform that answers only the 9 issues.
+function lockedProduct() {
+  const T = tmp();
+  const root = path.join(T, 'product'), home = path.join(T, 'home'), reports = path.join(T, 'reports');
+  fs.mkdirSync(path.join(root, '.sdlc'), { recursive: true });
+  execFileSync('git', ['init', '-q', root]);
+  put(path.join(root, '.sdlc', 'product.json'), { name: 'Orchard', platform: 'github', git_url: 'git@github.com:acme/product.git', autopilot: true });
+  put(path.join(root, '.sdlc', 'repos.json'), { repos: [{ name: 'engine', platform: 'github', git_url: 'git@github.com:acme/engine.git' }] });
+  put(path.join(root, 'autopilot', 'calibration.json'), fixture('calibration.json'));
+  put(L.tokenPath(home), '');
+  const env = { PATH: process.env.PATH, HOME: home, YAD_PLATFORM_LOGIN: '0', YAD_AUTOPILOT: '1', [RD.REPORTS_ENV]: reports };
+  const issues = fixture('engine-nine.json').issues;
+  const ok = (body) => ({ ok: true, code: 0, stdout: JSON.stringify(body), stderr: '' });
+  const runner = (cmd, args = [], opts) => {
+    if (cmd === 'git') return lib.run(cmd, args, opts);
+    if (cmd === 'which' || cmd === 'where' || args[0] === 'auth') return ok({});
+    const m = /^repos\/acme\/engine\/issues\/(\d+)$/.exec(args[3] ?? '');
+    if (cmd === 'gh' && args[0] === 'api' && m && issues[m[1]]) return ok({ number: Number(m[1]), title: 'x', body: '', state: 'open', html_url: 'https://github.com/acme/engine/issues/1', labels: issues[m[1]].labels.map((name) => ({ name })), assignees: [] });
+    return { ok: false, code: 1, stdout: '', stderr: `unexpected ${cmd} ${args.join(' ')}` };
+  };
+  return { T, root, home, env, reports, runner, done: () => fs.rmSync(T, { recursive: true, force: true }) };
+}
+// One call, its console lines and (with json) its parsed answer.
+function said(fn, json = false) {
+  const out = [], keep = { log: console.log, error: console.error };
+  const before = process.exitCode;
+  process.exitCode = 0;
+  console.log = (x) => out.push(String(x));
+  console.error = (x) => out.push(String(x));
+  if (json) lib.beginJSON('auto');
+  try { fn(); } finally { console.log = keep.log; console.error = keep.error; if (json) lib.endJSON(); }
+  const exit = process.exitCode;
+  process.exitCode = before;
+  return { out, exit, answer: json ? JSON.parse(out.join('\n')) : null };
+}
+const planHtml = (s, o = {}) => said(() => A.runAuto(s.root, 'plan', { arg: NINE, id: 'G-engine-nine', html: true, env: s.env, home: s.home, runner: s.runner, now: NOW, ...o }), o.json);
+
+test('plan --html: the report is saved as autopilot-plan, the answer\'s report is its path, and reports list shows it', () => {
+  const s = lockedProduct();
+  try {
+    const { answer } = planHtml(s, { json: true });
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    assert.equal(path.dirname(answer.report), path.join(s.reports, 'autopilot-plan'));
+    assert.equal(answer.warnings.length, 0, JSON.stringify(answer.warnings));
+    const html = fs.readFileSync(answer.report, 'utf8');
+    const data = dataOf(html);
+    assert.equal(data.planSha, answer.planSha);
+    assert.equal(M.sha256(fs.readFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json'), 'utf8')), data.planSha);
+    assert.equal(M.stableStringify(data.plan), fs.readFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json'), 'utf8'), 'the page holds the recorded plan');
+    assert.ok(moduleOf(html).startsWith(MODEL_BYTES));
+    const list = RD.listReports(s.root, { env: s.env });
+    assert.deepEqual(list.entries.map((e) => [e.kind, e.scope, e.state]), [['autopilot-plan', 'G-engine-nine', answer.planSha.slice(0, 12)]]);
+    // Nothing of the report is in the Product: the record only.
+    assert.equal(fs.readdirSync(s.root).includes('product--reports'), false);
+    // The terminal: the design's lines, with the report's path.
+    const t = planHtml(s);
+    const line = t.out.find((l) => l.startsWith('  report: '));
+    assert.ok(line && line.slice(10).startsWith(path.join(s.reports, 'autopilot-plan') + path.sep) && fs.existsSync(line.slice(10)), t.out.join('\n'));
+    assert.ok(t.out.some((l) => /^ {2}next: yad auto choose G-engine-nine --track autopilot\|classic \(you run it\)$/.test(l)));
+    // Without --html, no report.
+    assert.equal(said(() => A.runAuto(s.root, 'plan', { arg: NINE, id: 'G-engine-nine', env: s.env, home: s.home, runner: s.runner, now: NOW, json: true }), true).answer.report, null);
+  } finally { s.done(); }
+});
+
+test('plan --html while stopped and after a choice: the page carries the stop and the recorded choice', () => {
+  const s = lockedProduct();
+  try {
+    const first = planHtml(s, { json: true }).answer;
+    said(() => A.runAuto(s.root, 'choose', { arg: 'G-engine-nine', track: 'classic', env: s.env, home: s.home, runner: s.runner, now: NOW, json: true }), true);
+    fs.writeFileSync(L.stopFilePath(s.root), JSON.stringify({ on: true, reason: 'checking the report', date: '2026-12-16' }));
+    const { answer } = planHtml(s, { json: true });
+    assert.equal(answer.stopped, true);
+    assert.notEqual(answer.report, first.report, 'a new report, the old one kept');
+    const data = dataOf(fs.readFileSync(answer.report, 'utf8'));
+    assert.deepEqual(data.stop, { stopped: true, source: 'file', reason: 'checking the report', date: '2026-12-16' });
+    assert.equal(data.decision.track, 'classic');
+    assert.equal(data.decision.planSha, data.planSha);
+    const p = domOf(fs.readFileSync(answer.report, 'utf8'));
+    PG.start(p, winOf());
+    assert.match(p.getElementById('report-states').textContent, /Autopilot is stopped on this clone\..*Chosen: classic/);
+    assert.match(p.getElementById('choose-body').textContent, /^Recorded: classic/);
+  } finally { s.done(); }
+});
+
+test('plan --html: a reports folder that cannot be written is a warning and report null; the record is still written', () => {
+  const s = lockedProduct();
+  try {
+    fs.writeFileSync(s.reports, 'a file, not a folder');
+    const { answer } = planHtml(s, { json: true });
+    assert.equal(answer.ok, true);
+    assert.equal(answer.report, null);
+    assert.ok(answer.warnings.some((w) => /^the HTML report was not saved: /.test(w)), JSON.stringify(answer.warnings));
+    assert.ok(fs.existsSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json')));
+  } finally { s.done(); }
+});
+
+test('the lock off: plan --html is refused and no report is made', () => {
+  const s = lockedProduct();
+  try {
+    const { answer } = planHtml(s, { json: true, env: { ...s.env, YAD_AUTOPILOT: '0' } });
+    assert.equal(answer.code, 'YAD-AUTO-LOCKED');
+    assert.equal(fs.existsSync(s.reports), false);
+  } finally { s.done(); }
+});
