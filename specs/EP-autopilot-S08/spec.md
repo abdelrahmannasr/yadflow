@@ -144,6 +144,26 @@ to start on an unsafe setup, and every stop or warning must reach the owner with
   command.
 - **R20. The preflight:** no code repo checked fails `checks-required`.
 
+## Review round 2 (2026-12-16)
+
+- **R21. S2 and other work trees.** A line with `-C`, `--git-dir`, `--work-tree`, `GIT_DIR=`, `GIT_WORK_TREE=`,
+  `git worktree` or `git symbolic-ref` makes the branch unknown, as R16's `checkout`/`switch` do. A push word built
+  at run time (`git push origin "$BRANCH"`) is S2 (not S1), in every repo, with the trigger `push target unknown`;
+  the refusal asks for the branch name written out.
+- **R22. Masking, tighter (the owner's decision, R15).** `maskTrigger` keeps the program name (the first word that
+  is not a setting, by its last path part) and only words from a fixed list of subcommand words (`secret`, `auth`,
+  `variable`, `api`, `login`, `logout`, `refresh`, `status`, `token`, `set`, `list`, `delete`, `remove`, `adduser`),
+  at most two, then `… [masked]`. `echo sk-… > .env` → `echo … [masked]`; `cp mytoken .env` → `cp … [masked]`.
+- **R23. Putting back a record file is a write (always on):** `git checkout [<ref>] [--] <path>` and `git restore
+  [--source=<ref>] <path>` of a run log, a decision, or a folder that holds them (`autopilot/`, `autopilot/g-y`); a
+  copy or move into `autopilot/g-y/.`; and, on a line that enters `autopilot/` with `cd` or `pushd`, a redirect,
+  writer or git restore naming a record file by a relative name. The ref of `git checkout` (its first word without
+  `--`) is not read as a path, so a branch called `…/autopilot` passes.
+- **R24. The lock, safer.** The lock file is outside the committed folder: `<git common dir>/yad-autopilot-runlog-
+  <goal-id>.lock` (or the temp folder for a folder in no git repo). The wait (15 s) is longer than the stale age
+  (10 s). A stale lock is renamed away first and put back if it turns out fresh; a holder removes only a lock that
+  still holds its own token.
+
 ## Open points
 
 1. **S4 and the risk map's tags.** `.sdlc/risk-map` holds levels only (`high`, `medium`, `low`), never topic tags
@@ -158,6 +178,12 @@ to start on an unsafe setup, and every stop or warning must reach the owner with
 4. **"The stop's own notice"** is read as: while stopped, a notice for a `stop` record still goes out; warnings
    are held.
 5. **The trigger may hold a secret.** Closed by the owner on 2026-12-16: S4 triggers are masked (R15).
+7. **Known limits, for the runner epic (not fixed here).** The guard reads text, so the runner must also check the
+   result after each act (the diff and the remote refs). Not caught today: a mirror push set through
+   `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*`, `--config-env`, or `git remote add --mirror`; a ref deleted through
+   `gh api graphql` (`deleteRef`); `wrangler … -r` (the short flag is not confirmed); writes into `autopilot/`
+   through `tar`, `unzip`, `rsync` to a folder, or `node -e`; `git restore .`/`git checkout .`/`git stash` that put
+   back the whole tree; and a stale lock taken over in the moment between its rename and its put-back.
 6. **Rebase of a pushed branch:** the hook asks git whether the branch has an upstream; when it cannot tell, the
    rebase fires S1 (the safe side).
 
@@ -235,4 +261,17 @@ preflight, and their tests pass.
 
 **Done when:** R19 and R20 hold, every input the review named is a must-refuse test in a run, TC-52 still passes,
 and the full suite passes.
+
+## T13 — review 2: the command rules and the guard
+
+**Files:** `cli/auto/stops.mjs`, `cli/agent-guard.mjs`
+
+**Done when:** R21, R22 and R23 hold.
+
+## T14 — review 2: the lock, and the review's tests
+
+**Files:** `cli/auto/record.mjs`, `cli/test-auto-stops.mjs`
+
+**Done when:** R24 holds, every input of review 2 is a must-refuse test in a run, TC-52 still passes, and the full
+suite passes.
 <!-- /yad:tasks -->
