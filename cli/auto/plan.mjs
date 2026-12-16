@@ -14,6 +14,8 @@ import { buildInputs, readPlanLimits, checkProposals, unknownAccepts } from './i
 import { goalIdOk, recordDir, pagePath, writePlanRecord, writeDecision, readPlanRecord, readRunLog } from './record.mjs';
 import { CHECK_IDS } from './stops.mjs';
 import { CALIBRATION_FILE } from './calibrate.mjs';
+import { saveReportPage } from './report.mjs';
+import { stopState } from './lock.mjs';
 import path from 'node:path';
 
 export const TRACKS = Object.freeze(['autopilot', 'classic']);
@@ -134,14 +136,22 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
   const planSha = sha256(planText);
   const before = readPlanRecord(root, goalId);
   if (before?.decision && before.decision.planSha !== planSha) warnings.push(`the choice recorded for ${goalId} was for another plan (${String(before.decision.planSha).slice(0, 12)}): choose again for this one`);
-  if (html) warnings.push('the HTML report comes with EP-autopilot-S06: no report was built');
   const goalRecord = { goalId, source: read.source, refs: read.items.map(({ ref, repo, type, priority, unclear }) => ({ ref, repo, type, priority, unclear })), readAt: new Date(now).toISOString() };
   writePlanRecord(root, goalId, { goal: goalRecord, inputsText, planText, page: linkPage({ goalId, source: read.source, items: read.items.length, unclear: read.unclear, planSha, inputsSha }) });
+  // EP-autopilot-S06: the offline report, from the record just written, saved in the local reports folder. A save
+  // that fails is a warning: the record is written all the same.
+  let report = null;
+  if (html) {
+    const saved = saveReportPage(root, { goalId, source: read.source, items: read.items.length, inputs: JSON.parse(inputsText), plan: JSON.parse(planText), planSha, inputsSha, decision: before?.decision ?? null },
+      { stop: stopState(root), env, at: new Date(now) });
+    if (saved.problem) warnings.push(`the HTML report was not saved: ${saved.problem}`);
+    else { report = saved.file; warnings.push(...saved.warnings); }
+  }
   const answer = {
     goalId, source: read.source, items: read.items.length, unclear: read.unclear,
     overrides: inputs.overrides, inputsSha, planSha,
     formulaVersion: result.formulaVersion, calibrationVersion: result.calibrationVersion,
-    scenarios: result.scenarios, tracks: result.tracks, report: null, record: recordDir(goalId),
+    scenarios: result.scenarios, tracks: result.tracks, report, record: recordDir(goalId),
     ...(stopped === undefined ? {} : { stopped }),
   };
   if (json) { emitJSON({ ok: true, ...answer, warnings }); return answer; }

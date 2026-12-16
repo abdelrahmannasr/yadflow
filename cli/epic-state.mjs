@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { isPlainObject, readJSON, readJSONStrict, writeJSON, fileSha, forTerminal } from './lib.mjs';
 import { err } from './errors.mjs';
+import { actorBlock } from './auto/actor.mjs';
 import {
   ADVANCE_FROM_AUTOMATION, AUTOMATION_FROM_ADVANCE, DRIVER_FROM_ASSISTANCE, epicFiles, mirrorDrift, preferring,
   productDrift, PROJECT_FILES, SCHEMA_VERSION, stepAdvance,
@@ -1932,7 +1933,7 @@ function closeAuthorStep(state, reviewStep, closed = null) {
 // earlier value in the record's `amended` list.
 export const CLOSED_VIA = ['merge', 'approved', 'review-passed', 'review-opened', 'repair', 'auto', 'agent', 'human'];
 
-export const closingRecord = ({ by = null, date = null, via, pr = null, commit = null, hash = null, mergedBy = null, run = null, waived = null, capped = null } = {}) => ({
+export const closingRecord = ({ by = null, date = null, via, pr = null, commit = null, hash = null, mergedBy = null, run = null, waived = null, capped = null, actor = null } = {}) => ({
   by: by || null,
   date: date || null,
   via,
@@ -1943,6 +1944,9 @@ export const closingRecord = ({ by = null, date = null, via, pr = null, commit =
   ...(run ? { run } : {}),
   ...(waived ? { waived } : {}),
   ...(isPlainObject(capped) ? { capped } : {}),
+  // EP-autopilot-S09: an agent's act on Autopilot. Only a whole block is recorded (`actorBlock`); a closing
+  // without one is a person's, as before, and is written byte for byte as before.
+  ...(actorBlock(actor) ? { actor: actorBlock(actor) } : {}),
 });
 
 function stampClosed(step, closed) {

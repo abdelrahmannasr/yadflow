@@ -35,6 +35,7 @@ import { readLabels, createLabel } from './issues.mjs';
 import { prTarget } from './pr-list.mjs';
 import { configuredGitUrl } from './protection.mjs';
 import { inboxReady, inboxBlock, reviewMessage } from './inbox.mjs';
+import { autopilotFacts, prActor } from './auto/actor.mjs';
 
 // Who WRITES a closing record (E18): the platform login, else the raw git user.name, else null
 // (`actorName`). On CI that is usually the bot's git name — a job token cannot read `/user`. Best-effort,
@@ -673,7 +674,7 @@ function stageIndexIfClean(root, git, commits = null) {
   return !git('diff', '--cached', '--quiet', '--', INDEX_FILE).ok;
 }
 
-export async function gateSync(root, { epic, artifact, today, reader = readPr, finder = findPrForBranch, branchOf = prBranch, poster = postComment, number = null, local = false, dryRun = false, headCount = null, probe = null, newest = newestPrNumber, contentAt = headContentHash } = {}) {
+export async function gateSync(root, { epic, artifact, today, reader = readPr, finder = findPrForBranch, branchOf = prBranch, poster = postComment, number = null, local = false, dryRun = false, headCount = null, probe = null, newest = newestPrNumber, contentAt = headContentHash, autopilot = autopilotFacts } = {}) {
   const { productConfig } = loadProduct(root);
   if (!productConfig?.platform) { warn(`no Product platform configured (${settingsEditHint(root)}) — local gate, nothing to sync`); return { epic, synced: 0, advanced: 0, written: false, gates: [] }; }
   const platform = productConfig.platform;
@@ -953,6 +954,17 @@ export async function gateSync(root, { epic, artifact, today, reader = readPr, f
       // without this record nothing could ever clear "changed after its review", and `yad foundation publish`
       // would refuse for good. Bound to what the PR/MR merged (`approvedHash`), never to the default branch
       // as it stands: an edit merged after this review is not covered by it. Not on a read-only run.
+      // EP-autopilot-S09: a merge closed this step, and the read of its Autopilot marker failed then (or the marker
+      // came later). Asked again on each sweep while the step's own closing has no actor; it only ever adds one,
+      // never changes an actor already recorded, and only on the PR/MR that closed the step.
+      const closedHere = isPlainObject(step.closed) && step.closed.via === 'merge' && !('actor' in step.closed) && Number(step.closed.pr) === Number(pr.number);
+      if (!readOnly && pull.merged && productConfig.autopilot === true && closedHere) {
+        const actor = autopilotActor(autopilot, { platform, root, step, number: pr.number, mergedBy: pull.mergedBy });
+        if (actor) {
+          step.closed = { ...step.closed, actor };
+          info(`${step.id}: PR #${pr.number} carries an Autopilot marker — its closing is now recorded as the agent's act`);
+        }
+      }
       const rereviewed = !readOnly && solo && epic === FOUNDATION_EPIC && stepStatus(step) === 'done' && !!pull.merged && pred.passed
         && typeof approvedHash === 'string' && approvedHash !== NOTHING_AT_HEAD
         && recordSoloRereview(state, step.id, {
@@ -976,6 +988,10 @@ export async function gateSync(root, { epic, artifact, today, reader = readPr, f
         for (const m of pred.missing) hand(`recorded gap: ${m}`);
       }
     } else if (pred.passed) {
+      // EP-autopilot-S09 (architecture flow 5): a merged PR/MR with the `autopilot` label and the marker comment
+      // closes the step as the agent's act. Asked only on a Product whose settings turn Autopilot on (the
+      // lock's committed part, which CI can read), and only on a run that writes: elsewhere nothing changes.
+      const actor = !readOnly && pull.merged && productConfig.autopilot === true ? autopilotActor(autopilot, { platform, root, step, number: pr.number, mergedBy: pull.mergedBy }) : null;
       // The merge is the close (E18): its date, not the day this sweep happened to run, when the platform
       // says so.
       state = advanceState(state, step, {
@@ -988,6 +1004,7 @@ export async function gateSync(root, { epic, artifact, today, reader = readPr, f
         // (`rule: 'count'`): not in solo mode, and not on a skipped or inherited step that passed by its
         // shortcut — nothing was asked there, so nothing was lowered.
         capped: pred.rule === 'count' && pred.cap?.capped ? { needed: pred.gateRule.needed, to: pred.cap.to, active: pred.cap.active } : null,
+        actor,
       });
       advanced++;
       ok(`gate PASSED — ${step.id} → done; next: ${state.currentStep}`);
@@ -1049,6 +1066,18 @@ export async function gateSync(root, { epic, artifact, today, reader = readPr, f
   // one allowlisted commit it makes on a merge — and never in its read-only pre-merge run.
   if (local) refreshIndexAfterWrite(root, productConfig);
   return { epic, synced, advanced, written: true, currentStep: state.currentStep ?? null, gates };
+}
+
+// EP-autopilot-S09 (architecture flow 5): the actor a merged PR/MR's Autopilot label and marker give, or null.
+// Each thing that cannot be copied whole is said as a warning; a marker by anyone but the PR's author or merger
+// is left out and said too. Never throws, and never changes the exit code.
+function autopilotActor(autopilot, { platform, root, step, number, mergedBy }) {
+  let facts;
+  try { facts = autopilot(platform, number, { cwd: root }); } catch (e) { facts = { ok: false, reason: e.message }; }
+  const said = facts?.ok ? prActor(facts, { mergedBy }) : { actor: null, ignored: 0, warning: `its labels and comments could not be read (${String(facts?.reason ?? 'no answer').split('\n')[0]})` };
+  if (said.ignored) warn(forTerminal(`${step.id}: PR #${number} — ${said.ignored} yad-autopilot marker(s) by someone other than its author or merger left out`));
+  if (said.warning) warn(forTerminal(`${step.id}: PR #${number} — ${said.warning}; recorded as a person's act, no actor copied`));
+  return said.actor;
 }
 
 // `yad gate ci` — the self-sufficient entry point Product CI calls on platform events. Path B: CI
@@ -1120,7 +1149,7 @@ export function convertProductLevel(root, productConfig, { git = (...a) => run('
   }
 }
 
-export async function gateCi(root, { branch, pr, merged = false, today, push = true, reader = readPr, branchOf = prBranch, newest = newestPrNumber, contentAt = headContentHash, facts = requestFacts, mergedNumbers = mergedRequestNumbers } = {}) {
+export async function gateCi(root, { branch, pr, merged = false, today, push = true, reader = readPr, branchOf = prBranch, newest = newestPrNumber, contentAt = headContentHash, facts = requestFacts, mergedNumbers = mergedRequestNumbers, autopilot = autopilotFacts } = {}) {
   const { productConfig } = loadProduct(root);
   if (!productConfig?.platform) { warn(`no Product platform configured (${settingsEditHint(root)}) — nothing to sync`); return { synced: 0, committed: false, pushed: false }; }
   const git = (...args) => run('git', args, { cwd: root });
@@ -1346,7 +1375,7 @@ export async function gateCi(root, { branch, pr, merged = false, today, push = t
     try {
       // A branch event that is not a merge can never advance (the predicate requires merged), so it
       // is read-only under Path B — run it as a dry sync that persists nothing to the working tree.
-      const r = await gateSync(root, { epic: job.epic, artifact: job.artifact, today, reader, dryRun: !!branch && !merged, headCount: sweepCount, newest, contentAt });
+      const r = await gateSync(root, { epic: job.epic, artifact: job.artifact, today, reader, dryRun: !!branch && !merged, headCount: sweepCount, newest, contentAt, autopilot });
       synced += r.synced;
       // When the step actually ADVANCED (the merge phase, or a swept merge the schedule observed),
       // reflect it in the artifact frontmatter (draft → approved). Keyed off the advance, not the
