@@ -96,3 +96,63 @@ export function readRunLog(root, goalId) {
   }
   return out;
 }
+
+// EP-autopilot-S08 — the run-log append (contract: Events, `run-log.jsonl`). Every line of a goal's run log is
+// written here, by yad only (the guard and the file-edit hook refuse an agent's write of the file). This epic
+// writes three record types; the runner's `step` and `summary` records come in the next epic (architecture D10),
+// so they are refused here.
+export const RUN_LOG_TYPES = Object.freeze(['warning', 'stop', 'notice']);
+export const NOTICE_CHANNELS = Object.freeze(['terminal', 'log', 'desktop']);
+// The longest trigger kept: a command or a path list, cut so a long line does not fill the log.
+export const TRIGGER_MAX = 200;
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const runIdOk = (id) => typeof id === 'string' && RUN_ID.test(id);
+const wholeOrNa = (v) => (Number.isSafeInteger(v) && v >= 0) || v === 'not available';
+
+// The record as it is written, or a reason it is refused (a string).
+function runLogRecord(rec) {
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return 'not an object';
+  if (!RUN_LOG_TYPES.includes(rec.type)) return `type ${JSON.stringify(rec.type)} is not written in this epic (${RUN_LOG_TYPES.join(', ')})`;
+  if (rec.type === 'warning') {
+    if (!/^W[1-3]$/.test(rec.rule)) return 'a warning needs rule W1-W3';
+    if (!wholeOrNa(rec.measured) || !wholeOrNa(rec.planned)) return 'a warning needs whole-number measured and planned';
+    return { type: 'warning', rule: rec.rule, measured: rec.measured, planned: rec.planned };
+  }
+  if (rec.type === 'stop') {
+    if (!/^stop-[1-9][0-9]*$/.test(rec.id)) return 'a stop needs an id stop-<n>';
+    if (!/^S[1-9]$/.test(rec.rule)) return 'a stop needs rule S1-S9';
+    if (typeof rec.trigger !== 'string' && !(Array.isArray(rec.trigger) && rec.trigger.every((p) => typeof p === 'string'))) return 'a stop needs a trigger (the command or the paths)';
+    if (!wholeOrNa(rec.costSoFar) || !wholeOrNa(rec.timeSoFar)) return 'a stop needs whole-number costSoFar and timeSoFar';
+    if (rec.run !== undefined && rec.run !== null && !runIdOk(rec.run)) return 'a stop\'s run is not a run id';
+    if (rec.step !== undefined && rec.step !== null && typeof rec.step !== 'string') return 'a stop\'s step is not text';
+    const trigger = typeof rec.trigger === 'string' ? rec.trigger.slice(0, TRIGGER_MAX) : rec.trigger.slice(0, 50).map((p) => p.slice(0, TRIGGER_MAX));
+    return { type: 'stop', id: rec.id, rule: rec.rule, ...(rec.run ? { run: rec.run } : {}), ...(rec.step ? { step: rec.step.slice(0, 64) } : {}),
+      trigger, costSoFar: rec.costSoFar, timeSoFar: rec.timeSoFar };
+  }
+  if (!NOTICE_CHANNELS.includes(rec.channel)) return `a notice needs a channel (${NOTICE_CHANNELS.join(', ')})`;
+  if (typeof rec.ref !== 'string' || !/^(?:stop-[1-9][0-9]*|W[1-3])$/.test(rec.ref)) return 'a notice needs a ref (a stop id or a warning rule)';
+  return { type: 'notice', channel: rec.channel, ref: rec.ref };
+}
+
+// Append one record to `autopilot/<goal-id>/run-log.jsonl`, with `t` (UTC, from `now`) and `goalId` first. The
+// file is written again whole, atomically, through writeAutopilotFile. → the record as written.
+export function appendRunLog(root, goalId, record, { now = Date.now() } = {}) {
+  must(goalId);
+  const rec = runLogRecord(record);
+  if (typeof rec === 'string') throw new Error(`record: run-log: ${rec}`);
+  const line = { t: new Date(now).toISOString(), goalId, ...rec };
+  const rel = `${recordDir(goalId)}/${RECORD_FILES.runLog}`;
+  const was = readText(root, rel) ?? '';
+  writeAutopilotFile(root, rel, `${was}${was && !was.endsWith('\n') ? '\n' : ''}${JSON.stringify(line)}\n`);
+  return line;
+}
+
+// The id the next stop of a goal takes: `stop-<n>`, one more than the highest already in its run log.
+export function nextStopId(records = []) {
+  let n = 0;
+  for (const r of records) {
+    const m = r?.type === 'stop' && typeof r.id === 'string' ? /^stop-([1-9][0-9]*)$/.exec(r.id) : null;
+    if (m) n = Math.max(n, Number(m[1]));
+  }
+  return `stop-${n + 1}`;
+}

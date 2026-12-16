@@ -4,12 +4,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 process.env.YAD_NO_UPDATE_NOTIFIER = '1';
 process.env.YAD_PLATFORM_LOGIN = '0';
 process.env.YAD_CAPTURE = '0';
 
 const S = await import('./auto/stops.mjs');
+const R = await import('./auto/record.mjs');
+
+const tmp = (name = 'yad-stops-') => fs.mkdtempSync(path.join(os.tmpdir(), name));
+const NOW = Date.UTC(2026, 11, 16, 9, 0, 0);
 
 const ids = (list) => list.map((x) => x.id);
 // A command view as the guard builds it, for the table's own tests (the guard's tests go through the real parser).
@@ -195,3 +201,52 @@ test('isSecretFile: the secret file names, and not their look-alikes', () => {
   for (const p of ['env.md', 'a/b.mjs', 'keys.md', 'my-secrets.md', 'docs/']) assert.equal(S.isSecretFile(p), false, p);
 });
 
+
+// ---- T03: the run-log append -----------------------------------------------------------------------------
+
+test('appendRunLog: warning, stop and notice records, each with t and goalId, one JSON line each', () => {
+  const T = tmp();
+  try {
+    const w = R.appendRunLog(T, 'G-x', { type: 'warning', rule: 'W1', measured: 1_000_000, planned: 1_000_000 }, { now: NOW });
+    assert.deepEqual(w, { t: '2026-12-16T09:00:00.000Z', goalId: 'G-x', type: 'warning', rule: 'W1', measured: 1_000_000, planned: 1_000_000 });
+    const s = R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-1', rule: 'S1', run: 'r1', step: 'implement', trigger: 'x'.repeat(500), costSoFar: 5, timeSoFar: 2, extra: 'dropped' }, { now: NOW });
+    assert.equal(s.trigger.length, R.TRIGGER_MAX);
+    assert.equal(s.extra, undefined);
+    R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-2', rule: 'S5', trigger: ['checks/x.sh'], costSoFar: 'not available', timeSoFar: 0 }, { now: NOW });
+    R.appendRunLog(T, 'G-x', { type: 'notice', channel: 'log', ref: 'stop-1' }, { now: NOW });
+    const text = fs.readFileSync(path.join(T, 'autopilot', 'G-x', 'run-log.jsonl'), 'utf8');
+    assert.equal(text.split('\n').length, 5);
+    assert.ok(text.endsWith('\n'));
+    const recs = R.readRunLog(T, 'G-x');
+    assert.deepEqual(recs.map((r) => r.type), ['warning', 'stop', 'stop', 'notice']);
+    assert.equal(R.nextStopId(recs), 'stop-3');
+    assert.equal(R.nextStopId([]), 'stop-1');
+    assert.equal(R.nextStopId([{ type: 'stop', id: 'stop-9' }, { type: 'stop', id: 'bad' }, null]), 'stop-10');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-56: no summary record is written in this epic; a bad record or goal id is refused and nothing is written', () => {
+  const T = tmp();
+  try {
+    const bad = [
+      { type: 'summary', rule: 'Σ1', what: 'x' },
+      { type: 'step', step: 'implement' },
+      { type: 'warning', rule: 'W4', measured: 1, planned: 1 },
+      { type: 'warning', rule: 'W1', measured: 1.5, planned: 1 },
+      { type: 'stop', id: 'x', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0 },
+      { type: 'stop', id: 'stop-1', rule: 'W1', trigger: 'x', costSoFar: 0, timeSoFar: 0 },
+      { type: 'stop', id: 'stop-1', rule: 'S1', costSoFar: 0, timeSoFar: 0 },
+      { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: -1, timeSoFar: 0 },
+      { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0, run: '../x' },
+      { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0, step: 7 },
+      { type: 'notice', channel: 'slack', ref: 'stop-1' },
+      { type: 'notice', channel: 'log', ref: 'some issue title' },
+      null, [],
+    ];
+    for (const b of bad) assert.throws(() => R.appendRunLog(T, 'G-x', b, { now: NOW }), /record: run-log/, JSON.stringify(b));
+    assert.throws(() => R.appendRunLog(T, '../x', { type: 'notice', channel: 'log', ref: 'W1' }), /not a goal id/);
+    assert.equal(fs.existsSync(path.join(T, 'autopilot')), false);
+    assert.equal(R.runIdOk('r-1.a_b'), true);
+    assert.equal(R.runIdOk('a/b'), false);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
