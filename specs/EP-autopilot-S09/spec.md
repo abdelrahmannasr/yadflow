@@ -64,6 +64,8 @@ take the block, makes gate-sync copy it from a merged Autopilot PR, and makes `y
    that a misorder among the three is still refused with `Autopilot-Run` present, and that `Autopilot-Run`
    alone out of place passes. Checking its place too would be a gate change for every team and a contract
    change.
+   **Settled (owner, 2026-12-16):** follow the contract. `Autopilot-Run` is accepted anywhere in the trailer
+   block, and TC-61's wording is changed in the coming change epic.
 2. **How a Build close gets its actor.** The contract names no flag, so none is added: `actor` is a
    function option of the Build writers, for the runner epic.
 3. **gate-sync needs the Product flag.** The actor is copied only when `.sdlc/product.json` says
