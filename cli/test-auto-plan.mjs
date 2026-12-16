@@ -90,3 +90,21 @@ test('record: a linked folder on the way is refused, so a write never lands wher
     assert.deepEqual(tree(elsewhere), []);
   } finally { fs.rmSync(T, { recursive: true, force: true }); fs.rmSync(elsewhere, { recursive: true, force: true }); }
 });
+
+// ---- T03: the calibration goes through the same writer ---------------------------------------------------
+
+test('record: yad auto calibrate\'s file is written through record.mjs, in the same stable form', { skip: process.platform === 'win32' }, async () => {
+  const { writeCalibration, CALIBRATION_FILE } = await import('./auto/calibrate.mjs');
+  const T = tmp();
+  const elsewhere = tmp('yad-plan-elsewhere-');
+  try {
+    const cal = { tokens: { b: 1, a: 2 }, calibrationVersion: 1 };
+    assert.equal(writeCalibration(T, cal), CALIBRATION_FILE);
+    assert.equal(fs.readFileSync(path.join(T, CALIBRATION_FILE), 'utf8'), stableStringify(cal));
+    // A linked autopilot/ folder is refused by the one writer.
+    fs.rmSync(path.join(T, 'autopilot'), { recursive: true });
+    fs.symlinkSync(elsewhere, path.join(T, 'autopilot'));
+    assert.throws(() => writeCalibration(T, cal));
+    assert.deepEqual(tree(elsewhere), []);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); fs.rmSync(elsewhere, { recursive: true, force: true }); }
+});
