@@ -461,7 +461,7 @@ test('TC-39: the tracks are compared on time, cost and risk; a dot selects an op
   dot.focus();
   dot.dispatchEvent(ev('keydown', { key: 'Enter' }));
   assert.equal(p.api.state.selected, plain.id);
-  assert.match(p.text('choose-body'), new RegExp(`--scenario ${data.plan.tracks.autopilot.balanced.replace(/\//g, '\\/')}`));
+  assert.match(p.text('choose-body'), new RegExp(`--scenario ${data.plan.tracks.autopilot.balanced.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}`));
   assert.match(p.text('choose-body'), /is not a named scenario, so the Autopilot command uses balanced/);
   assert.match(p.text('gantt'), /keeps a timeline only for the named scenarios/);
   assert.equal(p.doc.activeElement.getAttribute('data-id'), plain.id, 'focus returns to the dot');
@@ -585,7 +585,7 @@ const moduleOf = (html) => between(html, '<script type="module">', '</script>');
 const dataOf = (html) => JSON.parse(between(html, `<script type="application/json" id="${RP.DATA_ID}">`, '</script>'));
 const asModule = (text) => import(`data:text/javascript;base64,${Buffer.from(text).toString('base64')}`);
 // The markup without the text of its scripts and styles.
-const markup = (html) => html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '<script></script>').replace(/<style>[\s\S]*?<\/style>/g, '<style></style>');
+const markup = (html) => html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '<script></script>').replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '<style></style>');
 
 test('TC-37: the page inlines the same bytes of model.mjs, and its plan() gives the full output Node gives', async () => {
   const data = pageData();
