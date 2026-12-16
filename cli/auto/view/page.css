@@ -383,3 +383,5 @@ section > h2 { margin-bottom: 16px; }
 .hero .na, .hand-facts .na { color: var(--night-muted); }
 .cmd .code { font: 700 0.8rem var(--mono); color: var(--text); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+/* A goal is often a long list of refs with no space in it: it wraps inside the masthead. */
+.meta, .stamp dd { overflow-wrap: anywhere; }
