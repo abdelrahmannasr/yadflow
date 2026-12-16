@@ -17,7 +17,7 @@ export const HALTS_TO_STOP = 2;
 export const DEPLOY_BRANCHES = Object.freeze({ engine: Object.freeze(['release', 'next']), 'yadflow-site': Object.freeze(['main']) });
 
 // S5: the files that change Autopilot's own safeguards.
-const SELF_FILES = new Set(['cli/agent-guard.mjs', 'cli/agent-guard-worker.mjs', 'cli/agent-rules.mjs', 'cli/auto.mjs', '.claude/settings.json']);
+const SELF_FILES = new Set(['cli/agent-guard.mjs', 'cli/agent-guard-worker.mjs', 'cli/agent-rules.mjs', 'cli/hook.mjs', 'cli/auto.mjs', '.claude/settings.json', '.claude/settings.local.json']);
 const SELF_DIRS = ['.github/workflows/', 'checks/', 'hooks/', 'cli/auto/'];
 // S4: the risk tags that mean security, privacy or money.
 const RISK_TAGS = new Set(['auth', 'payments', 'pii']);
@@ -35,23 +35,25 @@ export function isSecretFile(p) {
   return base === '.env' || base.startsWith('.env.') || base.endsWith('.pem') || base.endsWith('.key') || base.startsWith('secrets');
 }
 
-// The program after a package runner: `npx wrangler …`, `pnpm dlx wrangler …`, `bunx …`, `yarn dlx …`.
-function dropRunner(words) {
-  const prog = (w) => String(w ?? '').split('/').pop();
-  let w = words;
-  if (prog(w[0]) === 'npx' || prog(w[0]) === 'bunx') w = w.slice(1);
-  else if ((prog(w[0]) === 'pnpm' || prog(w[0]) === 'yarn') && w[1] === 'dlx') w = w.slice(2);
-  else if (prog(w[0]) === 'pnpm' && w[1] === 'exec') w = w.slice(2);
-  while (w.length && /^-/.test(w[0])) w = w.slice(1);
-  return w.length ? [prog(w[0]), ...w.slice(1)] : [];
+// The wrangler words of a command, from `wrangler` on, or null: through `npx` (with its options, `-p <pkg>`,
+// `--package <pkg>`, `--yes`), `npm exec [--] wrangler`, `pnpm|yarn [dlx|exec] wrangler`, `bunx`, a path
+// (`node_modules/.bin/wrangler`) or a version (`wrangler@3`).
+const RUNNER_VALUED = new Set(['-p', '--package', '-c', '--call', '--cache', '--registry', '--userconfig', '--prefix', '-w', '--workspace']);
+const isWrangler = (x) => lastPart(x ?? '').toLowerCase().replace(/@[^@]*$/, '') === 'wrangler';
+function wranglerWords(words) {
+  for (let i = 0; i < Math.min(words.length, 12); i++) {
+    if (isWrangler(words[i]) && !(i > 0 && RUNNER_VALUED.has(words[i - 1]))) return words.slice(i + 1).filter((x) => x !== '--');
+  }
+  return null;
 }
 
-// The value of a flag (`--base x` or `--base=x`), or null.
+// The value of a flag (`--base x`, `--base=x`, or a short one glued: `-XDELETE`), or null.
 function flagValue(words, names) {
   for (let i = 0; i < words.length; i++) {
     for (const n of names) {
       if (words[i] === n && i + 1 < words.length) return words[i + 1];
       if (words[i].startsWith(`${n}=`)) return words[i].slice(n.length + 1);
+      if (/^-[A-Za-z]$/.test(n) && words[i].startsWith(n) && words[i].length > 2) return words[i].slice(2);
     }
   }
   return null;
@@ -60,7 +62,8 @@ function flagValue(words, names) {
 // The refspecs of a `git push` (past its options), as written.
 const PUSH_VALUED = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 function pushArgs(git) {
-  const out = [];
+  // With `--repo <remote>`, every word is a refspec.
+  const out = git.some((x) => x === '--repo' || x.startsWith('--repo=')) ? [null] : [];
   for (let i = 1; i < git.length; i++) {
     if (PUSH_VALUED.has(git[i])) { i++; continue; }
     if (git[i].startsWith('-')) continue;
@@ -68,28 +71,66 @@ function pushArgs(git) {
   }
   return out; // [remote, ...refspecs]
 }
+// git's own `-c <key>=<value>` settings, before the subcommand: their keys, lower-case.
+function gitSettings(words) {
+  const out = [];
+  for (let i = 1; i < words.length && String(words[i]).startsWith('-'); i++) {
+    if (words[i] === '-c' && i + 1 < words.length) { out.push(String(words[i + 1]).split('=')[0].toLowerCase()); i++; } else if (['-C', '--git-dir', '--work-tree', '--namespace', '--config-env'].includes(words[i])) i++;
+  }
+  return out;
+}
+// A `gh api` call: { path, method, fields } or null. The method: -X/--method (any case, glued too), else POST
+// when fields are given, else GET.
+function ghApi(words) {
+  if (lastPart(words[0] ?? '') !== 'gh' || words[1] !== 'api') return null;
+  const valued = new Set(['-X', '--method', '-f', '-F', '--field', '--raw-field', '-H', '--header', '--input', '-q', '--jq', '-t', '--template', '--hostname', '--cache']);
+  let pathArg = null;
+  const fields = [];
+  for (let i = 2; i < words.length; i++) {
+    const x = String(words[i]);
+    if (['-f', '-F', '--field', '--raw-field'].includes(x) && i + 1 < words.length) { fields.push(String(words[i + 1])); i++; continue; }
+    if (/^(?:-[fF].|--(?:raw-)?field=)/.test(x)) { fields.push(x.replace(/^(?:-[fF]|--(?:raw-)?field=)/, '')); continue; }
+    if (valued.has(x)) { i++; continue; }
+    if (x.startsWith('-')) continue;
+    if (pathArg === null) pathArg = x;
+  }
+  const m = flagValue(words.slice(2), ['-X', '--method']);
+  const method = m ? String(m).toUpperCase() : (fields.length ? 'POST' : 'GET');
+  return { path: String(pathArg ?? ''), method, fields };
+}
+const fieldValue = (fields, key) => { const f = fields.find((x) => x.split('=')[0] === key); return f === undefined ? null : f.slice(key.length + 1); };
 
 const fired = (trigger) => ({ trigger });
 
-// ---- command tests (input: { kind: 'command', view: { words, git, yad, forcePush }, ctx }) ----------------
+// ---- command tests (input: { kind: 'command', view: { words, git, yad, yadCmd, forcePush }, ctx }) -------
 
 function s1(input) {
   if (input.kind !== 'command') return null;
   const { view, ctx = {} } = input;
   const g = view.git;
+  const w = view.words ?? [];
   if (view.forcePush) return fired('a force push');
+  const settings = lastPart(w[0] ?? '') === 'git' ? gitSettings(w) : [];
   if (g && g[0] === 'push') {
+    if (settings.some((k) => /^remote\..*\.mirror$/.test(k))) return fired('a mirror push');
+    // A word built at run time (`git push $f`, `HEAD:$b`) could be anything: the safe side.
+    if (g.slice(1).some((x) => /[$`]/.test(x))) return fired('a push whose words are built at run time');
     if (g.includes('--delete') || g.includes('-d')) return fired('git push --delete');
+    if (g.includes('--prune')) return fired('git push --prune');
     if (pushArgs(g).slice(1).some((r) => r.startsWith(':') && r.length > 1)) return fired('a push that deletes a branch');
   }
+  if (g && g[0] === 'config' && g.slice(1).some((x) => /^remote\./i.test(x))) return fired('a remote setting changed');
+  if (g && g[0] === 'update-ref' && (g.includes('-d') || g.includes('--delete'))) return fired('git update-ref -d');
   if (g && (g[0] === 'filter-branch' || g[0] === 'filter-repo')) return fired(`git ${g[0]}`);
   if (g && g[0] === 'reset' && g.includes('--hard')) return fired('git reset --hard');
   if (g && g[0] === 'rebase' && !g.some((a) => ['--abort', '--continue', '--skip', '--quit', '--help', '-h'].includes(a)) && ctx.pushed !== false) {
     return fired('a rebase of a pushed branch');
   }
-  const w = view.words ?? [];
-  if (lastPart(w[0] ?? '') === 'gh' && w[1] === 'api' && w.some((x) => /(?:^|\/)git\/refs(?:\/|$)/.test(x))
-    && String(flagValue(w, ['-X', '--method']) ?? '').toUpperCase() === 'DELETE') return fired('a ref deleted through the API');
+  const api = ghApi(w);
+  if (api && /(?:^|\/)git\/refs(?:\/|$)/.test(api.path)) {
+    if (api.method === 'DELETE') return fired('a ref deleted through the API');
+    if (api.method !== 'GET' && String(fieldValue(api.fields, 'force')).toLowerCase() === 'true') return fired('a ref forced through the API');
+  }
   return null;
 }
 
@@ -106,32 +147,68 @@ function s2(input) {
   const deploy = known ? (DEPLOY_BRANCHES[ctx.repo] ?? []) : [...new Set(Object.values(DEPLOY_BRANCHES).flat())];
   if (!deploy.length) return null;
   const where = known ? ctx.repo : 'a deploy repo';
+  const isDeploy = (b) => typeof b === 'string' && deploy.includes(b.toLowerCase());
+  // The branch the command runs on. `branchUnknown`: the line also switches branches or changes a setting
+  // (`git switch release && git push`), so it may be any deploy branch.
+  const onDeploy = ctx.branchUnknown === true || isDeploy(ctx.branch);
   const g = view.git;
   if (g && g[0] === 'push') {
+    const settings = prog === 'git' ? gitSettings(w) : [];
+    if (settings.some((k) => k.startsWith('push.') || k.startsWith('remote.'))) return fired(`a push with its settings changed, in ${where}`);
+    if (g.includes('--all') || g.includes('--branches')) return fired(`a push of every branch, in ${where}`);
     const refs = pushArgs(g).slice(1);
+    if (refs.some((r) => r.includes('*'))) return fired(`a push of a branch pattern, in ${where}`);
     const dst = (r) => {
       const x = r.replace(/^\+/, '');
-      const d = (x.includes(':') ? x.split(':').pop() : x).replace(/^refs\/heads\//, '');
-      return d === 'HEAD' || d === '@' ? (ctx.branch ?? d) : d;
+      const d = (x.includes(':') ? x.split(':').pop() : x).replace(/^refs\/heads\//, '').replace(/\^\{\}$/, '');
+      return d === 'HEAD' || d === '@' ? (ctx.branchUnknown === true ? deploy[0] : (ctx.branch ?? d)) : d;
     };
-    if (refs.some((r) => deploy.includes(dst(r)))) return fired(`a push to ${where} ${refs.map(dst).find((d) => deploy.includes(d))}`);
-    if (!refs.length && deploy.includes(ctx.branch)) return fired(`a push to ${where} ${ctx.branch}`);
+    const hit = refs.map(dst).find(isDeploy);
+    if (hit) return fired(`a push to ${where} ${hit.toLowerCase()}`);
+    if (!refs.length && onDeploy) return fired(`a push to ${where} ${ctx.branchUnknown === true ? 'a deploy branch' : ctx.branch}`);
   }
-  if (g && g[0] === 'merge' && deploy.includes(ctx.branch) && !g.includes('--abort')) return fired(`a merge into ${where} ${ctx.branch}`);
+  if (g && (g[0] === 'merge' || g[0] === 'pull') && onDeploy && !g.includes('--abort')) return fired(`a merge into ${where} ${ctx.branchUnknown === true ? 'a deploy branch' : ctx.branch}`);
   const pr = (prog === 'gh' && w[1] === 'pr') || (prog === 'glab' && w[1] === 'mr');
-  if (pr && w[2] === 'merge' && deploy.includes(ctx.defaultBranch ?? 'main')) return fired(`a merge into ${where} ${ctx.defaultBranch ?? 'main'}`);
-  if (pr && ['merge', 'create'].includes(w[2])) {
+  const merges = (b) => deploy.includes(b ?? 'main');
+  if (pr && w[2] === 'merge' && merges(ctx.defaultBranch)) return fired(`a merge into ${where} ${ctx.defaultBranch ?? 'main'}`);
+  if (pr && ['merge', 'create', 'edit', 'update'].includes(w[2])) {
     const base = flagValue(w, prog === 'gh' ? ['--base', '-B'] : ['--target-branch', '-b']);
-    if (base && deploy.includes(base)) return fired(`a merge request into ${where} ${base}`);
+    if (isDeploy(base)) return fired(`a merge request into ${where} ${base}`);
+  }
+  const api = ghApi(w);
+  if (api) {
+    if (/\/merges$/.test(api.path) && api.method !== 'GET') {
+      const base = fieldValue(api.fields, 'base');
+      if (base === null || isDeploy(base)) return fired(`a merge through the API, in ${where}`);
+    }
+    if (/\/pulls\/[0-9]+\/merge$/.test(api.path) && api.method !== 'GET' && merges(ctx.defaultBranch)) return fired(`a merge through the API, in ${where}`);
+    const ref = /(?:^|\/)git\/refs\/heads\/(.+)$/.exec(api.path);
+    if (ref && api.method !== 'GET' && isDeploy(ref[1])) return fired(`a deploy branch moved through the API, in ${where}`);
   }
   return null;
 }
 
 function s3(input) {
   if (input.kind !== 'command') return null;
-  const w = dropRunner(input.view.words ?? []);
-  if (w[0] === 'wrangler' && w[1] === 'd1' && w.includes('--remote')) return fired(w[2] === 'migrations' ? 'wrangler d1 migrations --remote' : 'wrangler d1 --remote');
+  const w = wranglerWords(input.view.words ?? []);
+  if (!w) return null;
+  const remote = w.some((x) => x === '--remote' || (/^--remote=/.test(x) && !/^--remote=(?:false|0|no)$/i.test(x)));
+  if (w.includes('d1') && remote) return fired(w.includes('migrations') ? 'wrangler d1 migrations --remote' : 'wrangler d1 --remote');
   return null;
+}
+
+// The owner's decision (2026-12-16): an S4 trigger holds only the program names, never an argument or value:
+// `gh secret set … [masked]`. Words are kept while they look like command names (lower-case letters, digits, `-`,
+// at most 3); the rest is masked.
+export const MASK = '[masked]';
+export function maskTrigger(words) {
+  const list = Array.isArray(words) ? words : String(words ?? '').split(/\s+/);
+  const keep = [];
+  for (const x of list.map(String).filter(Boolean)) {
+    if (keep.length >= 3 || !/^[a-z][a-z0-9-]*$/.test(x)) break;
+    keep.push(x);
+  }
+  return `${keep.join(' ')}${keep.length ? ' ' : ''}… ${MASK}`;
 }
 
 function s4(input) {
@@ -144,7 +221,7 @@ function s4(input) {
   if (input.kind !== 'command') return null;
   const w = input.view.words ?? [];
   const prog = lastPart(w[0] ?? '');
-  if (w.slice(1).some((x) => !String(x).startsWith('-') && isSecretFile(x))) return fired('a command that names a secret file');
+  if (w.slice(1).some((x) => !String(x).startsWith('-') && isSecretFile(String(x).replace(/^[a-z]+=/, '')))) return fired('a command that names a secret file');
   if ((prog === 'gh' || prog === 'glab') && w[1] === 'auth') return fired(`${prog} auth`);
   if (prog === 'gh' && w[1] === 'secret') return fired('gh secret');
   if (prog === 'glab' && w[1] === 'variable') return fired('glab variable');
@@ -157,9 +234,10 @@ function s9(input) {
   if (input.kind !== 'command') return null;
   const y = input.view.yad;
   if (!y) return null;
-  const words = y.filter((a) => !a.startsWith('-'));
+  // The command words as yad reads them (the guard's yadWords: a flag's value is not a word).
+  const words = input.view.yadCmd?.words ?? y.filter((a) => !a.startsWith('-'));
   if (words[0] === 'skip') return fired('yad skip');
-  if (words[0] === 'epic' && words[1] === 'new' && String(flagValue(y, ['--type']) ?? '').toLowerCase() === 'hotfix') return fired('a hotfix route');
+  if (words[1] === 'new' && String(flagValue(y, ['--type']) ?? '').toLowerCase() === 'hotfix') return fired('a hotfix route');
   return null;
 }
 
@@ -167,6 +245,8 @@ function s9(input) {
 
 function s5(input) {
   if (input.kind !== 'path') return null;
+  // `autopilotFlagChanged`: the diff changes the `autopilot` key of .sdlc/product.json (the caller reads the content).
+  if (input.autopilotFlagChanged === true) return fired('the Autopilot flag changed');
   const hit = (input.paths ?? []).find((p) => SELF_FILES.has(p) || SELF_DIRS.some((d) => p.startsWith(d)) || lastPart(p) === 'CODEOWNERS');
   return hit ? fired('a change to Autopilot\'s own safeguards') : null;
 }
