@@ -542,3 +542,102 @@ test('the page helpers: formats, words and ranges', () => {
   assert.equal(PG.editable({ value: { vendor: 'x', input: 1 }, status: 'published' }), false);
   assert.equal(PG.editable({ value: { a: 1, m: 2, b: 3 }, status: 'measured' }), true);
 });
+
+// ---- T06: the report builder (TC-37, TC-38) ---------------------------------------------------------------------
+
+const RP = await import('./auto/report.mjs');
+const { createHash } = await import('node:crypto');
+const MODEL_BYTES = fs.readFileSync(new URL('./auto/model.mjs', import.meta.url), 'utf8');
+const record = (data) => ({ goalId: data.goalId, source: data.source, items: data.items, inputs: data.inputs, plan: data.plan, planSha: data.planSha, inputsSha: data.inputsSha, decision: data.decision });
+const between = (html, open, close) => { const a = html.indexOf(open); return a < 0 ? null : html.slice(a + open.length, html.indexOf(close, a + open.length)); };
+const moduleOf = (html) => between(html, '<script type="module">', '</script>');
+const dataOf = (html) => JSON.parse(between(html, `<script type="application/json" id="${RP.DATA_ID}">`, '</script>'));
+const asModule = (text) => import(`data:text/javascript;base64,${Buffer.from(text).toString('base64')}`);
+// The markup without the text of its scripts and styles.
+const markup = (html) => html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '<script></script>').replace(/<style>[\s\S]*?<\/style>/g, '<style></style>');
+
+test('TC-37: the page inlines the same bytes of model.mjs, and its plan() gives the full output Node gives', async () => {
+  const data = pageData();
+  const html = RP.reportHtml(record(data), { stop: data.stop });
+  const script = moduleOf(html);
+  assert.ok(script.startsWith(MODEL_BYTES), 'the script starts with model.mjs, byte for byte');
+  assert.equal(script.slice(MODEL_BYTES.length, MODEL_BYTES.length + RP.MODEL_LINE.length + 2), `\n${RP.MODEL_LINE}\n`);
+  // The model as the page holds it, run in Node on the page's own inputs.
+  const inPage = await asModule(script.slice(0, MODEL_BYTES.length));
+  const pageInputs = dataOf(html).inputs;
+  const pagePlan = inPage.stableStringify(inPage.plan(pageInputs));
+  assert.equal(pagePlan, M.stableStringify(M.plan(data.inputs)), 'the full output is the same');
+  assert.equal(inPage.sha256(pagePlan), data.planSha);
+  assert.deepEqual(dataOf(html).plan, data.plan);
+  // And on edited inputs too (what the page runs after an edit).
+  const edited = JSON.parse(JSON.stringify(pageInputs));
+  edited.durations.taskWork.value = { a: 20, m: 60, b: 600 };
+  assert.equal(inPage.stableStringify(inPage.plan(edited)), M.stableStringify(M.plan(edited)));
+});
+
+test('TC-37: the whole inlined script runs: in Node it draws nothing; on a DOM it draws the page from its own data', async () => {
+  const data = pageData();
+  const html = RP.reportHtml(record(data), { stop: data.stop });
+  await asModule(`${moduleOf(html)}\n// node, no document`);
+  const doc = domOf(html);
+  const win = winOf();
+  const keep = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = doc; globalThis.window = win;
+  try { await asModule(`${moduleOf(html)}\n// on the test DOM`); } finally { globalThis.document = keep.document; globalThis.window = keep.window; }
+  assert.equal(doc.getElementById('hand-h').textContent, 'Autopilot saves 18.4 of your 23 actions. The time stays about the same.');
+  assert.equal(doc.querySelectorAll('#trade circle').length, data.plan.scenarios.length);
+  assert.match(html, /<title>Autopilot plan · G-engine-nine<\/title>/);
+});
+
+test('TC-38: a hash-based CSP, no external URL, no inline style attribute or handler; the same record gives the same page', () => {
+  const p = brandProduct(FERN, FERN_FILES);
+  try {
+    const data = pageData();
+    const brandCss = B.brandForPage(p.root, 'auto').css;
+    const html = RP.reportHtml(record(data), { stop: data.stop, brandCss });
+    assert.equal(RP.reportHtml(record(data), { stop: data.stop, brandCss }), html, 'deterministic');
+    const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)[1];
+    const b64h = (s) => createHash('sha256').update(s, 'utf8').digest('base64');
+    assert.ok(csp.includes(`script-src 'sha256-${b64h(moduleOf(html))}'`));
+    assert.ok(csp.includes(`style-src 'sha256-${b64h(between(html, '<style>', '</style>'))}'`));
+    assert.match(csp, /default-src 'none'/);
+    assert.equal(/unsafe-inline|unsafe-eval|https?:|connect-src (?!'none')/.test(csp), false, csp);
+    const m = markup(html);
+    assert.equal(/<link\b/i.test(m), false, 'no <link>');
+    assert.equal(/<script\b[^>]*\bsrc=/i.test(html), false, 'no <script src>');
+    assert.equal(/\sstyle\s*=/i.test(m), false, 'no style attribute');
+    assert.equal(/\son[a-z]+\s*=/i.test(m), false, 'no inline handler');
+    assert.equal(/\s(?:src|href|srcset|action|xlink:href)\s*=\s*"(?!#)/i.test(m), false, 'no resource link: only #section links');
+    const css = between(html, '<style>', '</style>');
+    assert.equal(/@import/i.test(css), false);
+    for (const u of css.matchAll(/url\(\s*"?([^")]*)/g)) assert.match(u[1], /^data:/, u[1]);
+    assert.ok(css.includes('--brand-mark-night:url("data:image/svg+xml'), 'the brand\'s night mark');
+    assert.ok(css.includes(B.PAGE_MAPS.auto), 'the auto page map');
+    // The eleven regions, each with its id.
+    for (const id of REGIONS) assert.equal(m.split(`id="${id}"`).length, 2, id);
+    // The data block holds no clock value.
+    assert.deepEqual(Object.keys(dataOf(html)).sort(), ['decision', 'goalId', 'inputs', 'inputsSha', 'items', 'plan', 'planSha', 'source', 'stop']);
+  } finally { p.done(); }
+});
+
+test('TC-38: saved as an autopilot-plan report, listed by the reports folder', () => {
+  const root = tmp();
+  const dir = path.join(root, 'reports');
+  try {
+    const data = pageData();
+    const saved = RP.saveReportPage(root, record(data), { stop: data.stop, env: { [RD.REPORTS_ENV]: dir }, at: new Date(2026, 11, 16, 9, 0) });
+    assert.equal(saved.problem, undefined);
+    assert.equal(path.basename(saved.file), `2026-12-16-0900--autopilot-plan--g-engine-nine--${data.planSha.slice(0, 12)}.html`);
+    const list = RD.listReports(root, { env: { [RD.REPORTS_ENV]: dir } });
+    assert.deepEqual(list.entries.map((e) => [e.kind, e.scope, e.command]), [['autopilot-plan', 'G-engine-nine', 'auto plan --html']]);
+    assert.ok(fs.readFileSync(saved.file, 'utf8').startsWith('<!DOCTYPE html>'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('pageScript: the page imports only the model, once; the model imports nothing', () => {
+  const script = RP.pageScript();
+  assert.equal(script.includes(RP.PAGE_IMPORT), false);
+  assert.equal((script.match(/^import /gm) || []).length, 0);
+  assert.ok(script.includes('const Model = __yadModel;'));
+  assert.equal(/<\/script/i.test(script), false);
+});
