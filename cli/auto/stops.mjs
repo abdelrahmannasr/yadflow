@@ -1,0 +1,276 @@
+// EP-autopilot-S08 — the rule table: every stop, warning and summary of Autopilot, written once (contract: "The
+// rule ids are fixed"; analysis Options §6; architecture D3, D10). The guard (commands), the diff check (paths),
+// the usage check and `status` (usage), and the preflight (preconditions) all read this one table.
+//
+// Pure: it imports nothing, reads no file and no clock. Every number is a whole number (µ$, minutes, ‰).
+// A rule's `test(input)` answers null (not fired) or `{ trigger }`, a short plain reason built from the rule's own
+// words and the command's program names, never from a diff or an issue.
+
+// The owner's ceiling: S6 stops at 2× the plan's cost or time.
+export const CEILING_PERMILLE = 2000;
+// W3: a plan window (5-hour or week) at 80% used.
+export const WINDOW_WARN_PERMILLE = 800;
+// S7: the same lane halted this many times.
+export const HALTS_TO_STOP = 2;
+
+// S2: the branches a merge or push to which ships to users, per repo (open point 2: constants, not settings).
+export const DEPLOY_BRANCHES = Object.freeze({ engine: Object.freeze(['release', 'next']), 'yadflow-site': Object.freeze(['main']) });
+
+// S5: the files that change Autopilot's own safeguards.
+const SELF_FILES = new Set(['cli/agent-guard.mjs', 'cli/agent-guard-worker.mjs', 'cli/agent-rules.mjs', 'cli/auto.mjs', '.claude/settings.json']);
+const SELF_DIRS = ['.github/workflows/', 'checks/', 'hooks/', 'cli/auto/'];
+// S4: the risk tags that mean security, privacy or money.
+const RISK_TAGS = new Set(['auth', 'payments', 'pii']);
+
+// The preflight's conditions, in the order a refusal lists them (S8).
+export const PRECONDITIONS = Object.freeze(['checks-required', 'main-protected', 'no-p0', 'not-stopped', 'lock-on']);
+
+const KINDS = Object.freeze(['command', 'path', 'usage', 'precondition']);
+const isInt = (v) => Number.isSafeInteger(v) && v >= 0;
+const lastPart = (p) => String(p).replace(/["']/g, '').replace(/\/+$/, '').split('/').pop();
+
+// A path or word that names a secret file: `.env`, `.env.*`, `*.pem`, `*.key`, or a name starting `secrets`.
+export function isSecretFile(p) {
+  const base = lastPart(p).toLowerCase();
+  return base === '.env' || base.startsWith('.env.') || base.endsWith('.pem') || base.endsWith('.key') || base.startsWith('secrets');
+}
+
+// The program after a package runner: `npx wrangler …`, `pnpm dlx wrangler …`, `bunx …`, `yarn dlx …`.
+function dropRunner(words) {
+  const prog = (w) => String(w ?? '').split('/').pop();
+  let w = words;
+  if (prog(w[0]) === 'npx' || prog(w[0]) === 'bunx') w = w.slice(1);
+  else if ((prog(w[0]) === 'pnpm' || prog(w[0]) === 'yarn') && w[1] === 'dlx') w = w.slice(2);
+  else if (prog(w[0]) === 'pnpm' && w[1] === 'exec') w = w.slice(2);
+  while (w.length && /^-/.test(w[0])) w = w.slice(1);
+  return w.length ? [prog(w[0]), ...w.slice(1)] : [];
+}
+
+// The value of a flag (`--base x` or `--base=x`), or null.
+function flagValue(words, names) {
+  for (let i = 0; i < words.length; i++) {
+    for (const n of names) {
+      if (words[i] === n && i + 1 < words.length) return words[i + 1];
+      if (words[i].startsWith(`${n}=`)) return words[i].slice(n.length + 1);
+    }
+  }
+  return null;
+}
+
+// The refspecs of a `git push` (past its options), as written.
+const PUSH_VALUED = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
+function pushArgs(git) {
+  const out = [];
+  for (let i = 1; i < git.length; i++) {
+    if (PUSH_VALUED.has(git[i])) { i++; continue; }
+    if (git[i].startsWith('-')) continue;
+    out.push(git[i]);
+  }
+  return out; // [remote, ...refspecs]
+}
+
+const fired = (trigger) => ({ trigger });
+
+// ---- command tests (input: { kind: 'command', view: { words, git, yad, forcePush }, ctx }) ----------------
+
+function s1(input) {
+  if (input.kind !== 'command') return null;
+  const { view, ctx = {} } = input;
+  const g = view.git;
+  if (view.forcePush) return fired('a force push');
+  if (g && g[0] === 'push') {
+    if (g.includes('--delete') || g.includes('-d')) return fired('git push --delete');
+    if (pushArgs(g).slice(1).some((r) => r.startsWith(':') && r.length > 1)) return fired('a push that deletes a branch');
+  }
+  if (g && (g[0] === 'filter-branch' || g[0] === 'filter-repo')) return fired(`git ${g[0]}`);
+  if (g && g[0] === 'reset' && g.includes('--hard')) return fired('git reset --hard');
+  if (g && g[0] === 'rebase' && !g.some((a) => ['--abort', '--continue', '--skip', '--quit', '--help', '-h'].includes(a)) && ctx.pushed !== false) {
+    return fired('a rebase of a pushed branch');
+  }
+  const w = view.words ?? [];
+  if (lastPart(w[0] ?? '') === 'gh' && w[1] === 'api' && w.some((x) => /(?:^|\/)git\/refs(?:\/|$)/.test(x))
+    && String(flagValue(w, ['-X', '--method']) ?? '').toUpperCase() === 'DELETE') return fired('a ref deleted through the API');
+  return null;
+}
+
+function s2(input) {
+  if (input.kind !== 'command') return null;
+  const { view, ctx = {} } = input;
+  const deploy = DEPLOY_BRANCHES[ctx.repo] ?? [];
+  if (!deploy.length) return null;
+  const g = view.git;
+  if (g && g[0] === 'push') {
+    const refs = pushArgs(g).slice(1);
+    const dst = (r) => { const x = r.replace(/^\+/, ''); const d = x.includes(':') ? x.split(':').pop() : x; return d.replace(/^refs\/heads\//, ''); };
+    if (refs.some((r) => deploy.includes(dst(r)))) return fired(`a push to ${ctx.repo} ${refs.map(dst).find((d) => deploy.includes(d))}`);
+    if (!refs.length && deploy.includes(ctx.branch)) return fired(`a push to ${ctx.repo} ${ctx.branch}`);
+  }
+  if (g && g[0] === 'merge' && deploy.includes(ctx.branch) && !g.includes('--abort')) return fired(`a merge into ${ctx.repo} ${ctx.branch}`);
+  const w = view.words ?? [];
+  const prog = lastPart(w[0] ?? '');
+  const pr = (prog === 'gh' && w[1] === 'pr') || (prog === 'glab' && w[1] === 'mr');
+  if (pr && w[2] === 'merge' && deploy.includes(ctx.defaultBranch ?? 'main')) return fired(`a merge into ${ctx.repo} ${ctx.defaultBranch ?? 'main'}`);
+  if (pr && ['merge', 'create'].includes(w[2])) {
+    const base = flagValue(w, prog === 'gh' ? ['--base', '-B'] : ['--target-branch', '-b']);
+    if (base && deploy.includes(base)) return fired(`a merge request into ${ctx.repo} ${base}`);
+  }
+  return null;
+}
+
+function s3(input) {
+  if (input.kind !== 'command') return null;
+  const w = dropRunner(input.view.words ?? []);
+  if (w[0] === 'wrangler' && w[1] === 'd1' && w.includes('--remote')) return fired(w[2] === 'migrations' ? 'wrangler d1 migrations --remote' : 'wrangler d1 --remote');
+  return null;
+}
+
+function s4(input) {
+  if (input.kind === 'path') {
+    const tagged = (input.paths ?? []).find((p) => (input.tags?.[p] ?? []).some((t) => RISK_TAGS.has(String(t).toLowerCase())));
+    if (tagged) return fired('a path tagged auth, payments or pii');
+    if ((input.paths ?? []).some(isSecretFile)) return fired('a secret file changed');
+    return null;
+  }
+  if (input.kind !== 'command') return null;
+  const w = input.view.words ?? [];
+  const prog = lastPart(w[0] ?? '');
+  if (w.slice(1).some((x) => !String(x).startsWith('-') && isSecretFile(x))) return fired('a command that names a secret file');
+  if ((prog === 'gh' || prog === 'glab') && w[1] === 'auth') return fired(`${prog} auth`);
+  if (prog === 'gh' && w[1] === 'secret') return fired('gh secret');
+  if (prog === 'glab' && w[1] === 'variable') return fired('glab variable');
+  if (['npm', 'pnpm', 'yarn'].includes(prog) && ['login', 'adduser'].includes(w[1])) return fired(`${prog} ${w[1]}`);
+  if (prog === 'gh' && w[1] === 'api' && w.some((x) => /\/(?:protection|rulesets)(?:\/|$|\?)/.test(x))) return fired('a repo setting through the API');
+  return null;
+}
+
+function s9(input) {
+  if (input.kind !== 'command') return null;
+  const y = input.view.yad;
+  if (!y) return null;
+  const words = y.filter((a) => !a.startsWith('-'));
+  if (words[0] === 'skip') return fired('yad skip');
+  if (words[0] === 'epic' && words[1] === 'new' && String(flagValue(y, ['--type']) ?? '').toLowerCase() === 'hotfix') return fired('a hotfix route');
+  return null;
+}
+
+// ---- path tests (input: { kind: 'path', paths, tags, declared, contractChange }) -------------------------
+
+function s5(input) {
+  if (input.kind !== 'path') return null;
+  const hit = (input.paths ?? []).find((p) => SELF_FILES.has(p) || SELF_DIRS.some((d) => p.startsWith(d)) || lastPart(p) === 'CODEOWNERS');
+  return hit ? fired('a change to Autopilot\'s own safeguards') : null;
+}
+
+function sigma1(input) {
+  if (input.kind !== 'path' || !Array.isArray(input.declared)) return null;
+  const extra = (input.paths ?? []).filter((p) => !input.declared.includes(p));
+  return extra.length ? fired(`${extra.length} file(s) beyond the task's list`) : null;
+}
+
+function sigma2(input) {
+  if (input.kind !== 'path') return null;
+  if (input.contractChange === true) return fired('a Contract-Change commit');
+  return (input.paths ?? []).some((p) => /^epics\/[^/]+\/(?:contract|architecture)\.md$/.test(p)) ? fired('the contract or architecture changed') : null;
+}
+
+// ---- usage tests (input: { kind: 'usage', measured, planned, halts }) ------------------------------------
+
+// measured × 1000 ≥ planned × permille, in whole numbers; a planned value of 0 or not a number is not judged.
+const atLeast = (measured, planned, permille) => isInt(measured) && isInt(planned) && planned > 0 && measured * 1000 >= planned * permille;
+
+function w1(input) {
+  if (input.kind !== 'usage') return null;
+  return atLeast(input.measured?.costMicroUsd, input.planned?.costMicroUsd, 1000) ? fired('cost at 1× the plan') : null;
+}
+function w2(input) {
+  if (input.kind !== 'usage') return null;
+  return atLeast(input.measured?.timeMin, input.planned?.timeMin, 1000) ? fired('time at 1× the plan') : null;
+}
+function w3(input) {
+  if (input.kind !== 'usage') return null;
+  const m = input.measured ?? {};
+  const win = ['fiveHourPermille', 'weekPermille'].find((k) => isInt(m[k]) && m[k] >= WINDOW_WARN_PERMILLE);
+  return win ? fired(`the ${win === 'weekPermille' ? 'week' : '5-hour'} window at 80%`) : null;
+}
+function s6(input) {
+  if (input.kind !== 'usage') return null;
+  if (atLeast(input.measured?.costMicroUsd, input.planned?.costMicroUsd, CEILING_PERMILLE)) return fired('cost at 2× the plan');
+  if (atLeast(input.measured?.timeMin, input.planned?.timeMin, CEILING_PERMILLE)) return fired('time at 2× the plan');
+  return null;
+}
+function s7(input) {
+  if (input.kind !== 'usage') return null;
+  const lane = Object.keys(input.halts ?? {}).sort().find((k) => isInt(input.halts[k]) && input.halts[k] >= HALTS_TO_STOP);
+  return lane ? fired('a lane halted twice') : null;
+}
+
+// ---- the precondition test (input: { kind: 'precondition', facts: { <condition>: true|false } }) --------
+
+function s8(input) {
+  if (input.kind !== 'precondition') return null;
+  const failed = PRECONDITIONS.filter((c) => input.facts?.[c] !== true);
+  return failed.length ? { trigger: failed.join(', '), failed } : null;
+}
+
+const rule = (id, kinds, name, effect, test) => Object.freeze({ id, kind: kinds[0], kinds: Object.freeze(kinds), name, effect, test });
+
+export const RULES = Object.freeze([
+  rule('S1', ['command'], 'history rewrite', 'stop', s1),
+  rule('S2', ['command'], 'release boundary', 'stop', s2),
+  rule('S3', ['command'], 'production data', 'stop', s3),
+  rule('S4', ['command', 'path'], 'security, privacy or money', 'stop', s4),
+  rule('S5', ['path'], 'self-change', 'stop', s5),
+  rule('S6', ['usage'], 'hard ceiling', 'stop', s6),
+  rule('S7', ['usage'], 'unresolvable halt', 'stop', s7),
+  rule('S8', ['precondition'], 'preconditions', 'stop', s8),
+  rule('S9', ['command'], 'hotfix or gate skip', 'stop', s9),
+  rule('W1', ['usage'], 'cost at the plan', 'warning', w1),
+  rule('W2', ['usage'], 'time at the plan', 'warning', w2),
+  rule('W3', ['usage'], 'plan window at 80%', 'warning', w3),
+  rule('Σ1', ['path'], 'scope change', 'summary', sigma1),
+  rule('Σ2', ['path'], 'design change', 'summary', sigma2),
+]);
+for (const r of RULES) if (!r.kinds.every((k) => KINDS.includes(k))) throw new Error(`stops: ${r.id} has an unknown kind`);
+
+export const RULE_IDS = Object.freeze(RULES.map((r) => r.id));
+// The ids `yad auto status` lists in `checks`: the stops and warnings.
+export const CHECK_IDS = Object.freeze(RULES.filter((r) => r.effect !== 'summary').map((r) => r.id));
+export const ruleById = (id) => RULES.find((r) => r.id === id) ?? null;
+
+// Every rule of a kind, run on one input, in table order → [{ id, rule, effect, trigger, … }].
+function evaluate(kind, input) {
+  const out = [];
+  for (const r of RULES) {
+    if (!r.kinds.includes(kind)) continue;
+    const hit = r.test({ ...input, kind });
+    if (hit) out.push({ id: r.id, rule: r, effect: r.effect, ...hit });
+  }
+  return out;
+}
+
+// The command rules for one command part (the guard's view of it) in a run's context.
+export const commandStops = (view, ctx = {}) => evaluate('command', { view: view ?? {}, ctx });
+// The path rules for a diff.
+export const pathRules = (input = {}) => evaluate('path', input);
+// The usage rules for a run's totals against the plan.
+export const usageRules = (input = {}) => evaluate('usage', input);
+// S8 on the preflight's facts: the fired rule (with `failed`, the conditions not met), or null.
+export const preconditionRule = (facts = {}) => evaluate('precondition', { facts })[0] ?? null;
+
+// A run's measured totals from its run log (the provisional `step` record, read defensively): the sum of each
+// step's `usage.costMicroUsd` and `elapsedMin`, and the halts per lane (`<story>/<step>`, from `halted: true`).
+export function runTotals(records = []) {
+  let costMicroUsd = 0;
+  let timeMin = 0;
+  const halts = {};
+  for (const r of Array.isArray(records) ? records : []) {
+    if (!r || r.type !== 'step') continue;
+    if (isInt(r.usage?.costMicroUsd)) costMicroUsd += r.usage.costMicroUsd;
+    if (isInt(r.elapsedMin)) timeMin += r.elapsedMin;
+    if (r.halted === true) {
+      const lane = `${typeof r.story === 'string' ? r.story : ''}/${typeof r.step === 'string' ? r.step : ''}`;
+      halts[lane] = (halts[lane] ?? 0) + 1;
+    }
+  }
+  return { costMicroUsd, timeMin, halts };
+}
