@@ -39,13 +39,12 @@ export function acts(permille) {
 const line = (s) => `${span(s.timeMin)} · ${usd(s.costMicroUsd?.total)} · ${acts(s.ownerActionsPermille)} of your actions`;
 
 // ---- the goal id ------------------------------------------------------------------------------------------
-// `--id`, else `G-` and a slug of the goal: at most 64 characters; a longer one is cut and ends with 8 hex digits
-// of the goal's sha256, so two long goals never share an id.
+// `--id`, else `G-`, a slug of the goal, and ALWAYS the first 8 hex digits of the goal's sha256. The slug keeps only
+// a-z and 0-9, so two goals that differ only in what it drops (`phase:المرحلة الأولى` and `phase:المرحلة الثانية`,
+// `v1.0` and `v1-0`) would otherwise share an id; the hash keeps them apart. At most 64 characters.
 export function goalIdFor(source) {
   const slug = String(source).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'goal';
-  const id = `G-${slug}`;
-  if (id.length <= 64) return id;
-  return `${id.slice(0, 55).replace(/-+$/, '')}-${sha256(String(source)).slice(0, 8)}`;
+  return `${`G-${slug}`.slice(0, 55).replace(/-+$/, '')}-${sha256(String(source)).slice(0, 8)}`;
 }
 
 // The link page (D6): the goal, the plan's sha256 and the command that opens the report again. No date, so
@@ -109,6 +108,13 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
   const read = readGoal(root, goal, { env, runner });
   if (!read.ok) return refuseIntake(read, json);
   const goalId = id ?? goalIdFor(read.source);
+  // A goal id names one goal: planning another goal under it would overwrite that goal's record, and leave its
+  // choice pointing at a plan it was never made for.
+  const held = readPlanRecord(root, goalId)?.goal?.source;
+  if (typeof held === 'string' && held !== read.source) {
+    return refuse(`yad auto plan: ${goalId} is the record of another goal (${forTerminal(held)})`,
+      `plan this goal under its own id: --id G-<name>${id ? '' : ' (or remove the old record if it is no longer wanted)'}`, { code: null, json });
+  }
   const proposals = checkProposals(propose(read.items), read.items);
   const unknown = unknownAccepts(proposals, accept);
   if (unknown.length) {
@@ -155,6 +161,7 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
 export function runChoose(root, goalId, { track, scenario, json = false, env = process.env, runner = run, now = Date.now(), stopped } = {}) {
   const usage = 'usage: yad auto choose <goal-id> --track autopilot|classic [--scenario <id>]';
   if (typeof goalId !== 'string' || !goalId) return refuse('yad auto choose: name the goal id', usage, { code: null, json });
+  if (scenario === '' || scenario === true) return refuse('yad auto choose: --scenario needs an id', 'name one the plan names: its fastest, cheapest or balanced scenario (`yad auto status` shows the plan)', { code: null, json });
   if (!TRACKS.includes(track)) return refuse(`yad auto choose: --track must be autopilot or classic${track ? ` (got ${forTerminal(track)})` : ''}`, usage, { code: null, json });
   const rec = goalIdOk(goalId) ? readPlanRecord(root, goalId) : null;
   if (!rec) {

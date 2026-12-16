@@ -124,6 +124,9 @@ function nineItems() {
 }
 const NINE = 'issues:engine#730,engine#735,engine#772,engine#778,engine#780,engine#781,engine#784,engine#785,engine#788';
 const noInputsSha = (p) => { const o = JSON.parse(typeof p === 'string' ? p : stableStringify(p)); delete o.inputsSha; return o; };
+// The engine's golden plan, its inputsSha being the sha256 of the inputs.json that was written: the whole plan,
+// inputsSha included, is then compared field by field (open point 5).
+const goldenFor = (inputsText) => ({ ...JSON.parse(fs.readFileSync(new URL('./fixtures/autopilot/plan.json', import.meta.url), 'utf8')), inputsSha: hex(inputsText) });
 // The value inputs: every group the model reads through {value, status, source}.
 const VALUE_GROUPS = ['sizing', 'durations', 'rates', 'tokens', 'prices', 'resources'];
 function valueInputs(inputs) {
@@ -340,6 +343,13 @@ function answer(fn) {
   process.exitCode = before;
   return { ...JSON.parse(out.join('\n')), exit };
 }
+// A calibration change that changes the plan (the deploy wait), so a re-plan of the same goal has another sha.
+const shiftCalibration = (s) => {
+  const f = path.join(s.root, 'autopilot', 'calibration.json');
+  const cal = JSON.parse(fs.readFileSync(f, 'utf8'));
+  cal.deploy.merge_to_release_min.p50 += 100;
+  fs.writeFileSync(f, JSON.stringify(cal));
+};
 const planIt = (s, goal = NINE, o = {}) => answer(() => P.runPlan(s.root, goal, { id: 'G-engine-nine', json: true, env: s.env, home: s.home, runner: fakeRunner(s).runner, now: NOW, ...o }));
 const readRec = (s, f) => fs.readFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', f), 'utf8');
 const CONTRACT_PLAN_FIELDS = ['goalId', 'source', 'items', 'unclear', 'overrides', 'inputsSha', 'planSha', 'formulaVersion', 'calibrationVersion', 'scenarios', 'report', 'record'];
@@ -355,7 +365,7 @@ test('runPlan: the 9 issues → the four files, the plan of the worked example, 
     assert.deepEqual(tree(path.join(s.root, 'autopilot', 'G-engine-nine')), ['goal.json', 'inputs.json', 'plan.json']);
     assert.ok(fs.existsSync(path.join(s.root, 'docs', 'autopilot', 'G-engine-nine.md')));
     const planText = readRec(s, 'plan.json');
-    assert.deepEqual(noInputsSha(planText), noInputsSha(fs.readFileSync(new URL('./fixtures/autopilot/plan.json', import.meta.url), 'utf8')));
+    assert.deepEqual(JSON.parse(planText), goldenFor(readRec(s, 'inputs.json')), 'every field, inputsSha too');
     assert.equal(a.planSha, hex(planText));
     assert.equal(a.inputsSha, hex(readRec(s, 'inputs.json')));
     assert.equal(JSON.parse(planText).inputsSha, a.inputsSha, 'the model\'s inputsSha is the file\'s sha256');
@@ -430,9 +440,15 @@ test('runPlan: a proposed override is in the answer and not applied; --accept-ov
   } finally { s.done(); }
 });
 
-test('the goal id: --id, else G- and a slug of the goal, cut to 64 with a hash', () => {
-  assert.equal(P.goalIdFor('epic:EP-pay'), 'G-epic-ep-pay');
-  assert.equal(P.goalIdFor('!!!'), 'G-goal');
+test('the goal id: --id, else G-, a slug of the goal and always 8 hex of its sha256, at most 64', () => {
+  assert.match(P.goalIdFor('epic:EP-pay'), /^G-epic-ep-pay-[0-9a-f]{8}$/);
+  assert.match(P.goalIdFor('!!!'), /^G-goal-[0-9a-f]{8}$/);
+  // Goals that differ only in what the slug drops get their own ids.
+  for (const [a, b] of [['phase:المرحلة الأولى', 'phase:المرحلة الثانية'], ['gh-milestone:engine/v1.0', 'gh-milestone:engine/v1-0'], ['epic:EP-pay', 'epic:ep-pay']]) {
+    assert.notEqual(P.goalIdFor(a), P.goalIdFor(b), `${a} / ${b}`);
+    assert.equal(R.goalIdOk(P.goalIdFor(a)), true, a);
+  }
+  assert.match(P.goalIdFor('phase:المرحلة الأولى'), /^G-phase-[0-9a-f]{8}$/);
   const long = P.goalIdFor(NINE);
   assert.ok(long.length <= 64, long);
   assert.match(long, /^G-issues-engine-730-.*-[0-9a-f]{8}$/);
@@ -464,10 +480,17 @@ test('runChoose: a named scenario, a plain option refused, classic, and no plan 
     assert.match(r.hint, /fastest .* cheapest .* balanced /);
     assert.equal(choose({ track: 'autopilot', scenario: plan.tracks.classic.balanced }).ok, false, 'another track\'s scenario');
     // Classic, no --scenario: its balanced; only decision.json changes.
-    const files = tree(s.root).filter((f) => f !== 'autopilot/G-engine-nine/decision.json' && !f.startsWith('.git'));
+    // Every file but decision.json, with its bytes: none may change.
+    const snapshot = () => Object.fromEntries(tree(s.root).filter((f) => f !== 'autopilot/G-engine-nine/decision.json' && !f.startsWith('.git'))
+      .filter((f) => fs.statSync(path.join(s.root, f)).isFile()).map((f) => [f, fs.readFileSync(path.join(s.root, f), 'utf8')]));
+    const files = snapshot();
     const cl = choose({ track: 'classic' });
     assert.deepEqual([cl.track, cl.scenario], ['classic', plan.tracks.classic.balanced]);
-    assert.deepEqual(tree(s.root).filter((f) => f !== 'autopilot/G-engine-nine/decision.json' && !f.startsWith('.git')), files);
+    assert.deepEqual(snapshot(), files, 'only decision.json changed, names and contents');
+    // --scenario with no id.
+    const empty = choose({ track: 'autopilot', scenario: '' });
+    assert.equal(empty.ok, false);
+    assert.match(empty.error, /--scenario needs an id/);
     // Usage and no plan.
     assert.equal(choose({ track: 'auto' }).code, null);
     assert.equal(choose({ track: undefined }).ok, false);
@@ -475,7 +498,8 @@ test('runChoose: a named scenario, a plain option refused, classic, and no plan 
     assert.deepEqual([none.ok, none.code], [false, 'YAD-AUTO-NO-PLAN']);
     assert.equal(choose({ goal: '../x', track: 'classic' }).code, 'YAD-AUTO-NO-PLAN');
     // Planning again with another plan: the old choice is named in a warning.
-    const s2 = planIt(s, 'issues:engine#730');
+    shiftCalibration(s);
+    const s2 = planIt(s);
     assert.ok(s2.warnings.some((w) => /was for another plan/.test(w)));
   } finally { s.done(); }
 });
@@ -532,7 +556,7 @@ test('CLI: yad auto plan on the frozen 9 engine issues gives the worked example\
     assert.equal(a.command, 'auto plan');
     for (const k of CONTRACT_PLAN_FIELDS) assert.ok(Object.hasOwn(a, k), k);
     const planText = readRec(s, 'plan.json');
-    assert.deepEqual(noInputsSha(planText), noInputsSha(fs.readFileSync(new URL('./fixtures/autopilot/plan.json', import.meta.url), 'utf8')));
+    assert.deepEqual(JSON.parse(planText), goldenFor(readRec(s, 'inputs.json')), 'every field, inputsSha too');
     assert.equal(a.planSha, hex(planText));
     assert.equal(JSON.parse(planText).inputsSha, hex(readRec(s, 'inputs.json')));
     assert.deepEqual(a.scenarios, JSON.parse(planText).scenarios);
@@ -725,7 +749,8 @@ test('runStatus: planSha, the decision, stopped, lock, actuals null and the fire
     ].map((r) => JSON.stringify(r)).join('\n'));
     assert.deepEqual(status().checks, ['S6', 'W1', 'W2']);
     // A re-plan that changes the plan: the old choice is said.
-    planIt(s, 'issues:engine#730');
+    shiftCalibration(s);
+    planIt(s);
     assert.ok(status().warnings.some((w) => /another plan/.test(w)));
   } finally { s.done(); }
 });
@@ -775,5 +800,33 @@ test('CLI: while stopped, choosing Autopilot is refused; classic, plan, status a
     const cal = s.yad(['auto', 'calibrate', '--json'], { YAD_PLATFORM_READ: '0' });
     assert.equal(cal.status, 0, cal.out + cal.err);
     assert.equal(cal.json().stopped, true);
+  } finally { s.done(); }
+});
+
+// The review's item 1: a goal id names one goal.
+test('runPlan: a goal id that holds another goal\'s record is refused, and nothing is overwritten', () => {
+  const s = product();
+  try {
+    const first = planIt(s, 'issues:engine#730');
+    assert.equal(first.ok, true);
+    const before = readRec(s, 'plan.json');
+    const other = planIt(s, 'issues:engine#735');
+    assert.equal(other.ok, false);
+    assert.equal(other.code, null);
+    assert.match(other.error, /G-engine-nine is the record of another goal \(issues:engine#730\)/);
+    assert.match(other.hint, /--id G-<name>/);
+    assert.equal(readRec(s, 'plan.json'), before, 'the first goal\'s plan is untouched');
+    assert.equal(planIt(s, 'issues:engine#730').ok, true, 'the same goal again is fine');
+    // With no --id, an Arabic phase pair gets two records (no shared G-phase).
+    const ids = ['phase:المرحلة الأولى', 'phase:المرحلة الثانية'].map((g) => P.goalIdFor(g));
+    assert.notEqual(ids[0], ids[1]);
+    // An id derived from a goal is checked the same way: a record under it from another source refuses.
+    const derived = P.goalIdFor('issues:engine#730');
+    fs.mkdirSync(path.join(s.root, 'autopilot', derived), { recursive: true });
+    fs.writeFileSync(path.join(s.root, 'autopilot', derived, 'plan.json'), before);
+    fs.writeFileSync(path.join(s.root, 'autopilot', derived, 'goal.json'), JSON.stringify({ source: 'issues:engine#999' }));
+    const clash = answer(() => P.runPlan(s.root, 'issues:engine#730', { json: true, env: s.env, home: s.home, runner: fakeRunner(s).runner, now: NOW }));
+    assert.equal(clash.ok, false);
+    assert.match(clash.error, /is the record of another goal \(issues:engine#999\)/);
   } finally { s.done(); }
 });
