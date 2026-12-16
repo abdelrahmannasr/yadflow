@@ -141,3 +141,404 @@ test('inlineSnapshot: module: true writes module scripts under the same hash CSP
   assert.ok(mod.includes('<script type="application/json" id="d">{"x":1}</script>'), 'the data block stays a data block');
   assert.equal(mod.replace(' type="module"', ''), classic, 'only the script type differs');
 });
+
+// ---- T05: the page's script, on a small DOM (TC-39, TC-40, TC-42) ------------------------------------------------
+// npm test has no browser, so the page runs on this DOM: an HTML reader for the page's own well-formed markup, and
+// the parts of the DOM the page uses (elements, text, attributes, classes, events that bubble, focus, a few
+// selectors). It proves what the page draws and how its controls behave; the look is checked in a browser.
+
+const VOID = new Set(['meta', 'link', 'br', 'input', 'img', 'hr', 'path', 'circle', 'rect', 'line']);
+class FText { constructor(t) { this.nodeType = 3; this.data = t; this.parentNode = null; } get textContent() { return this.data; } }
+class FEl {
+  constructor(doc, tag) {
+    this.ownerDocument = doc; this.nodeType = 1; this.localName = tag; this.tagName = tag.toUpperCase();
+    this.attrs = new Map(); this.childNodes = []; this.parentNode = null; this.listeners = new Map(); this.value = '';
+    const props = new Map();
+    this.style = { props, setProperty: (k, v) => props.set(k, v) };
+  }
+  get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+  setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === 'value') this.value = String(v); }
+  getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  hasAttribute(k) { return this.attrs.has(k); }
+  removeAttribute(k) { this.attrs.delete(k); }
+  get id() { return this.getAttribute('id') || ''; }
+  get className() { return this.getAttribute('class') || ''; }
+  set className(v) { this.setAttribute('class', v); }
+  get classList() {
+    const list = () => this.className.split(/\s+/).filter(Boolean);
+    const set = (l) => this.setAttribute('class', l.join(' '));
+    return {
+      contains: (c) => list().includes(c), add: (c) => { if (!list().includes(c)) set([...list(), c]); }, remove: (c) => set(list().filter((x) => x !== c)),
+      toggle: (c, force) => { const on = force === undefined ? !list().includes(c) : force; if (on) { if (!list().includes(c)) set([...list(), c]); } else set(list().filter((x) => x !== c)); return on; },
+    };
+  }
+  flag(k, v) { if (v) this.setAttribute(k, ''); else this.removeAttribute(k); }
+  get hidden() { return this.hasAttribute('hidden'); } set hidden(v) { this.flag('hidden', v); }
+  get disabled() { return this.hasAttribute('disabled'); } set disabled(v) { this.flag('disabled', v); }
+  get open() { return this.hasAttribute('open'); } set open(v) { this.flag('open', v); }
+  get textContent() { return this.childNodes.map((n) => n.textContent).join(''); }
+  set textContent(t) { this.replaceChildren(...(t === '' || t === null || t === undefined ? [] : [String(t)])); }
+  append(...nodes) {
+    for (let n of nodes) {
+      if (typeof n === 'string') n = new FText(n);
+      if (n.parentNode) n.parentNode.childNodes.splice(n.parentNode.childNodes.indexOf(n), 1);
+      n.parentNode = this; this.childNodes.push(n);
+    }
+  }
+  replaceChildren(...nodes) { for (const n of this.childNodes) n.parentNode = null; this.childNodes = []; this.append(...nodes); }
+  remove() { if (this.parentNode) { this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1); this.parentNode = null; } }
+  get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === this.ownerDocument.documentElement; }
+  addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, []); this.listeners.get(type).push(fn); }
+  dispatchEvent(e) {
+    e.target = e.target || this;
+    for (let n = this; n; n = n.parentNode || (n === this.ownerDocument.documentElement ? this.ownerDocument : null)) {
+      e.currentTarget = n;
+      for (const fn of n.listeners?.get(e.type) || []) fn(e);
+      if (n === this.ownerDocument) break;
+    }
+    return !e.defaultPrevented;
+  }
+  click() { if (!this.disabled) this.dispatchEvent(ev('click')); }
+  focus() { this.ownerDocument.activeElement = this; }
+  select() {}
+  getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
+  get clientWidth() { return 0; }
+  get offsetHeight() { return 0; }
+  get scrollHeight() { return 0; }
+  all() { const out = []; const walk = (n) => { for (const c of n.children) { out.push(c); walk(c); } }; walk(this); return out; }
+  matches(sel) { return sel.split(',').some((one) => matchChain(this, one.trim().split(/\s+/))); }
+  querySelectorAll(sel) { return this.all().filter((n) => n.matches(sel)); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+const ev = (type, o = {}) => ({ type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...o });
+function matchOne(n, part) {
+  const m = /^([a-z0-9]*)((?:[#.][\w-]+|\[[\w-]+(?:="[^"]*")?\])*)$/i.exec(part);
+  if (!m) throw new Error(`the test DOM does not read the selector ${part}`);
+  if (m[1] && n.localName !== m[1].toLowerCase()) return false;
+  for (const [, kind, name, val] of m[2].matchAll(/([#.]|\[)([\w-]+)(?:="([^"]*)")?\]?/g)) {
+    if (kind === '#' && n.id !== name) return false;
+    if (kind === '.' && !n.classList.contains(name)) return false;
+    if (kind === '[' && (val === undefined ? !n.hasAttribute(name) : n.getAttribute(name) !== val)) return false;
+  }
+  return true;
+}
+function matchChain(n, parts) {
+  if (!matchOne(n, parts[parts.length - 1])) return false;
+  if (parts.length === 1) return true;
+  for (let p = n.parentNode; p && p.nodeType === 1; p = p.parentNode) if (matchChain(p, parts.slice(0, -1))) return true;
+  return false;
+}
+const decode = (t) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+// A DOM from the page's markup: tags, attributes, text and comments; <script> and <style> keep their text as it is.
+function domOf(html) {
+  const doc = { activeElement: null, listeners: new Map(), copied: [], execCommand: (c) => { doc.copied.push(c); return true; } };
+  doc.createElement = (t) => new FEl(doc, String(t).toLowerCase());
+  doc.createElementNS = (_ns, t) => new FEl(doc, String(t).toLowerCase());
+  doc.createTextNode = (t) => new FText(t);
+  doc.addEventListener = (type, fn) => { if (!doc.listeners.has(type)) doc.listeners.set(type, []); doc.listeners.get(type).push(fn); };
+  doc.dispatchEvent = (e) => { e.target = e.target || doc; e.currentTarget = doc; for (const fn of doc.listeners.get(e.type) || []) fn(e); };
+  const top = new FEl(doc, '#root');
+  const stack = [top];
+  const re = /<!--[\s\S]*?-->|<!DOCTYPE[^>]*>|<\/([a-zA-Z0-9]+)\s*>|<([a-zA-Z0-9]+)((?:\s+[^\s=/>]+(?:\s*=\s*"[^"]*")?)*)\s*(\/?)>|([^<]+)/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const at = stack[stack.length - 1];
+    if (m[1]) { const t = m[1].toLowerCase(); while (stack.length > 1 && stack.pop().localName !== t); }
+    else if (m[2]) {
+      const e = doc.createElement(m[2]);
+      for (const [, k, v] of m[3].matchAll(/([^\s=/>]+)(?:\s*=\s*"([^"]*)")?/g)) e.setAttribute(k, v === undefined ? '' : decode(v));
+      at.append(e);
+      if (e.localName === 'script' || e.localName === 'style') {
+        const end = html.indexOf(`</${e.localName}>`, re.lastIndex);
+        e.append(html.slice(re.lastIndex, end));
+        re.lastIndex = end + e.localName.length + 3;
+      } else if (!m[4] && !VOID.has(e.localName)) stack.push(e);
+    } else if (m[5]) at.append(decode(m[5]));
+  }
+  doc.documentElement = top.children.find((c) => c.localName === 'html') || top;
+  top.childNodes = []; doc.documentElement.parentNode = null;
+  doc.body = doc.documentElement.querySelector('body');
+  doc.getElementById = (id) => doc.documentElement.all().find((n) => n.id === id) || null;
+  doc.querySelectorAll = (sel) => doc.documentElement.querySelectorAll(sel);
+  doc.querySelector = (sel) => doc.querySelectorAll(sel)[0] || null;
+  return doc;
+}
+// The window the page is given: timers that run at once when asked, a blob link that records what it saved, and no
+// network API of any kind.
+function winOf() {
+  const saved = [];
+  const timers = [];
+  return {
+    saved, timers, innerWidth: 1440, innerHeight: 900, scrollY: 0, listeners: new Map(),
+    addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, []); this.listeners.get(type).push(fn); },
+    setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
+    URL: { createObjectURL: (blob) => { saved.push(blob); return `blob:test/${saved.length}`; } },
+    Blob: globalThis.Blob,
+  };
+}
+
+const PG = await import('./auto/view/page.mjs');
+const M = await import('./auto/model.mjs');
+const IN = await import('./auto/inputs.mjs');
+const VIEW = new URL('./auto/view/', import.meta.url);
+const readView = (f) => fs.readFileSync(new URL(f, VIEW), 'utf8');
+const fixture = (name) => JSON.parse(fs.readFileSync(new URL(`./fixtures/autopilot/${name}`, import.meta.url), 'utf8'));
+const TYPES = ['bug', 'enhancement', 'tech-debt', 'feature'];
+const NINE_ITEMS = Object.entries(fixture('engine-nine.json').issues).map(([n, x]) => ({
+  ref: `engine#${n}`, repo: 'engine', type: x.labels.find((l) => TYPES.includes(l)) ?? null, priority: x.labels.find((l) => /^P\d$/.test(l)) ?? null,
+}));
+const NINE = `issues:${NINE_ITEMS.map((i) => i.ref).join(',')}`;
+// The page's data, as report.mjs writes it, for the 9 engine issues and the worked example's calibration.
+function pageData({ calibration = fixture('calibration.json'), limits = null, stop = null, decision = null, edit = null } = {}) {
+  const inputs = IN.buildInputs({ goal: { source: NINE, items: NINE_ITEMS }, calibration, limits });
+  if (edit) edit(inputs);
+  const planText = M.stableStringify(M.plan(inputs));
+  const planSha = M.sha256(planText);
+  return {
+    goalId: 'G-engine-nine', source: NINE, items: NINE_ITEMS.length, inputs, plan: JSON.parse(planText), planSha, inputsSha: M.sha256(M.stableStringify(inputs)),
+    stop: stop ?? { stopped: false, source: null, reason: null, date: null }, decision: typeof decision === 'function' ? decision(planSha) : decision,
+  };
+}
+// The shell with the data block, as a DOM; `run` draws it with the page's script.
+function pageDom(data, { run = true } = {}) {
+  const html = readView('shell.html').replace('<!--SCRIPTS-->', `<script type="application/json" id="autopilot-data">${LP.scriptSafeJSON(data)}</script>`);
+  const doc = domOf(html);
+  const win = winOf();
+  const api = run ? PG.start(doc, win) : null;
+  return { doc, win, api, $: (id) => doc.getElementById(id), text: (id) => doc.getElementById(id).textContent };
+}
+const REGIONS = ['report-masthead', 'report-states', 'report-hand', 'report-tradeoff', 'report-scenarios', 'report-mirror', 'report-timeline', 'report-choose', 'report-accuracy', 'report-inputs', 'report-trace'];
+const boxOf = (p, label) => p.doc.querySelectorAll('.inp input').find((b) => b.getAttribute('aria-label') === label);
+const change = (box, value) => { box.value = value; box.dispatchEvent(ev('change')); };
+
+test('TC-39: the page draws all 11 regions from the recorded plan', () => {
+  const data = pageData();
+  const p = pageDom(data);
+  for (const id of REGIONS) assert.ok(p.$(id), id);
+  assert.match(p.text('stamp'), new RegExp(`sha256 ${data.planSha.slice(0, 12)}…`));
+  assert.match(p.text('goal-meta'), /^9 items · issues:engine#730,.* · repo engine · route chore · \d+ epics, 9 stories$/);
+  assert.equal(p.text('hand-h'), 'Autopilot saves 18.4 of your 23 actions. The time stays about the same.');
+  assert.match(p.text('hand-lede'), /agents merge 22 pull requests that no person reviews/);
+  assert.equal(p.text('report-states'), '', 'planned, not chosen: no banner');
+  assert.equal(p.doc.querySelectorAll('#trade circle').length, data.plan.scenarios.length, 'every option is a dot');
+  assert.equal(p.doc.querySelectorAll('#scenarios .sc').length, 4);
+  assert.equal(p.doc.querySelectorAll('#mirror tbody tr').length, 7);
+  assert.equal(p.doc.querySelectorAll('#choose-body .cmd').length, 2);
+  assert.match(p.text('choose-body'), /yad auto choose G-engine-nine --track autopilot --scenario autopilot\/P2-tiered\/k6/);
+  assert.match(p.text('accuracy'), /not measured yet/);
+  assert.ok(p.doc.querySelectorAll('#inputs-list details').length >= 5);
+  assert.equal(p.$('report-trace').hidden, true);
+  assert.match(p.text('foot'), /makes no network calls/);
+});
+
+test('TC-39: editing an input runs the same plan() again, and the what-if banner offers Export inputs.json', () => {
+  const data = pageData();
+  const p = pageDom(data);
+  change(boxOf(p, 'rates.stopPerTask'), '100');
+  const want = JSON.parse(JSON.stringify(data.inputs));
+  want.rates.stopPerTask.value = 100;
+  assert.deepEqual(p.api.state.plan, JSON.parse(M.stableStringify(M.plan(want))), 'the page\'s plan is Node\'s plan of the edited inputs');
+  assert.notEqual(M.sha256(M.stableStringify(p.api.state.plan)), data.planSha);
+  assert.match(p.text('report-states'), /What-if: 1 input changed in this page\..*Export inputs\.json/);
+  assert.match(p.text('stamp'), /what-if \(not recorded\)/);
+  assert.equal(p.text('inputs-count'), '1 changed');
+  assert.match(p.text('hand-h'), /^Autopilot saves 20\.2 of your 23 actions\./);
+  assert.ok(p.doc.querySelector('[data-path="rates.stopPerTask"] .chip.changed'));
+  // Export: the edited inputs in stable JSON, through a blob link.
+  p.$('export-banner').click();
+  assert.equal(p.win.saved.length, 1);
+  assert.equal(p.api.exportInputs(), M.stableStringify(want));
+  // An invalid value is not used: the row says why, in the input's unit, and the last plan stays.
+  const before = p.api.state.plan;
+  change(boxOf(p, 'rates.stopPerTask'), '2.5');
+  assert.equal(p.api.state.plan, before);
+  assert.match(p.text('inputs-list'), /"2\.5" is not a whole number of per mille \(‰\)\./);
+  assert.match(p.text('inputs-state'), /1 value not used/);
+  change(boxOf(p, 'durations.taskWork a'), '900');
+  assert.match(p.text('inputs-list'), /a ≤ m ≤ b must hold \(a 900, m 50, b 805\)\./);
+  change(boxOf(p, 'resources.lanesPerRepo'), '7');
+  assert.match(p.text('inputs-list'), /7 is outside 1–6 units\./);
+  // Undo all changes: the recorded plan and inputs again.
+  p.$('reset').click();
+  assert.deepEqual(p.api.state.plan, data.plan);
+  assert.equal(p.text('report-states'), '');
+  assert.match(p.text('stamp'), new RegExp(`sha256 ${data.planSha.slice(0, 12)}`));
+});
+
+test('TC-39: the timeline marks the critical path, puts You on top, and packs the agent rows', () => {
+  const data = pageData();
+  const p = pageDom(data);
+  const sc = data.plan.scenarios.find((s) => s.id === data.plan.tracks.autopilot.balanced);
+  const crit = sc.timeline.filter((a) => a.critical === true && a.finish > a.start).length;
+  assert.equal(p.doc.querySelectorAll('#gantt rect.crit').length, crit);
+  assert.equal(p.doc.querySelectorAll('#gantt line.crit-rule').length, crit, 'an underline as well as the fill');
+  const labels = p.doc.querySelectorAll('#gantt text.lane-label').map((t) => t.textContent);
+  assert.equal(labels[0], 'You');
+  assert.ok(labels.includes('Agent 1'));
+  assert.match(p.text('gantt'), /Your deploy wait: \d+% of the timeline/);
+  assert.equal(p.doc.querySelectorAll('#tl-table tbody tr').length, sc.timeline.filter((a) => a.finish > a.start).length);
+  // Classic needs more "You" rows: its PR reviews wait at once.
+  p.doc.querySelectorAll('#scenarios .sc').find((c) => c.getAttribute('data-id') === data.plan.tracks.classic.balanced).click();
+  assert.ok(p.doc.querySelectorAll('#gantt text.lane-label').filter((t) => t.textContent === 'You, also').length >= 1);
+  // packRows: by start, then id, into the first free row.
+  const r = PG.packRows([{ id: 'b', kind: 'work', start: 0, finish: 10 }, { id: 'a', kind: 'work', start: 0, finish: 5 }, { id: 'c', kind: 'work', start: 5, finish: 9 },
+    { id: 'y1', kind: 'human-review', start: 0, finish: 4 }, { id: 'y2', kind: 'human-review', start: 2, finish: 6 }, { id: 'z', kind: 'work', start: 3, finish: 3 }]);
+  assert.deepEqual([...r.agents], [['a', 0], ['b', 1], ['c', 0]]);
+  assert.deepEqual([...r.you], [['y1', 0], ['y2', 1]]);
+  assert.deepEqual([r.nYou, r.nAgents, r.acts.length], [2, 2, 5]);
+});
+
+test('TC-39: a traced number opens the drawer with its formula, inputs and sources; Escape closes it', () => {
+  const p = pageDom(pageData());
+  for (const kind of PG.TRACE_KINDS) {
+    const btn = p.doc.querySelector(`button[data-trace="${kind}"]`);
+    assert.ok(btn, kind);
+    btn.focus();
+    btn.click();
+    assert.equal(p.$('report-trace').hidden, false, kind);
+    assert.ok(p.text('trace-h').length > 0);
+    assert.ok(p.doc.querySelector('#trace-body .eq').textContent.length > 0, kind);
+    if (kind !== 'merges') {
+      const items = p.doc.querySelectorAll('#trace-body li');
+      assert.ok(items.length > 0, kind);
+      for (const li of items) { assert.ok(li.querySelector('.chip'), kind); assert.ok(li.querySelector('.src').textContent.length > 0, kind); }
+    }
+    p.doc.dispatchEvent(ev('keydown', { key: 'Escape' }));
+    assert.equal(p.$('report-trace').hidden, true);
+    assert.equal(p.doc.activeElement, btn, 'focus goes back to the number');
+  }
+  p.doc.querySelector('button[data-trace="time"]').click();
+  assert.match(p.doc.querySelector('#trace-body .eq').textContent, /makespan\( serial schedule, k = 6, lanes per repo = 3 \)/);
+  assert.match(p.text('trace-body'), /durations\.taskWorkmeasured.*autopilot\/calibration\.json#build_task_prs\.engine\.work_before_pr_min/);
+  p.$('trace-close').click();
+  assert.equal(p.$('report-trace').hidden, true);
+});
+
+test('TC-39: the tracks are compared on time, cost and risk; a dot selects an option everywhere; no network', () => {
+  const data = pageData();
+  const p = pageDom(data);
+  assert.match(p.text('mirror'), /Expected time.*90% chance by.*Cost at API price.*Your actions.*Merges no person reviews.*Risk score.*Hard stop at/);
+  assert.match(p.text('mirror'), /saves 18\.4 of your actions/);
+  assert.match(p.text('mirror'), /\d+% cheaper/);
+  // The axis switch: your actions against cost.
+  p.doc.querySelector('.seg button[data-axis="acts"]').click();
+  assert.equal(p.api.state.axis, 'acts');
+  assert.match(p.text('explore-hint'), /Your actions separate the tracks/);
+  // A plain option on the chart (one no scenario names): the Autopilot command still uses balanced, with the note.
+  const plain = data.plan.scenarios.find((s) => s.track === 'autopilot' && !PG.isNamed(data.plan, s.id));
+  const dot = p.doc.querySelectorAll('#trade circle').find((c) => c.getAttribute('data-id') === plain.id);
+  dot.focus();
+  dot.dispatchEvent(ev('keydown', { key: 'Enter' }));
+  assert.equal(p.api.state.selected, plain.id);
+  assert.match(p.text('choose-body'), new RegExp(`--scenario ${data.plan.tracks.autopilot.balanced.replace(/\//g, '\\/')}`));
+  assert.match(p.text('choose-body'), /is not a named scenario, so the Autopilot command uses balanced/);
+  assert.match(p.text('gantt'), /keeps a timeline only for the named scenarios/);
+  assert.equal(p.doc.activeElement.getAttribute('data-id'), plain.id, 'focus returns to the dot');
+  assert.match(p.text('mirror'), new RegExp(plain.id.split('/').slice(1).join(' ')));
+  // Hover shows the option; the inputs panel folds away and opens again.
+  dot.dispatchEvent(ev('mouseenter'));
+  assert.equal(p.$('tip').hidden, false);
+  assert.match(p.text('tip'), new RegExp(plain.id));
+  p.$('inputs-toggle').click();
+  assert.equal(p.$('inputs-body').hidden, true);
+  assert.equal(p.$('inputs-toggle').getAttribute('aria-expanded'), 'false');
+  p.$('inputs-toggle').click();
+  assert.equal(p.$('inputs-body').hidden, false);
+  // Copy: through the fallback when there is no clipboard.
+  p.doc.querySelector('#choose-body .cmd button').click();
+  assert.deepEqual(p.doc.copied, ['copy']);
+  // No request API anywhere in the page's script.
+  const src = readView('page.mjs');
+  for (const api of ['fetch(', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'sendBeacon', 'import(', 'innerHTML', 'eval(', 'new Function']) assert.equal(src.includes(api), false, api);
+});
+
+test('TC-40: stopped — the Autopilot command struck through, its Copy off, YAD-AUTO-STOPPED; classic still offered', () => {
+  const p = pageDom(pageData({ stop: { stopped: true, source: 'file', reason: 'testing the stop', date: '2026-12-16' } }));
+  assert.match(p.text('report-states'), /Autopilot is stopped on this clone\.testing the stop · since 2026-12-16/);
+  const [auto, cls] = p.doc.querySelectorAll('#choose-body .cmd');
+  assert.ok(auto.classList.contains('refused'));
+  assert.equal(auto.querySelector('button').disabled, true);
+  assert.match(auto.textContent, /YAD-AUTO-STOPPED/);
+  assert.equal(cls.classList.contains('refused'), false);
+  assert.equal(cls.querySelector('button').disabled, false);
+  const kill = pageDom(pageData({ stop: { stopped: true, source: 'kill', reason: null, date: null } }));
+  assert.match(kill.text('report-states'), /yad kill is on · since a date not recorded/);
+});
+
+test('TC-40: chosen — the recorded choice replaces the commands; a choice for another plan is said', () => {
+  const chosen = pageDom(pageData({ decision: (sha) => ({ goalId: 'G-engine-nine', track: 'classic', scenario: 'classic/classic-today/k3', planSha: sha, choseBy: 'owner', date: '2026-12-16' }) }));
+  assert.match(chosen.text('report-states'), /Chosen: classic · classic\/classic-today\/k3\.Recorded by owner on 2026-12-16/);
+  assert.equal(chosen.doc.querySelectorAll('#choose-body .cmd').length, 0);
+  assert.match(chosen.text('choose-body'), /^Recorded: classic · classic\/classic-today\/k3by owner on 2026-12-16/);
+  const other = pageDom(pageData({ decision: { goalId: 'G-engine-nine', track: 'autopilot', scenario: 'x', planSha: 'f'.repeat(64), choseBy: null, date: '2026-12-15' } }));
+  assert.match(other.text('report-states'), /That is another plan: choose again for this one\./);
+  assert.equal(other.doc.querySelectorAll('#choose-body .cmd').length, 2, 'the commands stay');
+});
+
+test('TC-40: no loading state — when the script fails, the static headings stay, with no numbers', () => {
+  const p = pageDom(pageData(), { run: false });
+  const heads = p.doc.querySelectorAll('h1, h2').map((h) => h.textContent.trim());
+  for (const h of ['Autopilot plan', 'Every option, time against cost', 'Autopilot against classic', 'Timeline', 'Choose a track', 'How far to trust these numbers', 'Inputs']) assert.ok(heads.includes(h), h);
+  for (const id of ['stamp', 'hand-facts', 'trade', 'scenarios', 'mirror', 'gantt', 'choose-body', 'accuracy', 'inputs-list']) assert.equal(p.text(id).trim(), '', id);
+  // A broken data block: the script stops at once, and draws nothing.
+  const broken = domOf(readView('shell.html').replace('<!--SCRIPTS-->', '<script type="application/json" id="autopilot-data">{ not json</script>'));
+  assert.throws(() => PG.start(broken, winOf()), SyntaxError);
+  assert.equal(broken.getElementById('stamp').textContent, '');
+});
+
+test('TC-42: every input shows its status chip; "not available" reads as such, never as 0', () => {
+  const p = pageDom(pageData({ calibration: null, edit: (i) => { i.rates.stopPerTask.status = 'proposal'; } }));
+  const withCal = pageDom(pageData());
+  const chips = new Set([p, withCal].flatMap((x) => x.doc.querySelectorAll('#inputs-list .chip').map((c) => c.textContent)));
+  for (const w of ['measured', 'measured, by proxy', 'derived', 'published', 'provisional', 'proposal', 'not available']) assert.ok(chips.has(w), w);
+  for (const [, f] of PG.inputEntries(withCal.api.state.inputs)) assert.ok(Object.hasOwn(PG.CHIP, f.status), f.status);
+  // With no calibration every time is "not available": the page says so, and never shows 0, NaN or undefined.
+  const shown = (n) => (n.nodeType === 3 ? n.data : ['script', 'style'].includes(n.localName) ? '' : n.childNodes.map(shown).join(''));
+  const all = shown(p.doc.body);
+  for (const bad of ['NaN', 'undefined', 'null', '0 min', '$NaN']) assert.equal(all.includes(bad), false, bad);
+  assert.ok(p.doc.querySelectorAll('#scenarios .na').length >= 4);
+  assert.equal(p.doc.querySelectorAll('#trade circle').length, 0);
+  assert.match(p.text('trade'), /^Not available: no option has a known time and cost/);
+  assert.match(p.text('gantt'), /^Not available: the times of .* are not available/);
+  assert.match(p.text('accuracy'), /values are not available.*durations\.taskWork not available — /);
+  assert.ok(p.doc.querySelectorAll('[data-path="durations.taskWork"] .na').length === 1);
+});
+
+test('TC-42: every control is a button, an input, a summary, a link or a focusable dot', () => {
+  const p = pageDom(pageData());
+  const all = p.doc.documentElement.all();
+  const ok = (n) => ['button', 'input', 'summary', 'a', 'details'].includes(n.localName) || (n.localName === 'circle' && n.getAttribute('tabindex') === '0' && n.getAttribute('role') === 'button')
+    || (n.localName === 'rect' && n.classList.contains('bar'));
+  const bad = all.filter((n) => n.listeners.has('click') && !ok(n)).map((n) => n.localName);
+  assert.deepEqual(bad, []);
+  for (const d of p.doc.querySelectorAll('#trade circle')) assert.ok(d.getAttribute('aria-label').length > 10);
+  for (const c of p.doc.querySelectorAll('#scenarios .sc')) assert.equal(c.getAttribute('role'), 'radio');
+  assert.equal(p.$('report-states').getAttribute('aria-live'), 'polite');
+});
+
+test('the page with plan-limit readings: the share for the week and the 5-hour window', () => {
+  const p = pageDom(pageData({ limits: { weeklyCapacityMicroUsd: { value: 1_084_210_526, status: 'measured', source: 'sampler' }, fiveHourCapacityMicroUsd: { value: 172_727_272, status: 'measured', source: 'sampler' } } }));
+  assert.match(p.text('hand-facts'), /Your Claude plan limit\d+% · \d+%week · 5 h, low-side estimate/);
+  p.doc.querySelector('#hand-facts button[data-trace="limit"]').click();
+  assert.match(p.text('trace-body'), /share = Claude cost ÷ capacity/);
+});
+
+test('the page helpers: formats, words and ranges', () => {
+  assert.deepEqual([PG.span(4629), PG.span(309), PG.span(9), PG.span('not available')], ['3 d 5 h', '5 h 9 min', '9 min', 'not available']);
+  assert.deepEqual([PG.usd(133_529_900), PG.usd(NaN), PG.acts(4600), PG.acts(23000), PG.pct(110), PG.int(-1234)], ['$133.53', 'not available', '4.6', '23', '11%', '-1,234']);
+  assert.deepEqual(PG.diffWords(99, 100, 'time'), { text: '1% faster', note: 'no real difference' });
+  assert.deepEqual(PG.diffWords(77, 100, 'cost'), { text: '23% cheaper', note: null });
+  assert.deepEqual(PG.diffWords(5, 0, 'risk'), { text: 'higher', note: null });
+  assert.deepEqual(PG.diffWords(5, 'not available', 'risk'), { text: 'not available', note: null });
+  assert.equal(PG.handWords({ ownerActionsPermille: 23000, timeMin: 200 }, { ownerActionsPermille: 23000, timeMin: 100 }).headline, 'Autopilot does not save you actions here. It is 100% slower.');
+  assert.equal(PG.handWords(null, null).headline, 'Your actions on each track are not available.');
+  assert.deepEqual([PG.rangeOf('resources.kMax'), PG.rangeOf('rates.rework.tasks'), PG.rangeOf('ceilingPermille'), PG.rangeOf('rates.sonnetReworkFactor')], [[1, 12], [0, 900], [1000, 5000], [1, 10]]);
+  assert.equal(PG.unitOf('tokens.perTaskPr'), 'tokens');
+  assert.equal(PG.traceFor('nope', {}), null);
+  assert.equal(PG.sameVendor({ policies: [{ id: 'x', build: 'a', review: 'b' }], prices: {} }, { track: 'autopilot', policy: 'x' }), null);
+  assert.equal(PG.defaultSelection({ scenarios: [{ id: 'classic/x/k1', track: 'classic' }], tracks: {} }), 'classic/x/k1');
+  assert.equal(PG.defaultSelection({ scenarios: [], tracks: {} }), null);
+  assert.equal(PG.valueText({ value: 'not available', status: 'not-available' }), 'not available');
+  assert.equal(PG.editable({ value: { vendor: 'x', input: 1 }, status: 'published' }), false);
+  assert.equal(PG.editable({ value: { a: 1, m: 2, b: 3 }, status: 'measured' }), true);
+});
