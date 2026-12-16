@@ -15,6 +15,8 @@ process.env.YAD_NO_UPDATE_NOTIFIER = '1';
 process.env.YAD_PLATFORM_LOGIN = '0';
 process.env.YAD_PLATFORM_READ = '0';
 process.env.YAD_CAPTURE = '0';
+// The in-process cases (buildShip, gateCi, buildStatus) read a home of their own, never the real one.
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-actor-home0-'));
 
 const A = await import('./auto/actor.mjs');
 const { closingRecord, advanceState } = await import('./epic-state.mjs');
@@ -101,7 +103,7 @@ function trustFile(dir, extra = {}) {
   return { text: fs.readFileSync(w.file, 'utf8'), entry };
 }
 // A ship recorded by hand (buildShip) on a Product with no platform and the repo not checked out here.
-async function shipFile(extra = {}) {
+async function shipFile(extra = {}, then = null) {
   const P = tmp('yad-actor-ship-');
   const st = (id, type) => ({ id, type, artifact: id.startsWith('stories') ? 'stories/' : 'epic.md', status: 'done', risk_tags: [] });
   write(P, {
@@ -116,7 +118,9 @@ async function shipFile(extra = {}) {
   git(P, 'init', '-q', '-b', 'main');
   try {
     const { value } = await quiet(() => buildShip(P, { story: 'EP-l-S01', task: 'T01', repo: 'api', mergeCommit: 'abcdef1234567', approvers: ['bo'], today: '2026-12-16', fetch: false, ...extra }));
-    return { text: fs.readFileSync(path.join(P, value.file), 'utf8'), ship: value.ship };
+    const got = { text: fs.readFileSync(path.join(P, value.file), 'utf8'), ship: value.ship };
+    if (then) got.then = await then(P, value.file);
+    return got;
   } finally { fs.rmSync(P, { recursive: true, force: true }); }
 }
 
@@ -172,6 +176,17 @@ test('TC-58: closingRecord, the Build step close, trustEntry and the ship carry 
     const ship = await shipFile({ actor: ACTOR });
     assert.equal(withoutActor(ship.text, (o) => o), BEFORE.ship);
     assert.deepEqual(ship.ship.actor, ACTOR);
+    // A follow-up added to the ship carries its own actor; one without keeps the entry as before.
+    const follow = await shipFile({}, async (P, file) => {
+      const add = (mergeCommit, more) => quiet(() => buildShip(P, { story: 'EP-l-S01', task: 'T01', repo: 'api', mergeCommit, approvers: ['bo'], followUp: true, today: '2026-12-16', fetch: false, ...more }));
+      await add('abcdef7654321', {});
+      await add('fedcba1234567', { actor: ACTOR });
+      return JSON.parse(fs.readFileSync(path.join(P, file), 'utf8')).followUps;
+    });
+    assert.deepEqual(follow.then, [
+      { pr: 'local', branch: null, mergeCommit: 'abcdef7654321', date: '2026-12-16' },
+      { pr: 'local', branch: null, mergeCommit: 'fedcba1234567', date: '2026-12-16', actor: ACTOR },
+    ]);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
