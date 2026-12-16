@@ -650,7 +650,7 @@ export const AUTOPILOT_STOP_EDIT_DENY = 'yad ledger guard: the Autopilot stop is
 export const AUTOPILOT_DECISION_EDIT_DENY = 'yad ledger guard: the Autopilot choice is the person\'s: autopilot/<goal-id>/decision.json is written only by `yad auto choose`, which the person runs. Tell the person what you wanted to change and why; they decide.';
 const isDecisionFile = (abs) => {
   const parts = abs.toLowerCase().split(/[\\/]+/);
-  return parts.length >= 3 && parts.at(-1) === 'decision.json' && parts.at(-3) === 'autopilot';
+  return parts.length >= 3 && parts.at(-1) === 'decision.json' && parts.at(-3) === 'autopilot' && /^g-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(parts.at(-2));
 };
 export function autopilotEditVerdict(payload, paths = [], { home = os.homedir() } = {}) {
   const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();

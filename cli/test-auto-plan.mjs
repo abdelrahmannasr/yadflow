@@ -638,7 +638,7 @@ test('hook: an agent\'s edit of autopilot/<goal>/decision.json is refused; the o
       assert.match(v.message, /written only by `yad auto choose`/);
     }
     assert.equal(edit('autopilot/G-x/decision.json', 'Edit').allow, false);
-    for (const p of ['autopilot/G-x/plan.json', 'autopilot/decision.json', 'epics/EP-x/autopilot/G-x/decision.json.bak', 'docs/autopilot/G-x.md', 'x/decision.json']) {
+    for (const p of ['autopilot/G-x/plan.json', 'autopilot/decision.json', 'epics/EP-x/autopilot/G-x/decision.json.bak', 'docs/autopilot/G-x.md', 'x/decision.json', 'autopilot/notes/decision.json']) {
       assert.equal(edit(p).allow, true, p);
     }
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
