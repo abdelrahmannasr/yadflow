@@ -1,0 +1,57 @@
+{
+  "issues": {
+    "730": {
+      "labels": [
+        "bug",
+        "P2"
+      ]
+    },
+    "735": {
+      "labels": [
+        "enhancement",
+        "P3"
+      ]
+    },
+    "772": {
+      "labels": [
+        "bug"
+      ]
+    },
+    "778": {
+      "labels": [
+        "enhancement"
+      ]
+    },
+    "780": {
+      "labels": [
+        "bug",
+        "P2"
+      ]
+    },
+    "781": {
+      "labels": [
+        "bug",
+        "P3"
+      ]
+    },
+    "784": {
+      "labels": [
+        "tech-debt",
+        "P3"
+      ]
+    },
+    "785": {
+      "labels": [
+        "enhancement"
+      ]
+    },
+    "788": {
+      "labels": [
+        "enhancement"
+      ]
+    }
+  },
+  "note": "the labels of the 9 open engine issues as the worked example read them (type and priority only; no issue text is kept)",
+  "readOn": "2026-12-12",
+  "repo": "engine"
+}
