@@ -585,7 +585,7 @@ const moduleOf = (html) => between(html, '<script type="module">', '</script>');
 const dataOf = (html) => JSON.parse(between(html, `<script type="application/json" id="${RP.DATA_ID}">`, '</script>'));
 const asModule = (text) => import(`data:text/javascript;base64,${Buffer.from(text).toString('base64')}`);
 // The markup without the text of its scripts and styles.
-const markup = (html) => html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '<script></script>').replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '<style></style>');
+const markup = (html) => html.replace(/<script\b[^>]*>[\s\S]*?<\/script\b[^>]*>/gi, '<script></script>').replace(/<style\b[^>]*>[\s\S]*?<\/style\b[^>]*>/gi, '<style></style>');
 
 test('TC-37: the page inlines the same bytes of model.mjs, and its plan() gives the full output Node gives', async () => {
   const data = pageData();
