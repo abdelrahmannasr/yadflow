@@ -217,6 +217,8 @@ export function spendMicroUsd(tokensByModel, prices = PRICES) {
   const table = Object.values(prices).map((p) => p?.value).filter((v) => v && v.vendor === 'anthropic' && typeof v.model === 'string');
   let tenths = 0;
   for (const [model, t] of Object.entries(tokensByModel || {})) {
+    // A model with no tokens adds nothing, priced or not.
+    if (!['input', 'cacheWrite', 'cacheRead', 'output'].some((k) => (t?.[k] || 0) > 0)) continue;
     const p = table.find((v) => model === v.model || model.startsWith(`${v.model}-`));
     if (!p) return null;
     tenths += (t.input || 0) * p.input + (t.cacheWrite || 0) * p.cacheWrite + (t.cacheRead || 0) * p.cacheRead + (t.output || 0) * p.output;

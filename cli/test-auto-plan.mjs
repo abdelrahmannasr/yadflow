@@ -245,6 +245,7 @@ test('spend: tokens per model priced from the price table, in whole µ$; an unpr
   assert.equal(I.spendMicroUsd({ 'claude-opus-5-5': { input: 1000, cacheWrite: 10, cacheRead: 1000000, output: 3 } }), Math.floor((40000 + 500 + 2000000 + 600) / 10));
   assert.equal(I.spendMicroUsd({ 'claude-opus-5-5-20261101': { input: 1, cacheWrite: 0, cacheRead: 0, output: 0 }, 'claude-sonnet-5-5': { input: 1, cacheWrite: 0, cacheRead: 0, output: 0 } }), 6, 'a dated id matches; floored once');
   assert.equal(I.spendMicroUsd({ other: { input: 1 } }), null);
+  assert.equal(I.spendMicroUsd({ other: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }, 'claude-opus-5-5': { input: 10 } }), 40, 'a model with no tokens adds nothing');
   assert.equal(I.spendMicroUsd({ 'claude-opus-5-5x': { input: 1 } }), null, 'a different model is not a suffix');
   assert.equal(I.spendMicroUsd({ 'gpt-6.2-sol': { input: 1 } }), null, 'Codex tokens are never in the Claude spend');
 });
