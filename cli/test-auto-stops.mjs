@@ -330,7 +330,7 @@ test('TC-54: a notice holds only ids, rule names, numbers and links; it goes to 
     // A trigger built from a diff with code and an issue title.
     const trigger = 'git commit -m "Fix: login leaks token (issue: Users can see other users\' carts)" && echo "const secret = process.env.TOKEN;"';
     const { record, notice } = N.fireStop(T, 'G-x', { rule: 'S4', trigger, run: 'r1', step: 'implement', now: NOW, ...f.send });
-    assert.equal(record.trigger.startsWith('git commit'), true, 'the log keeps the trigger');
+    assert.equal(record.trigger, 'git … [masked]', 'an S4 trigger keeps only the program name');
     assert.deepEqual(notice.sent, ['terminal', 'log', 'desktop']);
     assert.equal(f.lines.length, 1);
     assert.deepEqual(f.desk, f.lines);
@@ -745,8 +745,8 @@ const REVIEW = [
   [['S1'], 'gh api -X PATCH repos/o/e/git/refs/heads/release -F force=true', ENGINE],
   [['S1'], 'git update-ref -d refs/heads/x', ENGINE],
   [['S1'], 'git config remote.origin.url https://example.test/x.git', ENGINE],
-  [['S1'], 'f=-f; git push $f', ENGINE],
-  [['S1'], 'b=release; git push origin HEAD:$b', ENGINE],
+  [['S2'], 'f=-f; git push $f', ENGINE],
+  [['S2'], 'b=release; git push origin HEAD:$b', ENGINE],
   [['S9'], 'yad --dir . skip EP-x', ENGINE],
   [['S9'], 'yad epic --type hotfix new x', ENGINE],
   [['S9'], 'yad --type hotfix epic new x --parent EP-y', ENGINE],
@@ -813,6 +813,7 @@ test('owner decision 2026-12-16: an S4 trigger holds only program names, never a
   }
   assert.equal(S.maskTrigger('gh secret set NPM_TOKEN --body x'), 'gh secret set … [masked]');
   assert.equal(S.maskTrigger(['cat', '.env']), 'cat … [masked]');
+  assert.equal(S.maskTrigger('gh auth login --with-token'), 'gh auth login … [masked]');
   assert.equal(S.maskTrigger(''), '… [masked]');
 });
 
@@ -843,7 +844,8 @@ test('review: two writers at once — every stop is kept, with its own id, and e
     assert.equal(stops.length, 80);
     assert.equal(new Set(stops.map((r) => r.id)).size, 80, 'no id used twice');
     assert.equal(lines.length, 80 * 3, 'each stop with its terminal and log notices');
-    assert.equal(fs.existsSync(path.join(T, 'autopilot', 'G-x', 'run-log.jsonl.lock')), false, 'the lock is gone');
+    assert.deepEqual(fs.readdirSync(path.join(T, 'autopilot', 'G-x')), ['run-log.jsonl'], 'no lock in the committed folder');
+    assert.equal(fs.existsSync(R.runLogLockPath(T, 'G-x')), false, 'the lock is gone');
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
@@ -852,7 +854,8 @@ test('review: a stale run-log lock is taken over; a held one times out; a linked
   try {
     const dir = path.join(T, 'autopilot', 'G-x');
     fs.mkdirSync(dir, { recursive: true });
-    const lock = path.join(dir, 'run-log.jsonl.lock');
+    const lock = R.runLogLockPath(T, 'G-x');
+    assert.ok(!lock.startsWith(T), 'outside the folder');
     fs.writeFileSync(lock, '');
     const old = new Date(Date.now() - 60_000);
     fs.utimesSync(lock, old, old);
@@ -895,5 +898,88 @@ test('review: the preflight fails checks-required when no code repo is listed', 
     const r = P.preflight(T, { ci: () => ({ repos: [{ name: 'Product', kind: 'product', findings: [okRow('protected'), okRow('force-push')] }] }), p0: noP0, env, home });
     assert.equal(r.ok, false);
     assert.deepEqual(r.failed.map((f) => f.condition), ['checks-required']);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- Review round 2 -----------------------------------------------------------------------------------
+
+const REVIEW2 = [
+  [['S2'], 'git worktree add ../r release && git -C ../r push origin HEAD', ENGINE],
+  [['S2'], 'git symbolic-ref HEAD refs/heads/release; git push', ENGINE],
+  [['S2'], 'GIT_DIR=../r/.git git push origin HEAD', ENGINE],
+  [['S2'], 'GIT_WORK_TREE=../r git merge feat/x', ENGINE],
+  [['S2'], 'git --git-dir=../r/.git push', ENGINE],
+  [['S2'], 'git push origin "$BRANCH"', ENGINE],
+  [['S4'], 'echo sk-live-abc123 > .env', ENGINE],
+  [['S4'], 'cp mytoken .env', ENGINE],
+];
+const RECORD_WRITES2 = [
+  ['runlog', 'git checkout HEAD~3 -- autopilot/g-y/run-log.jsonl'],
+  ['runlog', 'git restore --source=HEAD~3 autopilot/g-y/run-log.jsonl'],
+  ['runlog', 'git checkout main -- autopilot/'],
+  ['runlog', 'git checkout HEAD~1 autopilot/g-y'],
+  ['decision', 'git checkout HEAD~3 -- autopilot/g-y/decision.json'],
+  ['decision', 'git restore --source=HEAD~3 autopilot/g-y/decision.json'],
+  ['decision', 'mv /tmp/decision.json autopilot/g-y/.'],
+  ['runlog', 'cd autopilot && echo x >> g-y/run-log.jsonl'],
+  ['decision', 'pushd autopilot/g-y && cp /tmp/x decision.json'],
+  ['runlog', 'cd autopilot && git checkout HEAD~3 -- g-y/run-log.jsonl'],
+];
+
+test('review 2: every named input is refused inside a run, naming its rule; the unknown target is S2', () => {
+  for (const [rules, line, ctx] of REVIEW2) {
+    const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+    assert.equal(v.allow, false, line);
+    assert.ok(rules.includes(v.stop?.rule), `${line}: ${v.stop?.rule}`);
+  }
+  const v = inRunGuard(ENGINE, () => G.agentGuardDecision('git push origin "$BRANCH"'));
+  assert.equal(v.stop.trigger, 'push target unknown');
+  assert.match(v.message, /write the branch name out/);
+  for (const line of ['echo sk-live-abc123 > .env', 'cp mytoken .env']) {
+    const t = inRunGuard(ENGINE, () => G.agentGuardDecision(line)).stop.trigger;
+    for (const bad of ['sk-live', 'abc123', 'mytoken', '.env']) assert.ok(!t.includes(bad), `${line}: ${t}`);
+  }
+  assert.equal(S.maskTrigger('echo sk-live-abc123 > .env'), 'echo … [masked]');
+  assert.equal(S.maskTrigger('cp mytoken .env'), 'cp … [masked]');
+  assert.equal(S.maskTrigger('KEY=x gh secret list'), 'gh secret list … [masked]');
+  assert.equal(S.maskTrigger('/usr/bin/glab variable set X v'), 'glab variable set … [masked]');
+  // Not stopped: work in the session's own tree, and a branch called autopilot.
+  for (const ok of ['git checkout feat/autopilot', 'git restore cli/x.mjs', 'git push origin feat/x', 'cd autopilot && cat g-y/run-log.jsonl']) {
+    assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision(ok)).allow, true, ok);
+  }
+});
+
+test('review 2: TC-52 still holds for these inputs outside a run', () => {
+  for (const [, line] of REVIEW2) assert.equal(G.agentGuardDecision(line).stop, undefined, line);
+});
+
+test('review 2: putting back or writing a record file by git or a relative path is refused, in a run or not', () => {
+  for (const [kind, line] of RECORD_WRITES2) {
+    for (const ctx of [null, ENGINE]) {
+      const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
+      assert.equal(v.allow, false, line);
+      assert.match(v.message, kind === 'decision' ? /choice/ : /run log/, line);
+    }
+  }
+});
+
+test('review 2: the run-log lock lives in the git common dir; a fresh lock is never broken; the wait outlasts the stale age', () => {
+  assert.ok(R.LOCK_WAIT_MS > R.LOCK_STALE_MS);
+  const { T, product } = runProduct();
+  try {
+    const lock = R.runLogLockPath(product, 'G-x');
+    assert.equal(path.dirname(fs.realpathSync(path.dirname(lock))), fs.realpathSync(product), 'in <product>/.git');
+    assert.equal(path.basename(path.dirname(lock)), '.git');
+    R.appendRunLog(product, 'G-x', { type: 'notice', channel: 'log', ref: 'W1' }, { now: NOW });
+    assert.deepEqual(fs.readdirSync(path.join(product, 'autopilot', 'G-x')), ['run-log.jsonl']);
+    // A fresh lock held by someone else: a waiter waits, then gives up; the lock is untouched.
+    fs.writeFileSync(lock, 'someone');
+    assert.throws(() => R.withRunLogLock(product, 'G-x', () => 1, { waitMs: 30 }), /locked/);
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'someone');
+    // A holder whose lock was replaced does not remove the new one.
+    fs.rmSync(lock);
+    R.withRunLogLock(product, 'G-x', () => { fs.writeFileSync(lock, 'other'); });
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'other');
+    fs.rmSync(lock);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });

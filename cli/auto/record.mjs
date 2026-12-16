@@ -6,9 +6,11 @@
 // Every write is atomic and never follows a linked folder (lib.mjs writeFileAtomic). JSON is written in the stable
 // form of S02's model (sorted keys, two spaces, one final newline), so a file's sha256 is the plan's own hash.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { readPlainFile, refuseLinkedWrite, removeFile, writeFileAtomic } from '../lib.mjs';
 import { maskTrigger } from './stops.mjs';
+import { stopFilePath } from './lock.mjs';
 import { stableStringify, sha256 } from './model.mjs';
 
 export const RECORD_DIR = 'autopilot';
@@ -139,34 +141,61 @@ function runLogRecord(rec) {
   return { type: 'notice', channel: rec.channel, ref: rec.ref };
 }
 
-// The lock around a run log's read-then-append (nextStopId, then the stop): a file made with O_EXCL beside the log.
-// A lock older than LOCK_STALE_MS is taken as left by a process that died, and removed.
+// The lock around a run log's read-then-append (nextStopId, then the stop): a file made with O_EXCL, OUTSIDE the
+// committed folder, so it can never be committed: in the clone's git common dir (where S07's stop file lives), or,
+// for a folder in no git repo, the system's temp folder under a name from the folder's path. A lock older than
+// LOCK_STALE_MS is taken as left by a process that died; a waiter waits longer than that (LOCK_WAIT_MS), so a live
+// holder is never broken by a waiter that gave up early. A stale lock is renamed away first and checked again, so
+// two waiters cannot both remove a fresh lock; the holder removes only its own lock (its token inside).
 export const LOCK_STALE_MS = 10_000;
-export const LOCK_WAIT_MS = 5_000;
+export const LOCK_WAIT_MS = 15_000;
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const runLogRel = (goalId) => `${recordDir(goalId)}/${RECORD_FILES.runLog}`;
-export function withRunLogLock(root, goalId, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS } = {}) {
+export function runLogLockPath(root, goalId) {
+  must(goalId);
+  const stop = stopFilePath(root);
+  if (stop) return path.join(path.dirname(stop), `yad-autopilot-runlog-${goalId}.lock`);
+  let real = root;
+  try { real = fs.realpathSync(root); } catch { /* as given */ }
+  return path.join(os.tmpdir(), `yad-autopilot-runlog-${sha256(real).slice(0, 16)}-${goalId}.lock`);
+}
+let lockSeq = 0;
+const readLock = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+export function withRunLogLock(root, goalId, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS, lockPath } = {}) {
   must(goalId);
   const dir = abs(root, recordDir(goalId));
   refuseLinkedWrite(path.join(dir, RECORD_FILES.runLog), root);
   fs.mkdirSync(dir, { recursive: true });
   refuseLinkedWrite(path.join(dir, RECORD_FILES.runLog), root);
-  const lock = path.join(dir, `${RECORD_FILES.runLog}.lock`);
+  const lock = lockPath ?? runLogLockPath(root, goalId);
+  const within = path.dirname(lock);
+  const token = `${process.pid}-${Date.now()}-${++lockSeq}`;
   const until = Date.now() + waitMs;
-  let fd;
   for (;;) {
-    try { fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o644); break; } catch (e) {
+    let fd;
+    try { fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o644); } catch (e) {
       if (e?.code !== 'EEXIST') throw e;
       let age;
       try { age = Date.now() - fs.lstatSync(lock).mtimeMs; } catch { continue; }
-      if (age > staleMs) { try { removeFile(lock, { within: root }); } catch { /* another process took it first */ } continue; }
+      if (age > staleMs) {
+        const aside = `${lock}.stale-${token}`;
+        try { fs.renameSync(lock, aside); } catch { continue; /* another waiter moved it first */ }
+        let asideAge = 0;
+        try { asideAge = Date.now() - fs.lstatSync(aside).mtimeMs; } catch { /* gone */ }
+        // What was moved is fresh (a new holder took the lock in between): put it back if the place is free.
+        if (asideAge <= staleMs) { try { fs.linkSync(aside, lock); } catch { /* the place is taken */ } }
+        try { removeFile(aside, { within }); } catch { /* gone already */ }
+        continue;
+      }
       if (Date.now() > until) throw new Error(`record: the run log of ${goalId} is locked by another process (${lock})`, { cause: e });
       sleep(5);
+      continue;
     }
+    try { fs.writeSync(fd, token); } finally { fs.closeSync(fd); }
+    break;
   }
   try { return fn(); } finally {
-    fs.closeSync(fd);
-    try { removeFile(lock, { within: root }); } catch { /* gone already */ }
+    if (readLock(lock) === token) { try { removeFile(lock, { within }); } catch { /* gone already */ } }
   }
 }
 
