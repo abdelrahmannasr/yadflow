@@ -1,0 +1,433 @@
+// The Autopilot planning model (formulaVersion autopilot-model/1), for both tracks.
+//
+// Pure: it imports nothing, does no input or output, reads no clock, no locale and no random source,
+// and uses whole numbers only (minutes, tokens, per mille, micro-dollars), with every division rounded
+// down. Every tie is broken by a stable string id. The report page inlines this same file, so the CLI and
+// the page always give the same plan, to the byte.
+//
+// Ported from the worked example in the Product (research/autopilot/worked-example/model.mjs); that copy
+// is the reference, not a dependency. The method is in the epic's analysis ("The operations research
+// model"): F1 three-point mean, F2 the critical path, F3 expected attempts, F4 a serial schedule with
+// k agents and per-repo lanes, F5 every k from 1 to kMax, F8 risk measures, F9 the Pareto set and the
+// fastest, cheapest and balanced scenarios.
+
+export const FORMULA_VERSION = 'autopilot-model/1';
+export const NA = 'not available';
+
+// Sizing table v1: the defaults when the inputs carry no calibrated sizing.
+export const SIZING_V1 = Object.freeze({ maxStoriesPerEpic: 5, tasksPerStory: Object.freeze({ a: 1, m: 1, b: 8 }) });
+const CHORE_TYPES = ['bug', 'enhancement', 'tech-debt'];
+const STEPS = { chore: ['epic', 'stories'], 'analysis-first': ['analysis', 'epic', 'architecture', 'ui-design', 'stories'] };
+
+const fdiv = (a, b) => Math.floor(a / b);
+const cmpStr = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+const byId = (x, y) => cmpStr(x.id, y.id);
+const sortStr = (list) => list.slice().sort(cmpStr);
+function isqrt(n) { // the floor of the square root of a non-negative whole number, by integer Newton steps
+  if (n < 2) return n;
+  let x = n, y = fdiv(x + 1, 2);
+  while (y < x) { x = y; y = fdiv(x + fdiv(n, x), 2); }
+  return x;
+}
+
+// An input is not available when it is missing, its status says so, or its value is the "not available" word.
+export function isNotAvailable(field) {
+  if (field === undefined || field === null || field === NA) return true;
+  if (typeof field === 'object' && !Array.isArray(field) && 'status' in field) {
+    if (field.status === 'not-available' || field.status === NA) return true;
+    return field.value === undefined || field.value === null || field.value === NA;
+  }
+  return false;
+}
+const raw = (field) => (field && typeof field === 'object' && 'value' in field ? field.value : field);
+
+// Reads an input for one evaluation. When it is not available, the output fields it feeds (`feeds`) are
+// marked in `na` and `fallback` is used inside the arithmetic only; those fields then read "not available".
+function reader(na) {
+  return (field, feeds, fallback) => {
+    if (isNotAvailable(field)) { for (const f of feeds) na.add(f); return fallback; }
+    return raw(field);
+  };
+}
+
+// F3: expected attempts, in per mille, for a failure chance p in per mille (capped at 900).
+export const attempts = (p) => fdiv(1_000_000, 1000 - Math.min(p, 900));
+
+// F1 + F3: expected duration (minutes) and 36 × the variance, scaled by the expected attempts.
+// Exact only while (b − a)² × E² stays below 2^53 (about 9 × 10^15): with E at most 10,000‰ (the 900‰ cap),
+// that holds for a spread b − a under about 9,400 minutes per activity (the worked example's widest is 11,450
+// for the deploy, at E = 1,000‰, which stays far below the limit).
+function expectDur(t, E) {
+  const six = t.a + 4 * t.m + t.b;
+  return { d: fdiv(six * E, 6000), v36: fdiv((t.b - t.a) * (t.b - t.a) * E * E, 1_000_000) };
+}
+const wholeAtLeast1 = (n) => Number.isSafeInteger(n) && n >= 1;
+const sum3 = (x, y) => ({ a: x.a + y.a, m: x.m + y.m, b: x.b + y.b });
+const ZERO3 = Object.freeze({ a: 0, m: 0, b: 0 });
+
+// ---- 1. Items → epics, stories and tasks (sizing table v1) ----
+const priorityRank = (p) => { const n = /^P(\d+)$/.exec(String(p ?? '')); return n ? Number(n[1]) : 1_000_000; };
+const refNumber = (ref) => { const n = /#(\d+)$/.exec(String(ref)); return n ? Number(n[1]) : 1_000_000_000; };
+
+export function breakdown(inputs) {
+  const g = inputs.goal || {};
+  const items = (g.items || []).slice().sort((x, y) =>
+    priorityRank(x.priority) - priorityRank(y.priority) || refNumber(x.ref) - refNumber(y.ref) || cmpStr(String(x.ref), String(y.ref)));
+  const sizing = inputs.sizing || {};
+  const per = isNotAvailable(sizing.maxStoriesPerEpic) ? SIZING_V1.maxStoriesPerEpic : raw(sizing.maxStoriesPerEpic);
+  if (!wholeAtLeast1(per)) throw new Error('model: sizing.maxStoriesPerEpic must be a whole number of at least 1');
+  const t = isNotAvailable(sizing.tasksPerStory) ? SIZING_V1.tasksPerStory : raw(sizing.tasksPerStory);
+  const tasks = Math.max(1, fdiv(t.a + 4 * t.m + t.b, 6));
+  const epics = [];
+  items.forEach((it, i) => {
+    const e = fdiv(i, per);
+    (epics[e] ||= { id: `E${e + 1}`, stories: [] })
+      .stories.push({ id: `E${e + 1}-S${(i % per) + 1}`, ref: it.ref, repo: it.repo || g.repo, tasks });
+  });
+  // An item with no type is planned as an enhancement (intake flags it unclear); any other type leaves the chore route.
+  const route = items.every((it) => CHORE_TYPES.includes(it.type || 'enhancement')) ? 'chore' : 'analysis-first';
+  return { epics, route, tasksPerStory: tasks };
+}
+
+// ---- 2. The activity network for one track and one tier policy ----
+function network(inputs, wbs, track, pol, read) {
+  const D = inputs.durations || {}, R = inputs.rates || {}, T = inputs.tokens || {};
+  const rework = R.rework || {};
+  const acts = [];
+  const add = (a) => { acts.push(a); return a.id; };
+  const auto = track === 'autopilot';
+  const reworkOf = (step, tier) => {
+    const base = read(rework[step], ['time', 'claude', 'openai', 'risk'], 0);
+    return tier === 'sonnet' ? base * read(R.sonnetReworkFactor, ['time', 'claude', 'openai', 'risk'], 1) : base;
+  };
+  const gateWait = (kind) => {
+    const all = D.classicGateWait;
+    if (isNotAvailable(all)) return read(all, ['time'], ZERO3);
+    return read(raw(all)[kind], ['time'], ZERO3);
+  };
+  const lastShape = {};
+  for (const e of wbs.epics) {
+    let prev = null;
+    for (const kind of STEPS[wbs.route]) {
+      prev = add({ id: `${e.id}.${kind}`, kind: 'author', repo: 'product', agent: true, pred: prev ? [prev] : [],
+        ...expectDur(read(D.shapeAuthor, ['time'], ZERO3), 1000), cost: { plan: T.perTaskPr } });
+      const gate = auto ? sum3(read(D.agentGateReview, ['time'], ZERO3), read(D.ci, ['time'], ZERO3)) : gateWait(kind);
+      prev = add({ id: `${e.id}.${kind}-review`, kind: auto ? 'agent-gate' : 'human-gate', repo: null, agent: auto,
+        pred: [prev], ...expectDur(gate, 1000), cost: auto ? { review: T.review } : null, merge: true });
+    }
+    lastShape[e.id] = prev;
+  }
+  const lastOfStory = [];
+  for (const e of wbs.epics) for (const s of e.stories) {
+    let prev = lastShape[e.id];
+    for (let k = 1; k <= s.tasks; k++) {
+      const tid = `${s.id}.T${k}`;
+      const E = attempts(reworkOf('implement', pol.build) + (k === 1 ? reworkOf('tasks', pol.plan) : 0));
+      prev = add({ id: `${tid}.work`, kind: 'work', repo: s.repo, agent: true, pred: [prev],
+        ...expectDur(read(D.taskWork, ['time'], ZERO3), E), E, cost: { task: { volume: T.perTaskPr, E } } });
+      const rev = auto ? sum3(read(D.agentPrReview, ['time'], ZERO3), read(D.ci, ['time'], ZERO3)) : read(D.classicPrWait, ['time'], ZERO3);
+      prev = add({ id: `${tid}.review`, kind: auto ? 'agent-review' : 'human-review', repo: null, agent: auto,
+        pred: [prev], ...expectDur(rev, 1000), cost: auto ? { review: T.review } : null, merge: true });
+      if (auto) {
+        const resp = read(D.ownerStopResponse, ['time'], ZERO3), p = read(R.stopPerTask, ['time', 'owner'], 0);
+        const exp = { a: fdiv(resp.a * p, 1000), m: fdiv(resp.m * p, 1000), b: fdiv(resp.b * p, 1000) };
+        prev = add({ id: `${tid}.stop`, kind: 'owner-stop', repo: null, agent: false, pred: [prev], ...expectDur(exp, 1000), stopPermille: p });
+      }
+    }
+    lastOfStory.push(prev);
+  }
+  add({ id: 'Z.deploy', kind: 'owner-deploy', repo: null, agent: false, pred: sortStr(lastOfStory),
+    ...expectDur(read(D.deployWait, ['time'], ZERO3), 1000) });
+  return acts.sort(byId);
+}
+
+// ---- 3. The cost of one activity, in micro-dollars at API list price (tenths of $/MTok × tokens ÷ 10) ----
+function costing(inputs, pol, read) {
+  const P = inputs.prices || {};
+  const price = (model) => read(P[model], ['claude', 'openai'], null); // an unknown price: its pool is unknown too
+  const pool = (p) => (p && p.vendor === 'openai' ? 'openai' : 'claude');
+  const claudeTokens = (vol, p) => (p ? fdiv((vol.input || 0) * p.input + (vol.cacheWrite || 0) * p.cacheWrite
+    + (vol.cacheRead || 0) * p.cacheRead + (vol.output || 0) * p.output, 10) : 0);
+  const reviewTokens = (vol, p) => {
+    if (!p || !Number.isSafeInteger(vol.input)) return 0; // an unknown volume: its pool already reads "not available"
+    const fresh = vol.input - vol.cachedInput, out = vol.output + vol.reasoning;
+    if (p.vendor === 'openai') return fdiv(fresh * p.input + vol.cachedInput * p.cachedInput + out * p.output, 10);
+    return fdiv(fresh * p.input + vol.cachedInput * p.cacheRead + out * p.output, 10); // same vendor: cached input read as cache reads
+  };
+  const T = inputs.tokens || {};
+  return (a) => {
+    const out = { claude: 0, openai: 0 };
+    if (!a.cost) return out;
+    const put = (model, amount) => { out[pool(price(model))] += amount; };
+    const volume = (field, model) => read(field, [pool(price(model))], {});
+    if (a.cost.plan) put(pol.plan, claudeTokens(volume(a.cost.plan, pol.plan), price(pol.plan)));
+    if (a.cost.task) {
+      const E = a.cost.task.E;
+      const share = read(T.planShare, [pool(price(pol.plan)), pool(price(pol.build))], 0);
+      const part = (vol, s) => Object.fromEntries(Object.keys(vol).sort().map((k) => [k, fdiv(fdiv(vol[k] * s, 1000) * E, 1000)]));
+      put(pol.plan, claudeTokens(part(volume(a.cost.task.volume, pol.plan), share), price(pol.plan)));
+      put(pol.build, claudeTokens(part(volume(a.cost.task.volume, pol.build), 1000 - share), price(pol.build)));
+    }
+    if (a.cost.review) put(pol.review, reviewTokens(volume(a.cost.review, pol.review), price(pol.review)));
+    return out;
+  };
+}
+
+// ---- 4. The critical path (F2) ----
+function cpm(acts) {
+  const by = Object.fromEntries(acts.map((a) => [a.id, a]));
+  const order = []; const seen = new Set();
+  const visit = (a) => { if (seen.has(a.id)) return; seen.add(a.id); sortStr(a.pred).forEach((p) => visit(by[p])); order.push(a); };
+  acts.forEach(visit);
+  const es = {}, ef = {};
+  for (const a of order) { es[a.id] = Math.max(0, ...a.pred.map((p) => ef[p])); ef[a.id] = es[a.id] + a.d; }
+  const S = Math.max(...order.map((a) => ef[a.id]));
+  const succ = {}; for (const a of order) for (const p of a.pred) (succ[p] ||= []).push(a.id);
+  const lf = {}, ls = {};
+  for (const a of order.slice().reverse()) { lf[a.id] = Math.min(S, ...(succ[a.id] || []).map((s) => ls[s])); ls[a.id] = lf[a.id] - a.d; }
+  const critical = new Set(order.filter((a) => ls[a.id] === es[a.id]).map((a) => a.id));
+  // the variance along one critical chain: follow zero-slack predecessors back from the end, ties by id
+  let v36 = 0;
+  let cur = sortStr(order.filter((a) => ef[a.id] === S && ls[a.id] === es[a.id]).map((a) => a.id))[0];
+  while (cur) { v36 += by[cur].v36; const at = es[cur]; cur = sortStr(by[cur].pred.filter((p) => ef[p] === at && ls[p] === es[p]))[0]; }
+  return { S, lf, critical, v36 };
+}
+
+// ---- 5. A serial schedule with k agents and at most `lanes` agents per repo (F4) ----
+function schedule(acts, k, lanes, lf) {
+  const by = Object.fromEntries(acts.map((a) => [a.id, a]));
+  const done = {}; const busy = []; // the agent activities placed so far: {s, f, repo}
+  const fits = (s, d, repo) => { // checked at every moment the window [s, s + d) changes
+    const f = s + d;
+    const points = [s, ...busy.map((b) => b.s).filter((t) => t > s && t < f)];
+    return points.every((p) => {
+      let n = 0, r = 0;
+      for (const b of busy) if (b.s <= p && p < b.f) { n++; if (repo && b.repo === repo) r++; } // a review (repo null) takes an agent, not a lane
+      return n < k && r < lanes;
+    });
+  };
+  const left = new Set(acts.map((a) => a.id));
+  while (left.size) {
+    const eligible = [...left].filter((id) => by[id].pred.every((p) => p in done)).sort((x, y) => lf[x] - lf[y] || cmpStr(x, y));
+    const a = by[eligible[0]];
+    const ready = Math.max(0, ...a.pred.map((p) => done[p].f));
+    let s = ready;
+    if (a.agent && a.d > 0) {
+      const cands = [ready, ...busy.map((b) => b.f).filter((t) => t > ready)].sort((x, y) => x - y);
+      s = cands.find((t) => fits(t, a.d, a.repo));
+      busy.push({ s, f: s + a.d, repo: a.repo });
+    }
+    done[a.id] = { s, f: s + a.d };
+    left.delete(a.id);
+  }
+  return { makespan: Math.max(...Object.values(done).map((x) => x.f)), times: done };
+}
+
+// The largest Claude spend booked (at each activity's start) in any 300-minute window.
+function peakFiveHour(acts, times, costOf) {
+  const starts = acts.map((a) => ({ s: times[a.id].s, c: costOf(a).claude })).sort((x, y) => x.s - y.s);
+  let best = 0;
+  for (const w of starts) best = Math.max(best, starts.filter((x) => x.s >= w.s && x.s < w.s + 300).reduce((n, x) => n + x.c, 0));
+  return best;
+}
+
+// ---- 6. Every (track, policy, k); the Pareto set; the three named scenarios ----
+export function plan(inputs, calibration = null) {
+  const wbs = breakdown(inputs);
+  const R = inputs.resources || {};
+  if (isNotAvailable(R.lanesPerRepo)) throw new Error('model: resources.lanesPerRepo is required');
+  const lanes = raw(R.lanesPerRepo);
+  if (!wholeAtLeast1(lanes)) throw new Error('model: resources.lanesPerRepo must be a whole number of at least 1');
+  const repos = new Set(['product', ...wbs.epics.flatMap((e) => e.stories.map((s) => s.repo))]);
+  const kMax = isNotAvailable(R.kMax) ? lanes * repos.size : raw(R.kMax);
+  if (!wholeAtLeast1(kMax)) throw new Error('model: resources.kMax must be a whole number of at least 1');
+  const policies = { classic: [inputs.classicPolicy].filter(Boolean), autopilot: (inputs.policies || []).filter(Boolean) };
+  for (const track of ['autopilot', 'classic']) {
+    if (!policies[track].length) throw new Error(`model: the ${track} track needs at least one policy`);
+  }
+  const scenarios = [];
+  const tracks = {};
+  for (const track of ['autopilot', 'classic']) {
+    const options = [];
+    for (const pol of policies[track]) {
+      const na = new Set();
+      const read = reader(na);
+      const acts = network(inputs, wbs, track, pol, read);
+      const c = cpm(acts);
+      const costOf = costing(inputs, pol, read);
+      const cost = acts.reduce((s, a) => { const x = costOf(a); return { claude: s.claude + x.claude, openai: s.openai + x.openai }; }, { claude: 0, openai: 0 });
+      const extraAttempts = acts.filter((a) => a.E).reduce((s, a) => s + a.E - 1000, 0);
+      const merges = acts.filter((a) => a.merge).length;
+      const P = inputs.prices || {};
+      const vendor = (m) => (isNotAvailable(P[m]) ? null : raw(P[m]).vendor);
+      let sameVendor = false;
+      if (track === 'autopilot') {
+        if (vendor(pol.review) === null || vendor(pol.build) === null) na.add('risk');
+        sameVendor = vendor(pol.review) !== null && vendor(pol.review) === vendor(pol.build);
+      }
+      const penalty = sameVendor ? read((inputs.rates || {}).sameVendorReviewPenaltyPermille, ['risk'], 0) : 0;
+      const stops = acts.filter((a) => a.stopPermille).reduce((s, a) => s + a.stopPermille, 0);
+      // owner actions (per mille): every human gate and human PR review, the expected stops, and the deploy
+      const ownerActs = 1000 * acts.filter((a) => a.kind === 'human-gate' || a.kind === 'human-review' || a.kind === 'owner-deploy').length + stops;
+      const z = read(inputs.zTable, ['p90'], { p90: 0 });
+      const ceil = read(inputs.ceilingPermille, ['ceiling'], 0);
+      const weekCap = read(R.weeklyCapacityMicroUsd, ['limit'], 0);
+      const fiveCap = read(R.fiveHourCapacityMicroUsd, ['limit'], 0);
+      const sigma6 = isqrt(c.v36); // 6σ of the critical chain
+      const hasTime = !na.has('time');
+      const pools = { claude: !na.has('claude'), openai: !na.has('openai') };
+      const total = pools.claude && pools.openai ? cost.claude + cost.openai : NA;
+      for (let k = 1; k <= kMax; k++) {
+        const sch = schedule(acts, k, lanes, c.lf);
+        const timeMin = hasTime ? sch.makespan : NA;
+        const limitOk = !na.has('limit') && pools.claude && hasTime && weekCap > 0 && fiveCap > 0;
+        options.push({
+          id: `${track}/${pol.id}/k${k}`, track, policy: pol.id, agents: k,
+          timeMin,
+          timeP90Min: hasTime && !na.has('p90') ? sch.makespan + fdiv(z.p90 * sigma6, 6000) : NA,
+          costMicroUsd: { claude: pools.claude ? cost.claude : NA, openai: pools.openai ? cost.openai : NA, total },
+          limitShare: limitOk
+            ? { fiveHourPermille: fdiv(1000 * peakFiveHour(acts, sch.times, costOf), fiveCap), weekPermille: fdiv(1000 * cost.claude, weekCap) }
+            : NA,
+          ownerActionsPermille: na.has('owner') ? NA : ownerActs,
+          unreviewedMerges: track === 'autopilot' ? merges : 0,
+          riskScore: na.has('risk') ? NA : extraAttempts + (sameVendor ? merges * penalty : 0),
+          hardStopAt: {
+            timeMin: hasTime && !na.has('ceiling') ? fdiv(sch.makespan * ceil, 1000) : NA,
+            costMicroUsd: total !== NA && !na.has('ceiling') ? fdiv(total * ceil, 1000) : NA,
+          },
+          _times: sch.times, _crit: c.critical, _acts: acts, _hasTime: hasTime,
+        });
+      }
+    }
+    const named = rank(options);
+    for (const o of options.slice().sort(byId)) {
+      const { _times, _crit, _acts, _hasTime, ...s } = o;
+      if (Object.values(named.picks).includes(o.id)) {
+        s.timeline = _acts.map((a) => (_hasTime
+          ? { id: a.id, kind: a.kind, start: _times[a.id].s, finish: _times[a.id].f, critical: _crit.has(a.id) }
+          : { id: a.id, kind: a.kind, start: NA, finish: NA, critical: NA }));
+      }
+      scenarios.push(s);
+    }
+    tracks[track] = { ...named.picks, pareto: named.pareto };
+  }
+  let calibrationVersion = calibration && calibration.calibrationVersion !== undefined ? calibration.calibrationVersion : inputs.calibrationVersion;
+  if (calibrationVersion === undefined || calibrationVersion === null) calibrationVersion = NA;
+  return {
+    formulaVersion: FORMULA_VERSION,
+    calibrationVersion,
+    inputsSha: inputsSha(inputs),
+    breakdown: wbs,
+    scenarios: scenarios.sort(byId),
+    tracks,
+  };
+}
+
+// F9. The objectives are time, total cost and risk. The ranked set is the options known on every objective
+// that any option of the track knows, so a "not available" value never wins over a known one. When no option
+// knows them all, only the objectives every option knows are ranked, over all options.
+const OBJECTIVES = [(o) => o.timeMin, (o) => o.costMicroUsd.total, (o) => o.riskScore];
+function rank(options) {
+  const known = (o, f) => typeof f(o) === 'number';
+  let keys = OBJECTIVES.filter((f) => options.some((o) => known(o, f)));
+  let pool = options.filter((o) => keys.every((f) => known(o, f)));
+  if (!pool.length) { keys = OBJECTIVES.filter((f) => options.every((o) => known(o, f))); pool = options; }
+  const obj = (o) => keys.map((f) => f(o));
+  const dom = (x, y) => { const a = obj(x), b = obj(y); return a.every((u, i) => u <= b[i]) && a.some((u, i) => u < b[i]); };
+  const same = (x, y) => obj(x).every((u, i) => u === obj(y)[i]);
+  // keep the options no other option beats; among exact ties, keep the fewest agents
+  const pareto = pool.filter((o) => !pool.some((p) => p !== o && (dom(p, o) || (same(p, o) && p.agents < o.agents)))).sort(byId);
+  if (!pareto.length) return { picks: {}, pareto: [] };
+  const ideal = keys.map((_, i) => Math.min(...pareto.map((o) => obj(o)[i])));
+  const nadir = keys.map((_, i) => Math.max(...pareto.map((o) => obj(o)[i])));
+  const norm = (o) => obj(o).map((u, i) => (nadir[i] === ideal[i] ? 0 : fdiv(1000 * (u - ideal[i]), nadir[i] - ideal[i])));
+  const by = (f) => (keys.includes(f) ? (x, y) => f(x) - f(y) : () => 0);
+  const [time, cost] = [by(OBJECTIVES[0]), by(OBJECTIVES[1])];
+  const pick = (cmp) => pareto.slice().sort((x, y) => cmp(x, y) || byId(x, y))[0].id;
+  const worst = (o) => Math.max(0, ...norm(o));
+  const sum = (o) => norm(o).reduce((s, u) => s + u, 0);
+  return {
+    pareto: pareto.map((o) => o.id),
+    picks: {
+      fastest: pick((x, y) => time(x, y) || cost(x, y) || x.agents - y.agents),
+      cheapest: pick((x, y) => cost(x, y) || time(x, y) || x.agents - y.agents),
+      balanced: pick((x, y) => worst(x) - worst(y) || sum(x) - sum(y)),
+    },
+  };
+}
+
+// Stable JSON: keys sorted at every level, two-space indent, one final newline. The form that is written
+// and hashed.
+export function stableStringify(x) {
+  const sort = (v) => (Array.isArray(v) ? v.map(sort)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v);
+  return JSON.stringify(sort(x), null, 2) + '\n';
+}
+
+// The sha256 (hex) of the stable form of the inputs: the bytes `yad auto plan` writes as inputs.json.
+export const inputsSha = (inputs) => sha256(stableStringify(inputs));
+
+// SHA-256 of a string's UTF-8 bytes, as 64 hex digits. Written out here so the model needs no import and runs
+// the same in Node and in the page.
+const K256 = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+function utf8(str) {
+  const out = [];
+  for (let i = 0; i < str.length; i++) {
+    let c = str.charCodeAt(i);
+    if (c >= 0xd800 && c < 0xdc00 && i + 1 < str.length) {
+      const lo = str.charCodeAt(i + 1);
+      if (lo >= 0xdc00 && lo < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (lo - 0xdc00); i++; }
+    }
+    if (c >= 0xd800 && c < 0xe000) c = 0xfffd; // a lone surrogate, as UTF-8 encoders write it
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  return out;
+}
+export function sha256(str) {
+  const bytes = utf8(str);
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  const hi = fdiv(bitLen, 0x100000000), lo = bitLen >>> 0;
+  bytes.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255, (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+  const h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const w = new Array(64);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < bytes.length; off += 64) {
+    for (let i = 0; i < 16; i++) {
+      const j = off + i * 4;
+      w[i] = ((bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]) >>> 0;
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (hh + S1 + ch + K256[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
+    h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0; h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0;
+  }
+  return h.map((x) => x.toString(16).padStart(8, '0')).join('');
+}
