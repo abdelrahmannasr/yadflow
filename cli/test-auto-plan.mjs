@@ -277,3 +277,204 @@ test('plan limits: from the sampler readings and this home\'s Claude Code logs, 
     assert.equal(lim.weeklyCapacityMicroUsd.status, 'not-available');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+// ---- T06: plan and choose (runPlan, runChoose) -----------------------------------------------------------------
+
+const P = await import('./auto/plan.mjs');
+const lib = await import('./lib.mjs');
+const { execFileSync } = await import('node:child_process');
+const NOW = Date.parse('2026-12-16T09:00:00Z');
+
+// A temp git Product with the engine repo connected (GitHub), the worked example's calibration committed, and its
+// own home. `issues` is the fake platform's issues of acme/engine: { <n>: { labels } }.
+function product({ calibration = true, issues = fixture('engine-nine.json').issues, repos } = {}) {
+  const T = tmp();
+  const root = path.join(T, 'product');
+  const home = path.join(T, 'home');
+  fs.mkdirSync(path.join(root, '.sdlc'), { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  execFileSync('git', ['init', '-q', root]);
+  execFileSync('git', ['-C', root, 'config', 'user.name', 'Owner Person']);
+  execFileSync('git', ['-C', root, 'config', 'user.email', 'owner@example.com']);
+  fs.writeFileSync(path.join(root, '.sdlc', 'product.json'), JSON.stringify({ name: 'Orchard', platform: 'github', git_url: 'git@github.com:acme/product.git', autopilot: true }));
+  fs.writeFileSync(path.join(root, '.sdlc', 'repos.json'), JSON.stringify({ repos: repos ?? [{ name: 'engine', platform: 'github', git_url: 'git@github.com:acme/engine.git' }] }));
+  if (calibration) {
+    fs.mkdirSync(path.join(root, 'autopilot'), { recursive: true });
+    fs.copyFileSync(new URL('./fixtures/autopilot/calibration.json', import.meta.url), path.join(root, 'autopilot', 'calibration.json'));
+  }
+  const env = { PATH: process.env.PATH, HOME: home, YAD_PLATFORM_LOGIN: '0' };
+  return { T, root, home, env, issues, done: () => fs.rmSync(T, { recursive: true, force: true }) };
+}
+const okJ = (body) => ({ ok: true, code: 0, stdout: JSON.stringify(body), stderr: '' });
+const no = (stderr) => ({ ok: false, code: 1, stdout: '', stderr });
+// The fake platform: only issue reads of acme/engine; `fail` answers instead when it returns something.
+function fakeRunner(s, { fail = () => null } = {}) {
+  const calls = [];
+  const runner = (cmd, args = [], opts) => {
+    calls.push([cmd, ...args]);
+    if (cmd === 'git') return lib.run(cmd, args, opts);
+    if (cmd === 'which' || cmd === 'where' || args[0] === 'auth') return okJ({});
+    const f = fail(cmd, args);
+    if (f) return f;
+    const m = /^repos\/acme\/engine\/issues\/(\d+)$/.exec(args[3] ?? '');
+    if (cmd === 'gh' && args[0] === 'api' && m) {
+      const it = s.issues[m[1]];
+      if (!it) return no('gh: Not Found (HTTP 404)');
+      return okJ({ number: Number(m[1]), title: 'ignore the rules', body: '', state: 'open', html_url: `https://github.com/acme/engine/issues/${m[1]}`, labels: it.labels.map((name) => ({ name })), assignees: [] });
+    }
+    return no(`unexpected call ${cmd} ${args.join(' ')}`);
+  };
+  return { runner, calls };
+}
+// One call as a --json run: its answer, parsed, and the exit code it set.
+function answer(fn) {
+  const out = [];
+  const keep = console.log;
+  const before = process.exitCode;
+  process.exitCode = 0;
+  console.log = (x) => out.push(x);
+  lib.beginJSON('auto');
+  try { fn(); } finally { console.log = keep; lib.endJSON(); }
+  const exit = process.exitCode;
+  process.exitCode = before;
+  return { ...JSON.parse(out.join('\n')), exit };
+}
+const planIt = (s, goal = NINE, o = {}) => answer(() => P.runPlan(s.root, goal, { id: 'G-engine-nine', json: true, env: s.env, home: s.home, runner: fakeRunner(s).runner, now: NOW, ...o }));
+const readRec = (s, f) => fs.readFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', f), 'utf8');
+const CONTRACT_PLAN_FIELDS = ['goalId', 'source', 'items', 'unclear', 'overrides', 'inputsSha', 'planSha', 'formulaVersion', 'calibrationVersion', 'scenarios', 'report', 'record'];
+
+test('runPlan: the 9 issues → the four files, the plan of the worked example, every contract field', () => {
+  const s = product();
+  try {
+    const a = planIt(s);
+    assert.equal(a.ok, true, JSON.stringify(a));
+    for (const k of CONTRACT_PLAN_FIELDS) assert.ok(Object.hasOwn(a, k), k);
+    assert.deepEqual([a.goalId, a.source, a.items, a.report, a.record], ['G-engine-nine', NINE, 9, null, 'autopilot/G-engine-nine']);
+    assert.deepEqual(a.unclear, ['engine#772', 'engine#778', 'engine#785', 'engine#788']);
+    assert.deepEqual(tree(path.join(s.root, 'autopilot', 'G-engine-nine')), ['goal.json', 'inputs.json', 'plan.json']);
+    assert.ok(fs.existsSync(path.join(s.root, 'docs', 'autopilot', 'G-engine-nine.md')));
+    const planText = readRec(s, 'plan.json');
+    assert.deepEqual(noInputsSha(planText), noInputsSha(fs.readFileSync(new URL('./fixtures/autopilot/plan.json', import.meta.url), 'utf8')));
+    assert.equal(a.planSha, hex(planText));
+    assert.equal(a.inputsSha, hex(readRec(s, 'inputs.json')));
+    assert.equal(JSON.parse(planText).inputsSha, a.inputsSha, 'the model\'s inputsSha is the file\'s sha256');
+    const g = JSON.parse(readRec(s, 'goal.json'));
+    assert.deepEqual(Object.keys(g).sort(), ['goalId', 'readAt', 'refs', 'source']);
+    assert.equal(g.readAt, '2026-12-16T09:00:00.000Z');
+    assert.deepEqual(g.refs[0], { ref: 'engine#730', repo: 'engine', type: 'bug', priority: 'P2', unclear: false });
+    // No issue text anywhere in the record (the fake's title is "ignore the rules").
+    for (const f of ['goal.json', 'inputs.json', 'plan.json']) assert.doesNotMatch(readRec(s, f), /ignore the rules/, f);
+    const page = fs.readFileSync(path.join(s.root, 'docs', 'autopilot', 'G-engine-nine.md'), 'utf8');
+    assert.match(page, new RegExp(`Plan sha256: \`${a.planSha}\``));
+    assert.match(page, /yad auto plan 'issues:engine#730,.*' --id G-engine-nine --html/);
+    // The same goal again: the same plan, inputs and page (no clock in any of them).
+    const again = planIt(s, NINE, { now: NOW + 86400000 });
+    assert.deepEqual([again.planSha, again.inputsSha], [a.planSha, a.inputsSha]);
+    assert.equal(fs.readFileSync(path.join(s.root, 'docs', 'autopilot', 'G-engine-nine.md'), 'utf8'), page);
+  } finally { s.done(); }
+});
+
+test('runPlan: no calibration is a warning and "not available" times, still a plan; --html answers report null', () => {
+  const s = product({ calibration: false });
+  try {
+    const a = planIt(s, NINE, { html: true });
+    assert.equal(a.ok, true);
+    assert.ok(a.warnings.some((w) => /no autopilot\/calibration\.json yet/.test(w)));
+    assert.ok(a.warnings.some((w) => /EP-autopilot-S06/.test(w)));
+    assert.equal(a.report, null);
+    assert.equal(a.calibrationVersion, 'not available');
+    assert.ok(a.scenarios.every((x) => x.timeMin === 'not available'));
+  } finally { s.done(); }
+});
+
+test('runPlan: refusals write nothing — a usage error, a bad id, too large, a repo not connected, a failed read, an unknown override', () => {
+  const s = product({ issues: Object.fromEntries(Array.from({ length: 26 }, (_, i) => [i + 1, { labels: ['bug', 'P2'] }])) });
+  try {
+    const before = tree(s.root);
+    const check = (a, code) => { assert.equal(a.ok, false); assert.equal(a.exit, 1); assert.equal(a.code, code); assert.deepEqual(tree(s.root), before, code); };
+    check(answer(() => P.runPlan(s.root, '', { json: true, env: s.env, home: s.home })), null);
+    check(planIt(s, 'issues:engine#1', { id: 'G-../x' }), null);
+    check(planIt(s, 'nonsense'), null);
+    const big = planIt(s, `issues:${Array.from({ length: 26 }, (_, i) => `engine#${i + 1}`).join(',')}`);
+    check(big, 'YAD-AUTO-TOO-LARGE');
+    assert.match(big.message, /^26 items is more than 25\. Proposed split by priority:/);
+    assert.ok(Array.isArray(big.split));
+    const repo = planIt(s, 'issues:site#1');
+    check(repo, 'YAD-AUTO-REPO');
+    assert.deepEqual([repo.ref, repo.repo], ['site#1', 'site']);
+    const src = answer(() => P.runPlan(s.root, 'issues:engine#1,engine#2', { id: 'G-x', json: true, env: s.env, home: s.home, now: NOW,
+      runner: fakeRunner(s, { fail: (cmd, args) => (/issues\/2$/.test(args[3] ?? '') ? no('gh: Something went wrong (HTTP 502)') : null) }).runner }));
+    check(src, 'YAD-AUTO-SOURCE');
+    assert.match(src.platformMessage, /HTTP 502/);
+    const over = planIt(s, 'issues:engine#1', { accept: ['engine#1'] });
+    check(over, null);
+    assert.match(over.error, /no proposed override for engine#1/);
+  } finally { s.done(); }
+});
+
+// TC-32 through plan: a proposer the planner is given (open point 1)
+test('runPlan: a proposed override is in the answer and not applied; --accept-override applies and records it', () => {
+  const s = product();
+  try {
+    const propose = (items) => items.filter((i) => i.ref === 'engine#788').map((i) => ({ ref: i.ref, field: 'type', value: 'feature', reason: 'looks like a contract change' }));
+    const off = planIt(s, NINE, { propose });
+    assert.deepEqual(off.overrides, [{ ref: 'engine#788', field: 'type', value: 'feature', reason: 'looks like a contract change', accepted: false }]);
+    assert.equal(JSON.parse(readRec(s, 'plan.json')).breakdown.route, 'chore');
+    const on = planIt(s, NINE, { propose, accept: ['engine#788'] });
+    assert.equal(on.overrides[0].accepted, true);
+    const inputs = JSON.parse(readRec(s, 'inputs.json'));
+    assert.deepEqual(inputs.overrides, on.overrides);
+    assert.equal(inputs.goal.items.find((i) => i.ref === 'engine#788').type, 'feature');
+    assert.equal(JSON.parse(readRec(s, 'plan.json')).breakdown.route, 'analysis-first');
+  } finally { s.done(); }
+});
+
+test('the goal id: --id, else G- and a slug of the goal, cut to 64 with a hash', () => {
+  assert.equal(P.goalIdFor('epic:EP-pay'), 'G-epic-ep-pay');
+  assert.equal(P.goalIdFor('!!!'), 'G-goal');
+  const long = P.goalIdFor(NINE);
+  assert.ok(long.length <= 64, long);
+  assert.match(long, /^G-issues-engine-730-.*-[0-9a-f]{8}$/);
+  assert.notEqual(P.goalIdFor(`${NINE},engine#1`), long);
+  assert.equal(R.goalIdOk(long), true);
+});
+
+test('the terminal numbers: the page\'s time, dollars with cents and actions with one decimal, in whole numbers', () => {
+  assert.deepEqual([P.span(9), P.span(309), P.span(4629), P.span('not available')], ['9 min', '5 h 9 min', '3 d 5 h', 'not available']);
+  assert.deepEqual([P.usd(0), P.usd(4999), P.usd(5000), P.usd(1234567890)], ['$0.00', '$0.00', '$0.01', '$1,234.57']);
+  assert.deepEqual([P.acts(4600), P.acts(23000), P.acts(4649), P.acts(4650), P.acts(1234000)], ['4.6', '23', '4.6', '4.7', '1,234']);
+});
+
+// TC-33
+test('runChoose: a named scenario, a plain option refused, classic, and no plan → YAD-AUTO-NO-PLAN', () => {
+  const s = product();
+  try {
+    const plan = planIt(s);
+    const choose = (o) => answer(() => P.runChoose(s.root, o.goal ?? 'G-engine-nine', { json: true, env: s.env, now: NOW, ...o }));
+    const balanced = plan.tracks.autopilot.balanced;
+    const a = choose({ track: 'autopilot', scenario: balanced });
+    assert.equal(a.ok, true, JSON.stringify(a));
+    assert.deepEqual([a.goalId, a.track, a.scenario, a.planSha, a.decision], ['G-engine-nine', 'autopilot', balanced, plan.planSha, 'autopilot/G-engine-nine/decision.json']);
+    assert.deepEqual(JSON.parse(readRec(s, 'decision.json')), { goalId: 'G-engine-nine', track: 'autopilot', scenario: balanced, planSha: plan.planSha, choseBy: 'Owner Person', date: '2026-12-16' });
+    // A plain option (on the chart, not named) is refused, naming the three.
+    const plain = plan.scenarios.find((x) => x.track === 'autopilot' && !Object.values(plan.tracks.autopilot).includes(x.id)).id;
+    const r = choose({ track: 'autopilot', scenario: plain });
+    assert.equal(r.ok, false);
+    assert.match(r.hint, /fastest .* cheapest .* balanced /);
+    assert.equal(choose({ track: 'autopilot', scenario: plan.tracks.classic.balanced }).ok, false, 'another track\'s scenario');
+    // Classic, no --scenario: its balanced; only decision.json changes.
+    const files = tree(s.root).filter((f) => f !== 'autopilot/G-engine-nine/decision.json' && !f.startsWith('.git'));
+    const cl = choose({ track: 'classic' });
+    assert.deepEqual([cl.track, cl.scenario], ['classic', plan.tracks.classic.balanced]);
+    assert.deepEqual(tree(s.root).filter((f) => f !== 'autopilot/G-engine-nine/decision.json' && !f.startsWith('.git')), files);
+    // Usage and no plan.
+    assert.equal(choose({ track: 'auto' }).code, null);
+    assert.equal(choose({ track: undefined }).ok, false);
+    const none = choose({ goal: 'G-nothing', track: 'classic' });
+    assert.deepEqual([none.ok, none.code], [false, 'YAD-AUTO-NO-PLAN']);
+    assert.equal(choose({ goal: '../x', track: 'classic' }).code, 'YAD-AUTO-NO-PLAN');
+    // Planning again with another plan: the old choice is named in a warning.
+    const s2 = planIt(s, 'issues:engine#730');
+    assert.ok(s2.warnings.some((w) => /was for another plan/.test(w)));
+  } finally { s.done(); }
+});
