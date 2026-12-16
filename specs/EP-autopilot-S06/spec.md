@@ -61,7 +61,7 @@ other inputs. The design (`ui-design.md`, the prototype in `design/`) is approve
 - **R8. Finding 7, in `brandCss`, for every page:**
   - `brand.json` may name `markDark`, an image like `mark`; `brandAssets` reads it, and `brandCss` sets
     `--brand-mark-night` from it. The page falls back to `--brand-mark`;
-  - each `@font-face` carries its weight when it is known: `fonts.<slot>.weight` (100–900), else a weight
+  - each `@font-face` carries its weight when it is known: `fonts.<slot>.weight` (a whole number, 1–1000 as CSS allows), else a weight (100–900)
     in the file name (`…-800-normal.woff2`). With neither, the rule is written as before, so a brand that
     names no weight gives the same CSS as today.
 - **R9. Saved as a report.** `cli/reports-dir.mjs` `KINDS` gains `autopilot-plan` ("Autopilot plan").
@@ -76,7 +76,9 @@ other inputs. The design (`ui-design.md`, the prototype in `design/`) is approve
 ## Open points for the owner
 
 1. **The brand.json field names** for finding 7 are new: `markDark` (an image path) and
-   `fonts.<slot>.weight` (a number). Both are optional; `yad brand init` does not fill them yet.
+   `fonts.<slot>.weight` (a number). Both are optional; `yad brand init` does not fill them yet. A weight is
+   also read from a font file's name (`…-800-normal.woff2`), so a brand whose files are named that way gets
+   `font-weight` on every yadflow page, not only this report.
 2. **`PAGE_TITLES.auto` is not added**, against the story's build notes and the architecture row, because
    `DESIGN.md` says a title rule would draw the mark twice. `PAGE_MAPS.auto` is added.
 3. **The plan-limit share** shows the plan's `limitShare` (week and 5-hour, in ‰ → %); the trace shows the
