@@ -270,7 +270,7 @@ and the full suite passes.
 
 ## T14 — review 2: the lock, and the review's tests
 
-**Files:** `cli/auto/record.mjs`, `cli/test-auto-stops.mjs`
+**Files:** `cli/auto/record.mjs`, `cli/test-auto-stops.mjs`, `cli/test.mjs` (the lock's entry in `DIRECT_WRITE_ALLOWED`)
 
 **Done when:** R24 holds, every input of review 2 is a must-refuse test in a run, TC-52 still passes, and the full
 suite passes.
