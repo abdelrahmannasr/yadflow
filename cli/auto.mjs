@@ -7,8 +7,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { refuse, emitJSON, log, c, writeFileAtomic, removeFile, removeDir } from './lib.mjs';
+import { refuse, emitJSON, log, c, ok, info, warn, writeFileAtomic, removeFile, removeDir } from './lib.mjs';
 import { lockState, partsOff, stopFilePath, stopState, stoppedLine } from './auto/lock.mjs';
+import { calibrate, writeCalibration } from './auto/calibrate.mjs';
 
 export const AUTO_CODES = Object.freeze({
   'YAD-AUTO-LOCKED': 'a yad auto command ran with a part of the Autopilot lock off',
@@ -96,6 +97,20 @@ export function runAuto(root, action, { json = false, env = process.env, home = 
     return refuse(`yad auto: unknown action ${action ? `'${action}'` : '(none)'}`, `the actions: ${AUTO_ACTIONS.join(', ')}`, { code: null, json });
   }
   if (action === 'stop') return runStop(root, { reason, clear, today, json });
+  if (action === 'calibrate') return runCalibrate(root, { json, env, home });
   const story = BUILT_BY[action];
   return refuseAuto('YAD-AUTO-NOT-BUILT', `yad auto ${action} is not built yet (EP-autopilot-${story})`, null, {}, json);
+}
+
+// `yad auto calibrate` (EP-autopilot-S04): the lock is on here, so the session logs are read too (D2).
+function runCalibrate(root, { json, env, home }) {
+  const r = calibrate(root, { sessions: true, env, home });
+  const file = writeCalibration(root, r.calibration);
+  const answer = { calibrationVersion: r.calibration.calibrationVersion, sources: r.sources, sessionLogs: r.sessionLogs, path: file };
+  if (json) return emitJSON({ ok: true, ...answer, warnings: r.warnings });
+  ok(`calibration v${answer.calibrationVersion} written to ${file} (aggregates only)`);
+  for (const s of r.sources) info(`${s.name}: ${s.read ? `read, ${s.n}` : 'not read'}`);
+  info(`session logs: ${r.sessionLogs}`);
+  for (const w of r.warnings) warn(w);
+  return answer;
 }

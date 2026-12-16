@@ -18,7 +18,7 @@ import { markedBlockAction } from './plan.mjs';
 import { productConfigPath, SCHEMA_VERSION, VERSION } from './manifest.mjs';
 import {
   LOCAL_SETUP_CATALOGUE_VERSION, LOCAL_SETUP_VERSION, LOCAL_SETUP_FILE, LOCAL_SETUP_DOC, STEP_ID, WHEN, BUILTIN_CHECKS,
-  yadflowSteps, cliMinimum, fileCliMin, stepHash, runBuiltinCheck, localSetupPath,
+  yadflowSteps, cliMinimum, fileCliMin, stepHash, runBuiltinCheck, localSetupPath, autopilotSteps,
 } from './local-setup-steps.mjs';
 import { detectInstalled } from './detect.mjs';
 import { readLocalSetupRecord, answerFor, writeLocalSetupAnswers } from './local-setup-record.mjs';
@@ -346,13 +346,19 @@ export function localSetupActions(root) {
 // `noProgram` (yad guide, doctor): never start gh or glab, nor reach the network. The checks run are local (git
 // config, files, \`which\`); `platform-login` (gh or glab, which may reach the network) is judged by the record,
 // like a step with no check. `noChecks` (done, skip): run none; the caller checks what it needs.
-export const NO_PROGRAM_CHECKS = Object.freeze(['cli-version', 'ledger-hook', 'commit-signing', 'tool']);
+export const NO_PROGRAM_CHECKS = Object.freeze(['cli-version', 'ledger-hook', 'commit-signing', 'tool', 'usage-samples']);
 export function localSetupState(root, { items = null, noProgram = false, noChecks = false } = {}) {
   const read = readCommittedLocalSetup(root);
   const record = readLocalSetupRecord(root);
   const base = { committed: read.committed, record: { path: record.path, error: record.error } };
-  if (!read.doc) return { ...base, exists: read.error !== null, error: read.error, steps: [], problems: [] };
-  const { steps, problems } = readSteps(read.doc, { ours: oursFor(read.doc, root) });
+  // This machine's own steps (EP-autopilot-S04: none unless the Autopilot lock is on), never in the file. They show
+  // even when the Product has no committed file yet.
+  const machine = read.error ? [] : autopilotSteps(root);
+  if (!read.doc && !machine.length) return { ...base, exists: read.error !== null, error: read.error, steps: [], problems: [] };
+  const { steps, problems } = read.doc ? readSteps(read.doc, { ours: oursFor(read.doc, root) }) : { steps: [], problems: [] };
+  for (const s of machine) {
+    if (!steps.some((x) => x.id === s.id)) steps.push({ ...s, known: true, otherRelease: false, hash: stepHash(s) });
+  }
   // The file says which catalogue wrote it, and whoever writes the file can say anything: the reason is only a
   // possibility, and never softens "not vetted".
   const unknown = steps.filter((s) => s.source === 'yadflow' && !s.known);
@@ -376,7 +382,7 @@ export function localSetupState(root, { items = null, noProgram = false, noCheck
     const r = runBuiltinCheck(s.check, root, { items: found });
     return mark(r.ok ? 'ok' : 'pending', r.why);
   });
-  return { ...base, exists: true, error: null, steps: out, problems };
+  return { ...base, exists: !!read.doc, error: null, steps: out, problems };
 }
 
 const MARK = { ok: () => c.green('✓'), done: () => c.green('✓'), skipped: () => c.dim('–'), pending: () => c.yellow('•'), ask: () => c.cyan('?') };
@@ -397,7 +403,7 @@ export function runLocalSetupList(root, { json = false } = {}) {
   const n = counts(st.steps);
   if (json) {
     return emitJSON({
-      ok: true, ...where, exists: true, committed: st.committed, error: null,
+      ok: true, ...where, exists: st.exists, committed: st.committed, error: null,
       steps: st.steps.map(({ id, source, title, purpose, impact, when, commands, check, verify, person = false, known, otherRelease = false, vetted, addedBy = null, hash, state, why, recorded, changed, seen, reason = null, at = null }) => ({ id, source, title, purpose, impact, when, commands, check: check ?? null, verify: verify ?? null, person, known, otherRelease, vetted, addedBy, hash, state, why, recorded, changed, seen, reason, at })),
       ...n, record: st.record, problems: st.problems,
     });
@@ -405,7 +411,7 @@ export function runLocalSetupList(root, { json = false } = {}) {
   for (const p of st.problems) warn(p);
   if (st.record.error) warn(recordWarning(st.record));
   log(c.bold(`\nyad local-setup — ${st.steps.length} step(s): ${n.pending} not done here, ${n.ask} to check with you${n.skipped ? `, ${n.skipped} you said no to` : ''}`));
-  if (!st.committed) warn(`${LOCAL_SETUP_FILE} is not committed yet — this is the copy on disk`);
+  if (!st.committed && st.exists) warn(`${LOCAL_SETUP_FILE} is not committed yet — this is the copy on disk`);
   for (const s of st.steps) {
     log(`  ${MARK[s.state]()} ${c.bold(forTerminal(s.title))} ${c.dim(`(${s.id}, ${s.when}${s.source === 'team' ? ', from your team' : !s.known ? `, not vetted${s.otherRelease ? ' — possibly from another yadflow version' : ''}` : ''})`)}`);
     if (s.state === 'ok' || s.state === 'done') continue;
