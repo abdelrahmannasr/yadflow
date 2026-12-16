@@ -56,28 +56,46 @@ function markerActor(raw) {
   return { actor };
 }
 
-// What a merged PR/MR says about its actor: `{ actor }` to copy, `{ actor: null }` when it says nothing (no
-// label and no marker: handled as today), or `{ actor: null, warning }` when it says something that cannot be
-// copied whole. `facts` is `{ labels: [name], comments: [body] }`.
-export function prActor(facts) {
+// A login as compared: trimmed, lower case (GitHub and GitLab logins are case-insensitive); '' when not text.
+const login = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+
+// What a merged PR/MR says about its actor: `{ actor, ignored }` with `actor` null when nothing can be copied,
+// and a `warning` when the PR says something that cannot be copied whole (no label and no marker says nothing:
+// handled as today). `facts` is `{ labels: [name], author, body, comments: [{ author, body }] }`.
+//
+// A marker counts only when the PR's author or its merger wrote it: in the description (written by the PR's
+// author) or in a comment of theirs. A marker by anyone else is not counted and cannot cancel the counted ones,
+// so nobody who can comment can forge an agent's act or hide one; `ignored` says how many were left out.
+export function prActor(facts, { mergedBy = null } = {}) {
   const labels = Array.isArray(facts?.labels) ? facts.labels.filter((l) => typeof l === 'string') : [];
   const labelled = labels.some((l) => l.toLowerCase() === AUTOPILOT_LABEL);
-  const bodies = Array.isArray(facts?.comments) ? facts.comments.filter((b) => typeof b === 'string') : [];
-  const raws = bodies.flatMap((b) => [...b.matchAll(MARKER)].map((m) => m[1]));
-  if (!labelled && !raws.length) return { actor: null };
-  if (!raws.length) return { actor: null, warning: `it has the ${AUTOPILOT_LABEL} label but no yad-autopilot marker comment` };
-  if (!labelled) return { actor: null, warning: `it has a yad-autopilot marker comment but not the ${AUTOPILOT_LABEL} label` };
+  const trusted = new Set([login(facts?.author), login(mergedBy)].filter(Boolean));
+  const markers = (b) => (typeof b === 'string' ? [...b.matchAll(MARKER)].map((m) => m[1]) : []);
+  const raws = trusted.has(login(facts?.author)) ? markers(facts?.body) : [];
+  let ignored = 0;
+  for (const c of Array.isArray(facts?.comments) ? facts.comments : []) {
+    const found = markers(isPlainObject(c) ? c.body : null);
+    if (trusted.has(login(c?.author))) raws.push(...found);
+    else ignored += found.length;
+  }
+  if (!labelled && !raws.length) return { actor: null, ignored };
+  if (!raws.length) return { actor: null, ignored, warning: `it has the ${AUTOPILOT_LABEL} label but no yad-autopilot marker by its author or merger` };
+  if (!labelled) return { actor: null, ignored, warning: `it has a yad-autopilot marker but not the ${AUTOPILOT_LABEL} label` };
   const read = raws.map(markerActor);
   const bad = read.find((r) => !r.actor);
-  if (bad) return { actor: null, warning: `its yad-autopilot marker is malformed (${bad.why})` };
+  if (bad) return { actor: null, ignored, warning: `its yad-autopilot marker is malformed (${bad.why})` };
   const one = JSON.stringify(read[0].actor);
-  if (read.some((r) => JSON.stringify(r.actor) !== one)) return { actor: null, warning: 'it has yad-autopilot markers that say different things' };
-  return { actor: read[0].actor };
+  if (read.some((r) => JSON.stringify(r.actor) !== one)) return { actor: null, ignored, warning: 'it has yad-autopilot markers that say different things' };
+  return { actor: read[0].actor, ignored };
 }
 
-// The labels and comments of PR/MR `n`, for `prActor`. Injectable (gate-sync's `autopilot` option); `runner`
-// replaces the gh/glab calls. `{ ok, labels, comments }` or `{ ok: false, reason }`; never throws. `readPr`'s
-// field list is left as it is: other tests fake it word for word.
+// GitLab notes are read oldest first, a page of 100 at a time, up to NOTE_PAGES pages: a long thread can only
+// lose its newest notes past the cap, never an early marker. gh pages a PR's comments itself.
+export const NOTE_PAGES = 20;
+
+// The labels, author, description and comments of PR/MR `n`, for `prActor`. Injectable (gate-sync's
+// `autopilot` option); `runner` replaces the gh/glab calls. `{ ok, labels, author, body, comments }` or
+// `{ ok: false, reason }`; never throws. `readPr`'s field list is left as it is: other tests fake it word for word.
 export function autopilotFacts(platform, n, { cwd, runner = run } = {}) {
   const ready = runner !== run ? !!cliFor(platform) : platformReady(platform);
   if (!ready) return { ok: false, reason: `${cliFor(platform) || 'platform CLI'} not available` };
@@ -85,22 +103,33 @@ export function autopilotFacts(platform, n, { cwd, runner = run } = {}) {
     if (!r?.ok) return { error: r?.stderr || `${what} failed` };
     try { return { v: JSON.parse(r.stdout) }; } catch { return { error: `unreadable ${what} response` }; }
   };
+  const textOr = (v) => (typeof v === 'string' ? v : null);
   if (platform === 'gitlab') {
     const mr = parse(runner('glab', ['api', `projects/:id/merge_requests/${Number(n)}`], { cwd }), 'glab api merge_request');
     if (mr.error) return { ok: false, reason: mr.error };
-    const notes = parse(runner('glab', ['api', `projects/:id/merge_requests/${Number(n)}/notes?per_page=100`], { cwd }), 'glab api notes');
-    if (notes.error) return { ok: false, reason: notes.error };
+    const notes = [];
+    for (let page = 1; page <= NOTE_PAGES; page++) {
+      const got = parse(runner('glab', ['api', `projects/:id/merge_requests/${Number(n)}/notes?sort=asc&order_by=created_at&per_page=100&page=${page}`], { cwd }), 'glab api notes');
+      if (got.error) return { ok: false, reason: got.error };
+      if (!Array.isArray(got.v)) return { ok: false, reason: 'unreadable glab api notes response' };
+      notes.push(...got.v);
+      if (got.v.length < 100) break;
+    }
     return {
       ok: true,
       labels: Array.isArray(mr.v?.labels) ? mr.v.labels.filter((l) => typeof l === 'string') : [],
-      comments: Array.isArray(notes.v) ? notes.v.filter((x) => isPlainObject(x) && !x.system && typeof x.body === 'string').map((x) => x.body) : [],
+      author: textOr(mr.v?.author?.username),
+      body: textOr(mr.v?.description),
+      comments: notes.filter((x) => isPlainObject(x) && !x.system && typeof x.body === 'string').map((x) => ({ author: textOr(x.author?.username), body: x.body })),
     };
   }
-  const pr = parse(runner('gh', ['pr', 'view', String(Number(n)), '--json', 'labels,comments'], { cwd }), 'gh pr view');
+  const pr = parse(runner('gh', ['pr', 'view', String(Number(n)), '--json', 'labels,author,body,comments'], { cwd }), 'gh pr view');
   if (pr.error) return { ok: false, reason: pr.error };
   return {
     ok: true,
     labels: Array.isArray(pr.v?.labels) ? pr.v.labels.map((l) => l?.name).filter((l) => typeof l === 'string') : [],
-    comments: Array.isArray(pr.v?.comments) ? pr.v.comments.map((x) => x?.body).filter((b) => typeof b === 'string') : [],
+    author: textOr(pr.v?.author?.login),
+    body: textOr(pr.v?.body),
+    comments: Array.isArray(pr.v?.comments) ? pr.v.comments.filter((x) => isPlainObject(x) && typeof x.body === 'string').map((x) => ({ author: textOr(x.author?.login), body: x.body })) : [],
   };
 }

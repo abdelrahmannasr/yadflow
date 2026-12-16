@@ -322,6 +322,10 @@ function ciProduct({ autopilot = true } = {}) {
 const merged = () => ({ ok: true, state: 'MERGED', merged: true, headOid: 'abc', reviews: [], threads: [], mergedAt: '2026-12-16T09:00:00Z', mergedBy: 'al', mergeCommit: 'f00dfeed' });
 const marker = (body) => `Agent review.\n\n<!-- yad-autopilot: ${JSON.stringify(body)} -->\n`;
 const VALID = { run: ACTOR.run, actor: ACTOR };
+// The PR's own facts: its author is the owner `al` (v1: the agent works under the owner's login), who merged it.
+const by = (author, body) => ({ author, body });
+const own = (...bodies) => bodies.map((b) => by('al', b));
+const facts = (labels, comments, extra = {}) => ({ ok: true, labels, author: 'al', body: '', comments, ...extra });
 // Run `yad gate ci --branch review/EP-ap/epic --pr 7 --merged` with the platform faked.
 async function ciMerge(ci, autopilot) {
   const asked = [];
@@ -339,7 +343,7 @@ test('TC-59: a merged PR with the autopilot label and a valid marker gives the s
   const { T, ci } = ciProduct();
   const before = process.exitCode;
   try {
-    const r = await ciMerge(ci, () => ({ ok: true, labels: ['risk:low', 'autopilot'], comments: ['LGTM', marker(VALID)] }));
+    const r = await ciMerge(ci, () => ({ ok: true, labels: ['risk:low', 'autopilot'], comments: [by('bo', 'LGTM'), ...own(marker(VALID))] }));
     assert.equal(r.asked.length, 1);
     assert.deepEqual(r.asked[0].slice(0, 2), ['github', 7]);
     assert.equal(r.closed.via, 'merge');
@@ -356,7 +360,7 @@ test('TC-59: a PR with no label and no marker is handled exactly as today', asyn
   const flagOff = ciProduct({ autopilot: false });
   const before = process.exitCode;
   try {
-    const none = await ciMerge(flagOn.ci, () => ({ ok: true, labels: [], comments: ['LGTM'] }));
+    const none = await ciMerge(flagOn.ci, () => facts([], [by('bo', 'LGTM')]));
     const classic = await ciMerge(flagOff.ci, () => { throw new Error('the platform is not asked with Autopilot off'); });
     assert.equal(classic.asked.length, 0, 'with the flag off the platform is not asked');
     assert.equal(none.closed.actor, undefined);
@@ -373,19 +377,19 @@ test('TC-59: a PR with no label and no marker is handled exactly as today', asyn
 
 test('TC-59: a malformed marker is ignored with a warning, never copied in part', async () => {
   const cases = [
-    ['not JSON', ['<!-- yad-autopilot: {"run": "R1", -->']],
-    ['a JSON object', ['<!-- yad-autopilot: ["R1"] -->']],
-    ['exactly "run" and "actor"', [marker({ ...VALID, extra: true })]],
-    ['a run id', [marker({ run: '', actor: ACTOR })]],
-    ['a whole actor block', [marker({ run: ACTOR.run, actor: { kind: 'agent', track: 'autopilot', run: ACTOR.run } })]],
-    ['the marker\'s run', [marker({ run: 'R-other', actor: ACTOR })]],
-    ['say different things', [marker(VALID), marker({ run: ACTOR.run, actor: { ...ACTOR, model: 'gpt-6' } })]],
+    ['not JSON', own('<!-- yad-autopilot: {"run": "R1", -->')],
+    ['a JSON object', own('<!-- yad-autopilot: ["R1"] -->')],
+    ['exactly "run" and "actor"', own(marker({ ...VALID, extra: true }))],
+    ['a run id', own(marker({ run: '', actor: ACTOR }))],
+    ['a whole actor block', own(marker({ run: ACTOR.run, actor: { kind: 'agent', track: 'autopilot', run: ACTOR.run } }))],
+    ['the marker\'s run', own(marker({ run: 'R-other', actor: ACTOR }))],
+    ['say different things', own(marker(VALID), marker({ run: ACTOR.run, actor: { ...ACTOR, model: 'gpt-6' } }))],
   ];
   const before = process.exitCode;
   for (const [why, comments] of cases) {
     const { T, ci } = ciProduct();
     try {
-      const r = await ciMerge(ci, () => ({ ok: true, labels: ['autopilot'], comments }));
+      const r = await ciMerge(ci, () => facts(['autopilot'], comments));
       assert.equal(r.closed.via, 'merge', why);
       assert.equal(r.closed.actor, undefined, why);
       assert.match(r.out, new RegExp(`epic-review: PR #7 — .*${why.replace(/[()"]/g, '.')}.*; recorded as a person's act, no actor copied`), why);
@@ -396,8 +400,8 @@ test('TC-59: a malformed marker is ignored with a warning, never copied in part'
 
 test('TC-59: the label without a marker, a marker without the label, or a failed read: a warning, nothing copied', async () => {
   const cases = [
-    [() => ({ ok: true, labels: ['autopilot'], comments: [] }), /the autopilot label but no yad-autopilot marker comment/],
-    [() => ({ ok: true, labels: [], comments: [marker(VALID)] }), /a yad-autopilot marker comment but not the autopilot label/],
+    [() => facts(['autopilot'], []), /the autopilot label but no yad-autopilot marker by its author or merger/],
+    [() => facts([], own(marker(VALID))), /a yad-autopilot marker but not the autopilot label/],
     [() => ({ ok: false, reason: 'gh: not logged in' }), /its labels and comments could not be read \(gh: not logged in\)/],
     [() => { throw new Error('boom'); }, /could not be read \(boom\)/],
   ];
@@ -417,12 +421,21 @@ test('TC-59: the label without a marker, a marker without the label, or a failed
 test('TC-59: autopilotFacts reads labels and comments from gh and glab, and never throws', () => {
   const calls = [];
   const runner = (answers) => (cmd, args) => { calls.push([cmd, ...args]); return answers.shift(); };
-  const gh = A.autopilotFacts('github', 7, { runner: runner([{ ok: true, stdout: JSON.stringify({ labels: [{ name: 'autopilot' }, {}], comments: [{ body: 'x' }, { body: 7 }] }) }]) });
-  assert.deepEqual(gh, { ok: true, labels: ['autopilot'], comments: ['x'] });
-  assert.deepEqual(calls.at(-1), ['gh', 'pr', 'view', '7', '--json', 'labels,comments']);
-  const gl = A.autopilotFacts('gitlab', 3, { runner: runner([{ ok: true, stdout: JSON.stringify({ labels: ['autopilot', 5] }) }, { ok: true, stdout: JSON.stringify([{ body: 'a' }, { body: 'sys', system: true }, null]) }]) });
-  assert.deepEqual(gl, { ok: true, labels: ['autopilot'], comments: ['a'] });
-  assert.deepEqual(calls.slice(-2).map((c) => c[2]), ['projects/:id/merge_requests/3', 'projects/:id/merge_requests/3/notes?per_page=100']);
+  const gh = A.autopilotFacts('github', 7, { runner: runner([{ ok: true, stdout: JSON.stringify({ labels: [{ name: 'autopilot' }, {}], author: { login: 'al' }, body: 'desc', comments: [{ author: { login: 'bo' }, body: 'x' }, { body: 7 }, { body: 'y' }] }) }]) });
+  assert.deepEqual(gh, { ok: true, labels: ['autopilot'], author: 'al', body: 'desc', comments: [{ author: 'bo', body: 'x' }, { author: null, body: 'y' }] });
+  assert.deepEqual(calls.at(-1), ['gh', 'pr', 'view', '7', '--json', 'labels,author,body,comments']);
+  const gl = A.autopilotFacts('gitlab', 3, { runner: runner([{ ok: true, stdout: JSON.stringify({ labels: ['autopilot', 5], author: { username: 'al' }, description: 'd' }) }, { ok: true, stdout: JSON.stringify([{ body: 'a', author: { username: 'bo' } }, { body: 'sys', system: true }, null]) }]) });
+  assert.deepEqual(gl, { ok: true, labels: ['autopilot'], author: 'al', body: 'd', comments: [{ author: 'bo', body: 'a' }] });
+  assert.deepEqual(calls.slice(-2).map((c) => c[2]), ['projects/:id/merge_requests/3', 'projects/:id/merge_requests/3/notes?sort=asc&order_by=created_at&per_page=100&page=1']);
+  // A long thread is read oldest first, page by page, up to the cap.
+  const page = (k) => ({ ok: true, stdout: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ body: `n${k}-${i}`, author: { username: 'al' } }))) });
+  const many = A.autopilotFacts('gitlab', 4, { runner: runner([{ ok: true, stdout: '{}' }, page(1), page(2), { ok: true, stdout: JSON.stringify([{ body: 'last', author: { username: 'al' } }]) }]) });
+  assert.equal(many.comments.length, 201);
+  assert.equal(many.comments[0].body, 'n1-0', 'the oldest note first');
+  assert.match(calls.at(-1)[2], /page=3$/);
+  const capped = A.autopilotFacts('gitlab', 5, { runner: runner([{ ok: true, stdout: '{}' }, ...Array.from({ length: A.NOTE_PAGES + 5 }, (_, k) => page(k))]) });
+  assert.equal(capped.comments.length, A.NOTE_PAGES * 100, 'never more pages than the cap');
+  assert.deepEqual(A.autopilotFacts('gitlab', 3, { runner: runner([{ ok: true, stdout: '{}' }, { ok: true, stdout: '{}' }]) }), { ok: false, reason: 'unreadable glab api notes response' });
   assert.deepEqual(A.autopilotFacts('github', 7, { runner: runner([{ ok: false, stderr: 'denied' }]) }), { ok: false, reason: 'denied' });
   assert.deepEqual(A.autopilotFacts('github', 7, { runner: runner([{ ok: true, stdout: '{' }]) }), { ok: false, reason: 'unreadable gh pr view response' });
   assert.deepEqual(A.autopilotFacts('gitlab', 3, { runner: runner([{ ok: true, stdout: '{}' }, { ok: false }]) }), { ok: false, reason: 'glab api notes failed' });
@@ -431,9 +444,67 @@ test('TC-59: autopilotFacts reads labels and comments from gh and glab, and neve
 });
 
 test('TC-59: prActor reads the label case-insensitively and takes one marker said twice', () => {
-  assert.deepEqual(A.prActor({ labels: ['AutoPilot'], comments: [marker(VALID), `again ${marker(VALID)}`] }), { actor: ACTOR });
-  assert.deepEqual(A.prActor({}), { actor: null });
-  assert.deepEqual(A.prActor(null), { actor: null });
+  assert.deepEqual(A.prActor({ labels: ['AutoPilot'], author: 'AL', comments: own(marker(VALID), `again ${marker(VALID)}`) }), { actor: ACTOR, ignored: 0 });
+  assert.deepEqual(A.prActor({ labels: ['autopilot'], author: 'al', body: marker(VALID), comments: [] }), { actor: ACTOR, ignored: 0 }, 'in the description');
+  assert.deepEqual(A.prActor({ labels: ['autopilot'], author: 'al', comments: [by('cy', marker(VALID))] }, { mergedBy: 'cy' }), { actor: ACTOR, ignored: 0 }, 'by the merger');
+  assert.deepEqual(A.prActor({}), { actor: null, ignored: 0 });
+  assert.deepEqual(A.prActor(null), { actor: null, ignored: 0 });
+});
+
+test('TC-59: a marker by anyone but the PR\'s author or merger is left out, and cannot hide the real one', async () => {
+  const forged = A.prActor({ labels: ['autopilot'], author: 'al', body: '', comments: [by('mallory', marker(VALID))] }, { mergedBy: 'al' });
+  assert.equal(forged.actor, null, 'a forged marker is not copied');
+  assert.equal(forged.ignored, 1);
+  const real = A.prActor({ labels: ['autopilot'], author: 'al', body: '', comments: [...own(marker(VALID)), by('mallory', marker({ run: ACTOR.run, actor: { ...ACTOR, model: 'other' } })), by('mallory', '<!-- yad-autopilot: nope -->')] }, { mergedBy: 'al' });
+  assert.deepEqual(real, { actor: ACTOR, ignored: 2 }, 'a conflicting or broken marker by another login does not suppress the real one');
+  const none = A.prActor({ labels: ['autopilot'], author: null, body: marker(VALID), comments: [by(null, marker(VALID))] });
+  assert.equal(none.actor, null, 'with no author known, nothing is trusted');
+  // Through gate ci: the forged one leaves a person's act and says so; the real one is copied beside a forgery.
+  const before = process.exitCode;
+  for (const [comments, want] of [[[by('mallory', marker(VALID))], undefined], [[...own(marker(VALID)), by('mallory', marker({ run: ACTOR.run, actor: { ...ACTOR, model: 'x' } }))], ACTOR]]) {
+    const { T, ci } = ciProduct();
+    try {
+      const r = await ciMerge(ci, () => facts(['autopilot'], comments));
+      assert.deepEqual(r.closed.actor, want);
+      assert.match(r.out, /1 yad-autopilot marker\(s\) by someone other than its author or merger left out/);
+      assert.equal(process.exitCode, before);
+    } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+  }
+});
+
+test('TC-59: a merge whose marker could not be read is given its actor by a later sweep, and an actor is never changed', async () => {
+  const { T, ci } = ciProduct();
+  const before = process.exitCode;
+  try {
+    const first = await ciMerge(ci, () => ({ ok: false, reason: 'rate limited' }));
+    assert.equal(first.closed.actor, undefined);
+    const again = await ciMerge(ci, () => facts(['autopilot'], own(marker(VALID))));
+    assert.deepEqual(again.closed, { ...first.closed, actor: ACTOR }, 'only the actor is added');
+    assert.match(again.out, /its closing is now recorded as the agent's act/);
+    const third = await ciMerge(ci, () => facts(['autopilot'], own(marker({ run: ACTOR.run, actor: { ...ACTOR, model: 'changed' } }))));
+    assert.equal(third.asked.length, 0, 'a closing with an actor is not asked again');
+    assert.deepEqual(third.closed.actor, ACTOR, 'never changed');
+    assert.equal(process.exitCode, before);
+  } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-59: a read-only local sync on a verified ledger asks the platform nothing', async () => {
+  const { gateSync } = await import('./gate.mjs');
+  const { T, ci } = ciProduct();
+  try {
+    const file = path.join(ci, '.sdlc/product.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), ledger: 'verified' }));
+    const asked = [];
+    const { out, value } = await quiet(() => gateSync(ci, { epic: 'EP-ap', artifact: 'epic.md', today: '2026-12-16', local: true, number: 7,
+      reader: merged, finder: () => ({ ok: true, number: 7, url: null }), branchOf: () => ({ ok: false, reason: 'not asked in tests' }),
+      contentAt: ({ epicDir, artifact }) => ({ ok: true, hash: artifactHash(epicDir, artifact) }),
+      autopilot: (...a) => { asked.push(a); return facts(['autopilot'], own(marker(VALID))); } }));
+    assert.equal(asked.length, 0);
+    assert.equal(value.gates[0]?.passed, true, `the merged review was read and passes: ${out}`);
+    assert.match(out, /advisory view — CI owns the ledger, nothing written locally/);
+    const state = JSON.parse(fs.readFileSync(path.join(ci, 'epics/EP-ap/.sdlc/state.json'), 'utf8'));
+    assert.equal(state.steps[1].status, 'in_review', 'nothing written');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
 // ---- T06 / TC-60: yad status shows an agent's act apart from a person's ---------------------------------------
