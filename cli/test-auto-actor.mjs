@@ -140,3 +140,57 @@ test('TC-57: with no actor, a closing, a Build step close, a trust run and a shi
     assert.equal((await shipFile()).text, BEFORE.ship, 'ship shard');
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
+
+// ---- T03 / TC-58: each record carries the actor exactly; the rest of the record is unchanged -----------------
+
+// The record with its `actor` taken out, as the bytes the writer gives.
+const withoutActor = (text, at) => {
+  const obj = JSON.parse(text);
+  const holder = at(obj);
+  assert.deepEqual(holder.actor, ACTOR, 'the actor exactly');
+  delete holder.actor;
+  return `${JSON.stringify(obj, null, 2)}\n`;
+};
+
+test('TC-58: closingRecord, the Build step close, trustEntry and the ship carry the actor; the rest is unchanged', async () => {
+  const T = tmp();
+  try {
+    // The step closing: the actor is the closing's last key, and nothing else of state.json moves.
+    const closing = closingFile(T, { actor: ACTOR });
+    assert.equal(withoutActor(closing.text, (o) => o.steps[1].closed), BEFORE.closing);
+    assert.equal(Object.keys(closing.state.steps[1].closed).at(-1), 'actor');
+    assert.equal(closing.state.steps[0].closed, undefined, 'the author step closed by the merge keeps no actor');
+    assert.deepEqual(closingRecord({ by: 'al', date: '2026-12-16', via: 'merge', pr: 9, actor: ACTOR }), { ...JSON.parse(BEFORE.closingRecord), actor: ACTOR });
+    // The Build step close.
+    const close = buildCloseFile(T, { actor: ACTOR });
+    assert.equal(withoutActor(close.text, (o) => o.repos.api.steps[0].closed), BEFORE.buildClose);
+    // The trust run.
+    const trust = trustFile(T, { actor: ACTOR, uid: 'abcd1234' });
+    assert.equal(withoutActor(trust.text, (o) => o), BEFORE.trust);
+    // The ship.
+    const ship = await shipFile({ actor: ACTOR });
+    assert.equal(withoutActor(ship.text, (o) => o), BEFORE.ship);
+    assert.deepEqual(ship.ship.actor, ACTOR);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-58: an actor that is not a whole block is dropped from a closing and refused by the Build writers', async () => {
+  const half = { kind: 'agent', track: 'autopilot', run: 'R1' };
+  assert.deepEqual(closingRecord({ via: 'merge', actor: half }), { by: null, date: null, via: 'merge' }, 'never part of a block');
+  assert.deepEqual(closingRecord({ via: 'merge', actor: null }), { by: null, date: null, via: 'merge' });
+  const T = tmp();
+  try {
+    assert.throws(() => buildCloseFile(T, { actor: half }), /actor block is not one the contract names/);
+    assert.throws(() => trustFile(T, { actor: { ...ACTOR, role: 'deploy' } }), /actor block is not one the contract names/);
+    await assert.rejects(() => shipFile({ actor: 'agent' }), /actor block is not one the contract names/);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-58: the actor is written in the contract key order, whatever order it was given in', () => {
+  const T = tmp();
+  try {
+    const shuffled = Object.fromEntries(Object.entries(ACTOR).reverse());
+    const { bs } = buildCloseFile(T, { actor: shuffled });
+    assert.deepEqual(Object.keys(bs.repos.api.steps[0].closed.actor), A.ACTOR_KEYS);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
