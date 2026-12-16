@@ -34,6 +34,15 @@ take the block, makes gate-sync copy it from a merged Autopilot PR, and makes `y
   when the PR has the label `autopilot` and its marker comments
   `<!-- yad-autopilot: {"run": "<run-id>", "actor": {…}} -->` are valid: JSON with exactly `run` and
   `actor`, a valid block (R1) whose `run` equals the marker's `run`, and every marker on the PR the same.
+  - **Who may write the marker.** A marker counts only from the PR's description (its author wrote it) or a
+    comment by the PR's author or its merger. A marker by anyone else is left out with a warning and cannot
+    cancel the counted ones. GitHub: `gh pr view --json labels,author,body,comments` (gh reads every comment
+    itself). GitLab: the MR, then its notes oldest first (`sort=asc`), 100 a page, at most 20 pages: past
+    2,000 notes only the newest are missed, never an early marker.
+  - **A missed copy is repaired.** On a later run (the sweep), a step whose `closed` came from this merged
+    PR and has no `actor` is asked again; a trusted marker adds the actor. It only ever adds one, and never
+    changes an actor already recorded.
+  - A read-only run (a local sync on a verified ledger, or the pre-merge run) asks the platform nothing.
   - A malformed marker, the label without a marker, a marker without the label, or a read of the labels
     and comments that fails: a warning, nothing copied, the exit code unchanged, the gate otherwise as today.
   - Neither label nor marker, or the flag off: handled exactly as today, with no output. With the flag off
@@ -43,6 +52,8 @@ take the block, makes gate-sync copy it from a merged Autopilot PR, and makes `y
   the owner's login: an audit trail, not proof` and one line per act (budget 4), and `--json` adds
   `agentActs: { note, acts }`. Values are printed made safe. With no `actor` anywhere, the lines and the
   `--json` answer are unchanged (no empty key).
+  - The actor's values are text the agent wrote and may hold HTML: the terminal view makes them safe, and
+    any later HTML view (the report) must escape them.
 
 ## Open points for the owner
 
