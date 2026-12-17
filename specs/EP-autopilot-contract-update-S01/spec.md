@@ -10,9 +10,12 @@ The owner's build decisions of 2026-12-16 re-locked the Autopilot contract to sa
 believed to do. Several of the changed rows have no test, or only a test that checks part of the row. Without
 a test per row, the contract and the code can drift apart again with every suite still green.
 
-This story **only adds or renames tests**. It changes no code under `cli/` other than test files. If a new test
-shows the code doing something other than the contract, the build halts for the owner: neither the code nor the
-test is changed to make them agree.
+This story adds or renames tests. If a new test shows the code doing something other than the contract, the build
+halts for the owner: neither the code nor the test is changed to make them agree until the owner decides.
+
+The one halt so far (2026-12-17): `maskTrigger` kept three subcommand words when the program name was left out (not
+a plain word), and the contract allows at most two. The owner kept the contract, so T03 fixes the code: only the
+subcommand words count toward the limit of two. The R7 test is not changed.
 
 ## Requirements
 
@@ -56,9 +59,15 @@ values are typed from the contract text, never read from the code's own constant
 - **R12.** A test that already pins a row is renamed in place, not copied. Every engine test passes and `eslint`
   is clean.
 
+## Notes
+
+- The `--accept-override` refusal with no proposal answers `code: null`. The owner counts that as "no code"
+  (2026-12-17), so R8 accepts a missing key or `null`. That refusal names its text `error`, not `message` as the
+  contract's general refusal line says; this is left for a later clean-up.
+
 ## Non-goals
 
-- Any change to `cli/` code, the contract or the parent story's file.
+- Any change to `cli/` code beyond T03, to the contract or to the parent story's file.
 - Tests about `priority:` in `cli/test-auto-intake.mjs` (story S02).
 
 ## Plan
@@ -74,6 +83,10 @@ Existing tests that already pin a row, renamed in place:
 | TC-17 | `cli/test-auto-intake.mjs`, "the same 6-item goal from each of the six forms…" | `TC-17:` |
 | S4 masking | `cli/test-auto-stops.mjs`, "owner decision 2026-12-16: an S4 trigger…" | `contract: an S4 trigger is masked` |
 | TC-32 | `cli/test-auto-plan.mjs`, "runPlan: a proposed override is in the answer…" | `TC-32 (EP-autopilot-S05 criterion 4):` |
+| TC-32 | `cli/test-auto-plan.mjs`, "inputs: a proposed override is recorded with accepted…" | `TC-32 (EP-autopilot-S05 criterion 4, the mechanism):` |
+| the stop answer | `cli/test-auto-stop.mjs`, "runAuto stop: with the lock off, writes {on, reason, date}…" | `contract: the stop answer (lock off)` |
+| the lock | `cli/test-auto-stop.mjs`, "runAuto stop --clear: refused YAD-AUTO-LOCKED…" | `contract: the lock` |
+| the lock | `cli/test-auto-stop.mjs`, "CLI: `yad auto stop --clear` refuses while locked…" | `contract: the lock (CLI)` |
 | TC-61 | `cli/test-auto-actor.mjs` (two tests) | already `TC-61:`; unchanged |
 
 ## Tasks
@@ -92,6 +105,14 @@ and the file runs in `npm test` and `npm run coverage`.
 - `cli/test-auto-intake.mjs`
 - `cli/test-auto-stops.mjs`
 - `cli/test-auto-plan.mjs`
+- `cli/test-auto-stop.mjs`
 
-**Done when:** the three tests in the Plan table carry the new titles, with no other change; R10–R12 hold.
+**Done when:** the tests in the Plan table carry the new titles, with no other change; R10–R12 hold.
+
+## T03 — fix: an S4 trigger keeps at most two subcommand words
+**Files:**
+- `cli/auto/stops.mjs`
+
+**Done when:** `maskTrigger` counts only the subcommand words toward the limit of two, whether or not the program
+name is kept, and the R7 test passes unchanged.
 <!-- /yad:tasks -->
