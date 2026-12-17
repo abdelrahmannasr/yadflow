@@ -208,10 +208,12 @@ export function maskTrigger(words) {
   const i = list.findIndex((x) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(x));
   const prog = i < 0 ? '' : lastPart(list[i]).toLowerCase();
   const keep = /^[a-z][a-z0-9._-]{0,31}$/.test(prog) ? [prog] : [];
+  const sub = [];
   for (const x of list.slice(i + 1)) {
-    if (keep.length >= 3 || !SUBCOMMAND_WORDS.has(x)) break;
-    keep.push(x);
+    if (sub.length >= 2 || !SUBCOMMAND_WORDS.has(x)) break;
+    sub.push(x);
   }
+  keep.push(...sub);
   return `${keep.join(' ')}${keep.length ? ' ' : ''}… ${MASK}`;
 }
 
