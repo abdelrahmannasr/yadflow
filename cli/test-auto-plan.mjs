@@ -222,7 +222,7 @@ test('inputs: the goal\'s repo is the one with the most items, ties by name; kMa
 });
 
 // TC-32 (the mechanism; the CLI half is below)
-test('inputs: a proposed override is recorded with accepted, and applied only when its ref is accepted', () => {
+test('TC-32 (EP-autopilot-S05 criterion 4, the mechanism): a proposed override is recorded with accepted, and applied only when its ref is accepted', () => {
   const proposals = [{ ref: 'engine#788', field: 'type', value: 'feature', reason: 'looks like a contract change' }];
   const goal = { source: NINE, items: nineItems() };
   const off = I.buildInputs({ goal, calibration: fixture('calibration.json'), proposals });
