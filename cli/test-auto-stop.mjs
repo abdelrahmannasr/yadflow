@@ -196,7 +196,7 @@ function answer(fn) {
 }
 const on = { YAD_AUTOPILOT: '1' };
 
-test('runAuto stop: with the lock off, writes {on, reason, date} in the common dir and answers stopped: true with the path', () => {
+test('contract: the stop answer (lock off) — writes {on, reason, date} in the common dir and answers stopped: true with the path', () => {
   const s = sandbox();
   try {
     const a = answer(() => runAuto(s.root, 'stop', { json: true, env: {}, home: s.home, reason: '  test  ', today: '2026-12-15' }));
@@ -235,7 +235,7 @@ test('runAuto stop: outside a git clone it refuses, naming why', () => {
 });
 
 // TC-02 (stop --clear locked), AC 5
-test('runAuto stop --clear: refused YAD-AUTO-LOCKED with any lock part off; with the lock on it removes the file and answers stopped: false', () => {
+test('contract: the lock — stop --clear is refused YAD-AUTO-LOCKED with the token off; with the lock on it removes the file and answers stopped: false (TC-02)', () => {
   const s = sandbox({ flag: true });
   try {
     fs.writeFileSync(s.stop, JSON.stringify({ on: true, reason: 'test', date: '2026-12-15' }));
@@ -329,7 +329,7 @@ test('CLI: `yad auto stop --reason test` in worktree A, lock off, stops worktree
 });
 
 // AC 5, TC-02
-test('CLI: `yad auto stop --clear` refuses while locked, and with the lock on removes the file and answers stopped: false', () => {
+test('contract: the lock (CLI) — `yad auto stop --clear` refuses while locked, and with the lock on removes the file and answers stopped: false (TC-02)', () => {
   const s = sandbox({ flag: true });
   try {
     assert.equal(yad(s.root, s.home, ['auto', 'stop']).status, 0);

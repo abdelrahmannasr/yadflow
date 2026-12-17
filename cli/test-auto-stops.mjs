@@ -804,7 +804,7 @@ test('review: an agent\'s shell write of a goal\'s run log or decision is refuse
   }
 });
 
-test('owner decision 2026-12-16: an S4 trigger holds only program names, never an argument or value', () => {
+test('contract: an S4 trigger is masked (owner decision 2026-12-16) — only program names, never an argument or value', () => {
   for (const line of ['echo "KEY=sk-live-123456" > .env', 'gh secret set NPM_TOKEN --body sk-live-123456', 'cat .env.local']) {
     const v = inRunGuard(ENGINE, () => G.agentGuardDecision(line));
     assert.equal(v.stop.rule, 'S4');

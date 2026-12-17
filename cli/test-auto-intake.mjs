@@ -424,7 +424,7 @@ function writePhase(root, phase, epics, { host = 'github.com', repo = 'acme/app'
 }
 
 // TC-17
-test('the same 6-item goal from each of the six forms gives the same item list', () => {
+test('TC-17: the six goal forms give the same type, priority and order; ref and repo differ by source', () => {
   const s = product();
   try {
     writeEpic(s.root, 'EP-sample', SAMPLE.map((x) => ({ type: x.type, priority: x.priority })));
