@@ -469,6 +469,20 @@ test('epic: leaves out shipped and retired stories, falls back to the epic\'s ty
   } finally { s.done(); }
 });
 
+// EP-autopilot-contract-update-S02: the story template's optional `priority:` line, read by every value.
+test('epic: reads a story\'s own priority — P0 to P3, any case, the template\'s comment; anything else or none is unclear', () => {
+  const s = product();
+  try {
+    const values = ['P0', 'P1', 'P2', 'P3', 'p1', 'P1   # optional: leave the line out when the story has no priority', 'P4', 'high', undefined];
+    writeEpic(s.root, 'EP-prio', values.map((priority) => ({ priority })));
+    const r = A.readGoal(s.root, 'epic:EP-prio', { env: s.env, runner: world().runner });
+    assert.equal(r.ok, true, r.message);
+    const want = ['P0', 'P1', 'P2', 'P3', 'P1', 'P1', null, null, null];
+    assert.deepEqual(r.items, want.map((priority, i) => ({ ref: `EP-prio-S0${i + 1}`, repo: 'app', type: 'feature', priority, unclear: priority === null })));
+    assert.deepEqual(r.unclear, ['EP-prio-S07', 'EP-prio-S08', 'EP-prio-S09'], 'a value outside P0–P3, or no line, leaves the item unclear');
+  } finally { s.done(); }
+});
+
 test('epic: refusals — no epic, nothing left to build, a story in a repo that is not connected or in none', () => {
   const s = product();
   try {
