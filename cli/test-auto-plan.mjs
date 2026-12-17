@@ -425,7 +425,7 @@ test('runPlan: refusals write nothing — a usage error, a bad id, too large, a 
 });
 
 // TC-32 through plan: a proposer the planner is given (open point 1)
-test('runPlan: a proposed override is in the answer and not applied; --accept-override applies and records it', () => {
+test('TC-32 (EP-autopilot-S05 criterion 4): a proposed override is in the answer and not applied; --accept-override applies and records it', () => {
   const s = product();
   try {
     const propose = (items) => items.filter((i) => i.ref === 'engine#788').map((i) => ({ ref: i.ref, field: 'type', value: 'feature', reason: 'looks like a contract change' }));
