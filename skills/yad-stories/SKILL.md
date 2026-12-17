@@ -156,6 +156,7 @@ epic: EP-<slug>
 status: draft
 owner: <inherit from epic.md owner>   # the epic owner carries through; not retyped
 repos: [<subset of epic.repos this story implements>]
+priority: <P0|P1|P2|P3>   # optional: leave the line out when the story has no priority
 code-context: { repos: [], loaded: <YYYY-MM-DD or none>, brain: <current|behind|none> }   # code-maps anchoring "Notes for build" (Step 2b); brain = the project brain's state (E179)
 design-frames: []
 ---
@@ -173,6 +174,12 @@ As a <role>, I want <capability>, so that <outcome>.
 ```
 
 `repos` is the field the later build phase reads to know where to scaffold specs — set it precisely.
+
+`priority` is optional. It is one of `P0`, `P1`, `P2` or `P3`, the same scale as the issue priority
+labels (`P0` is the most urgent). Write it on one line, `priority: P1`, when the epic or the person says
+how urgent the story is; never guess one. Leave the line out when the story has no priority. A value
+outside `P0`–`P3` is read as no priority. The field is part of the story, so the stories review approves
+it like `repos`, and changing it after that review passed means the review must approve it again.
 
 `design-frames` lists the design-tool frame IDs (`nodeId`s from `design-links.json`, Step 2c) of the
 screens this story builds, on ONE line: `design-frames: [12:34, 56:78]`. Leave it `[]` for a story with
