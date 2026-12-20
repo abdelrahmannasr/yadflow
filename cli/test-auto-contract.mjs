@@ -413,15 +413,17 @@ function calibrationProject() {
   return { T, root, home, done: () => fs.rmSync(T, { recursive: true, force: true }) };
 }
 const pr = (n, branch, created, merged, commits = []) => ({ number: n, headRefName: branch, baseRefName: 'main', createdAt: created, mergedAt: merged, additions: 3, deletions: 1, changedFiles: 1,
-  title: ODD.path, body: '', author: { login: ODD.login }, commits: commits.map((d) => ({ committedDate: d, authoredDate: d })) });
+  title: ODD.path, body: '', author: { login: ODD.login }, commits: { nodes: commits.map((d) => ({ commit: { committedDate: d, authoredDate: d } })) } });
+// GitHub's one-page answer to the merged-PR GraphQL query.
+const page = (nodes) => JSON.stringify({ data: { repository: { pullRequests: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } } });
 function calibrationRunner() {
   return (cmd, args) => {
     if (cmd === 'which' || cmd === 'where') return { ok: true, stdout: `/bin/${args[0]}`, stderr: '' };
     if (cmd === 'gh' && args[0] === 'auth') return { ok: true, stdout: '', stderr: '' };
-    if (cmd === 'gh' && args[0] === 'pr') {
-      const repo = args[args.indexOf('--repo') + 1];
-      if (repo === 'github.com/acme/orchard-engine') return { ok: true, stderr: '', stdout: JSON.stringify([pr(1, 'feat/EP-x-S01-T01-a', day(20), day(20, '11:00'), [day(20, '09:30')]), pr(2, ODD.branch, day(21), day(21, '12:00'))]) };
-      if (repo === 'github.com/acme/orchard-product') return { ok: true, stderr: '', stdout: JSON.stringify([pr(10, 'review/EP-x/epic', day(20, '09:00'), day(20, '09:05')), pr(11, `review/EP-x/${ODD.branch}`, day(20, '09:00'), day(20, '09:30'))]) };
+    if (cmd === 'gh' && args.includes('graphql')) {
+      const repo = args.includes('owner=acme') ? args.find((a) => a.startsWith('name=')) : null;
+      if (repo === 'name=orchard-engine') return { ok: true, stderr: '', stdout: page([pr(1, 'feat/EP-x-S01-T01-a', day(20), day(20, '11:00'), [day(20, '09:30')]), pr(2, ODD.branch, day(21), day(21, '12:00'))]) };
+      if (repo === 'name=orchard-product') return { ok: true, stderr: '', stdout: page([pr(10, 'review/EP-x/epic', day(20, '09:00'), day(20, '09:05')), pr(11, `review/EP-x/${ODD.branch}`, day(20, '09:00'), day(20, '09:30'))]) };
       return { ok: false, stdout: '', stderr: 'HTTP 404' };
     }
     if (cmd === 'git' && args.includes('for-each-ref')) return { ok: true, stdout: `${day(20, '13:00')}\n${day(21, '13:00')}\n`, stderr: '' };

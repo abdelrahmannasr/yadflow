@@ -220,12 +220,27 @@ const LEAKS = Object.freeze({
   branch: 'jane-private-branch',
 });
 const day = (d, hm = '10:00') => `2026-11-${d}T${hm}:00Z`;
-// A merged GitHub PR as `gh pr list --json` gives it, with the text fields the read must never keep.
+// A merged GitHub PR as a node of the GraphQL `pullRequests` answer, with the text fields the read must never keep
+// (a real answer holds only what the query asks for; the fake holds more, so a read that kept them would show).
 const ghPr = (n, branch, created, merged, { adds = 0, dels = 0, files = 0, commits = [], base = 'main' } = {}) => ({
   number: n, headRefName: branch, baseRefName: base, createdAt: created, mergedAt: merged, additions: adds, deletions: dels, changedFiles: files,
   title: LEAKS.title, body: `${LEAKS.prompt} ${LEAKS.secret} ${LEAKS.path}`, author: { login: LEAKS.login, name: LEAKS.name },
-  commits: commits.map((d) => ({ committedDate: d, authoredDate: d, messageHeadline: LEAKS.prompt, authors: [{ name: LEAKS.name, email: 'jane@example.com', login: LEAKS.login }] })),
+  commits: { nodes: commits.map((d) => ({ commit: { committedDate: d, authoredDate: d, messageHeadline: LEAKS.prompt,
+    authors: { nodes: [{ name: LEAKS.name, email: 'jane@example.com', user: { login: LEAKS.login } }] } } })) },
 });
+// The `gh api graphql` call's `-f key=value` fields.
+const ghFields = (args) => Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === '-f' ? [[a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]] : [])));
+// GitHub's answer to one page: 50 PRs from the cursor on (`c<index>`), and the cursor of the next page; an unknown
+// cursor fails as a bad request would.
+const ghAnswer = (rows, cursor) => {
+  const from = cursor === undefined ? 0 : /^c\d+$/.test(cursor) ? Number(cursor.slice(1)) : -1;
+  if (from < 0 || from > rows.length) return { ok: false, stdout: '', stderr: 'HTTP 400: bad cursor' };
+  const next = from + 50;
+  return { ok: true, stdout: JSON.stringify({ data: { repository: { pullRequests: { nodes: rows.slice(from, next),
+    pageInfo: { hasNextPage: next < rows.length, endCursor: next < rows.length ? `c${next}` : null } } } } }), stderr: '' };
+};
+// The real refusal of 2026-12-20, as gh gives it for `gh pr list --json …,commits`.
+const REFUSED = 'By the time this query traverses to the authors connection, it is requesting up to 1,000,000 possible nodes which exceeds the maximum limit of 500,000.';
 const ENGINE_PRS = [
   ghPr(1, 'feat/EP-x-S01-T01-lock', day(20), day(20, '11:00'), { adds: 10, dels: 5, files: 2, commits: [day(20, '09:30')] }),
   ghPr(2, 'fix/EP-x-S01-T02-more', day(20), day(20, '12:00'), { adds: 100, files: 4, commits: [day(20, '09:00'), day(20, '10:30')] }),
@@ -293,10 +308,11 @@ function fakeRunner(calls = []) {
     calls.push([cmd, ...args]);
     if (cmd === 'which' || cmd === 'where') return { ok: true, stdout: `/bin/${args[0]}`, stderr: '' };
     if (cmd === 'gh' && args[0] === 'auth') return { ok: true, stdout: '', stderr: '' };
-    if (cmd === 'gh' && args[0] === 'pr') {
-      const repo = args[args.indexOf('--repo') + 1];
-      const rows = repo === 'github.com/acme/orchard-engine' ? ENGINE_PRS : repo === 'github.com/acme/orchard-product' ? PRODUCT_PRS : null;
-      return rows ? { ok: true, stdout: JSON.stringify(rows), stderr: '' } : { ok: false, stdout: '', stderr: `HTTP 404 for ${LEAKS.path}` };
+    if (cmd === 'gh' && args.includes('graphql')) {
+      const f = ghFields(args);
+      const repo = args[args.indexOf('--hostname') + 1] === 'github.com' ? `${f.owner}/${f.name}` : null;
+      const rows = repo === 'acme/orchard-engine' ? ENGINE_PRS : repo === 'acme/orchard-product' ? PRODUCT_PRS : null;
+      return rows ? ghAnswer(rows, f.cursor) : { ok: false, stdout: '', stderr: `HTTP 404 for ${LEAKS.path}` };
     }
     if (cmd === 'git' && args.includes('for-each-ref')) return { ok: true, stdout: `${day(20, '13:00')}\n${day(21, '13:00')}\n`, stderr: '' };
     return { ok: false, stdout: '', stderr: 'unexpected' };
@@ -347,9 +363,10 @@ test('calibrate: every measure from the fixtures — PR times, review gates, dep
     assert.equal(r.sessionLogs, 'read');
     assert.equal(c.sessionLogs, 'read');
     assert.deepEqual(r.warnings, []);
-    // The platform was asked for numbers, dates and branches only.
-    const asked = calls.find((x) => x[0] === 'gh' && x[1] === 'pr');
-    assert.doesNotMatch(asked[asked.indexOf('--json') + 1], /title|body|author/);
+    // The platform was asked for numbers, dates and branches only, one page for each repo.
+    const asked = calls.filter((x) => x[0] === 'gh' && x.includes('graphql'));
+    assert.equal(asked.length, 2);
+    for (const a of asked) assert.doesNotMatch(ghFields(a.slice(1)).query, /\b(authors?|title|body|message\w*)\b/);
     // The same inputs give the same file.
     assert.deepEqual(cal.calibrate(p.root, { sessions: true, home: p.home, env: {}, runner: fakeRunner(), now: NOW_CAL }).calibration, c);
     // Every quantile leaf is `{n, p10, p50, p90}` of whole numbers or "not available".
@@ -372,9 +389,103 @@ test('calibrate: TC-24 — names, a path, a prompt and a fake secret in the PR d
     for (const [what, s] of Object.entries(LEAKS)) assert.equal(all.includes(s), false, `${what} leaked`);
     for (const s of ['janeqdoe', 'jane@example.com', 'Jane', p.T, p.home, 'acme', 'orchard', '/Users/', '.claude', '.codex', 'sk-']) assert.equal(all.includes(s), false, `${s} leaked`);
     // A failing read names the repo and a fixed word, never the platform's own error text.
-    const bad = cal.calibrate(p.root, { sessions: false, home: p.home, env: {}, runner: (cmd, args) => (cmd === 'gh' && args[0] === 'pr' ? { ok: false, stdout: '', stderr: `HTTP 500 ${LEAKS.path}` } : fakeRunner()(cmd, args)), now: NOW_CAL });
+    const bad = cal.calibrate(p.root, { sessions: false, home: p.home, env: {}, runner: (cmd, args) => (cmd === 'gh' && args.includes('graphql') ? { ok: false, stdout: '', stderr: `HTTP 500 ${LEAKS.path}` } : fakeRunner()(cmd, args)), now: NOW_CAL });
     assert.ok(bad.warnings.some((w) => /^platform-prs: the PRs of engine not read \(other\)$/.test(w)), bad.warnings.join('\n'));
     assert.equal(JSON.stringify(bad).includes(LEAKS.path), false);
+  } finally { p.done(); }
+});
+
+// ---- EP-autopilot-live-fixes-S01: the GitHub read is a paged GraphQL query under GitHub's node limit ---------------
+
+// A runner whose `gh api graphql` answers come from `answer(fields, args)`; everything else from the fixtures.
+const ghRunner = (answer, calls = []) => (cmd, args) => {
+  if (cmd === 'gh' && args.includes('graphql')) { calls.push(args); return answer(ghFields(args), args); }
+  return fakeRunner()(cmd, args);
+};
+const ENGINE = { platform: 'github', gitUrl: 'https://github.com/acme/orchard-engine.git' };
+const taskPr = (i, opts = {}) => ghPr(i, `feat/EP-x-S01-T0${(i % 9) + 1}`, day(20), day(20, '11:00'), { adds: 1, files: 1, commits: [day(20, '09:00')], ...opts });
+
+test('calibrate: the GraphQL query asks for no author and no text, 50 PRs and 100 commits a page, on the repo\'s host', () => {
+  const calls = [];
+  const r = cal.readMergedPrs(ENGINE, { runner: ghRunner((f) => ghAnswer(ENGINE_PRS, f.cursor), calls), env: {} });
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 1);
+  const [args] = calls;
+  assert.deepEqual(args.slice(0, 4), ['api', '--hostname', 'github.com', 'graphql']);
+  const f = ghFields(args);
+  assert.deepEqual(Object.keys(f).sort(), ['name', 'owner', 'query'], 'the first page sends no cursor');
+  assert.deepEqual([f.owner, f.name], ['acme', 'orchard-engine']);
+  assert.doesNotMatch(f.query, /\bauthors?\b/);
+  assert.doesNotMatch(f.query, /\b(title|body|bodyText|message\w*|login|email)\b/);
+  assert.deepEqual(f.query.match(/\b(first|last):\s*\d+/g), ['first:50', 'first:100']);
+  for (const k of ['number', 'createdAt', 'mergedAt', 'headRefName', 'baseRefName', 'additions', 'deletions', 'changedFiles', 'committedDate',
+    'hasNextPage', 'endCursor']) assert.match(f.query, new RegExp(`\\b${k}\\b`), k);
+  assert.match(f.query, /states:\s*MERGED/);
+});
+
+test('calibrate: every page is read, in order, up to 1,000 PRs; the PRs come out as before', () => {
+  const rows = Array.from({ length: 60 }, (_, i) => taskPr(i + 1, { adds: i, dels: 1, files: 2 }));
+  const calls = [];
+  const r = cal.readMergedPrs(ENGINE, { runner: ghRunner((f) => ghAnswer(rows, f.cursor), calls), env: {} });
+  assert.equal(r.ok, true);
+  assert.deepEqual(calls.map((a) => ghFields(a).cursor), [undefined, 'c50']);
+  assert.equal(r.prs.length, 60);
+  assert.deepEqual(r.prs[59], { createdAt: Date.parse(day(20)), mergedAt: Date.parse(day(20, '11:00')), branch: 'feat/EP-x-S01-T07', base: 'main',
+    size: 60, files: 2, commitDates: [Date.parse(day(20, '09:00'))] });
+  // The cap: 1,060 merged PRs are 20 pages of 50, and the read stops at 1,000.
+  const many = Array.from({ length: 1060 }, (_, i) => taskPr(i + 1));
+  const capped = [];
+  const c = cal.readMergedPrs(ENGINE, { runner: ghRunner((f) => ghAnswer(many, f.cursor), capped), env: {} });
+  assert.equal(c.prs.length, 1000);
+  assert.equal(capped.length, 20);
+  // A next page with no cursor is an answer yad cannot read, never a short list.
+  const noCursor = () => ({ ok: true, stdout: JSON.stringify({ data: { repository: { pullRequests: { nodes: rows.slice(0, 50), pageInfo: { hasNextPage: true, endCursor: null } } } } }), stderr: '' });
+  assert.deepEqual(cal.readMergedPrs(ENGINE, { runner: ghRunner(noCursor), env: {} }), { ok: false, kind: 'unreadable' });
+});
+
+test('calibrate: a PR with more than 100 commits keeps the 100 dates it read and still counts', () => {
+  const p = project();
+  try {
+    // GitHub gives the oldest 100 of 150 commits, all from before the PR opened (the newer 50 are not read).
+    const dates = Array.from({ length: 100 }, (_, i) => `2026-11-19T${String(i % 24).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00Z`);
+    const big = [ghPr(7, 'feat/EP-x-S03-T01-big', day(20), day(20, '11:00'), { adds: 5000, files: 80, commits: dates })];
+    const runner = ghRunner((f) => ghAnswer(f.name === 'orchard-engine' ? big : PRODUCT_PRS, f.cursor));
+    assert.equal(cal.readMergedPrs(ENGINE, { runner, env: {} }).prs[0].commitDates.length, 100);
+    const e = cal.calibrate(p.root, { sessions: false, home: p.home, env: {}, runner, now: NOW_CAL }).calibration.build_task_prs.engine;
+    assert.equal(e.prs, 1);
+    // The earliest read commit is 2026-11-19 00:00, 34 hours before the PR opened; none read came after it.
+    assert.deepEqual(e.work_before_pr_min, { n: 1, p10: 2040, p50: 2040, p90: 2040 });
+    assert.equal(e.rework_after_pr_permille, 0);
+    assert.equal(e.rework_sample, 1);
+  } finally { p.done(); }
+});
+
+test('calibrate: a refused query (GitHub\'s node limit, 2026-12-20) is "not read (refused)", never guessed and never quoted', () => {
+  const errors = JSON.stringify({ errors: [{ type: 'MAX_NODE_LIMIT_EXCEEDED', message: `${REFUSED} ${LEAKS.path}` }] });
+  const refusals = {
+    'gh exits 1 and prints the errors': () => ({ ok: false, stdout: errors, stderr: `GraphQL: ${REFUSED} ${LEAKS.path}` }),
+    'gh exits 1 with the message only': () => ({ ok: false, stdout: '', stderr: `GraphQL: ${REFUSED} ${LEAKS.path}` }),
+    'errors beside partial data, exit 0': (f) => ({ ok: true, stdout: JSON.stringify({ ...JSON.parse(ghAnswer(ENGINE_PRS, f.cursor).stdout), ...JSON.parse(errors) }), stderr: '' }),
+  };
+  const p = project();
+  try {
+    for (const [how, answer] of Object.entries(refusals)) {
+      assert.deepEqual(cal.readMergedPrs(ENGINE, { runner: ghRunner(answer), env: {} }), { ok: false, kind: 'refused' }, how);
+      const r = cal.calibrate(p.root, { sessions: false, home: p.home, env: {}, runner: ghRunner(answer), now: NOW_CAL });
+      assert.ok(r.warnings.includes('platform-prs: the PRs of engine not read (refused)'), `${how}\n${r.warnings.join('\n')}`);
+      assert.ok(r.warnings.includes('platform-prs: the Product\'s PRs not read (refused)'), how);
+      assert.deepEqual(r.sources[0], { name: 'platform-prs', read: false, n: 0 }, how);
+      for (const k of ['build_task_prs', 'shape_review_gates']) assert.equal(r.calibration[k], lim.NA, `${how}: ${k}`);
+      assert.equal(r.calibration.deploy.merge_to_release_min, lim.NA, how);
+      const all = JSON.stringify(r);
+      for (const s of ['500,000', 'MAX_NODE', LEAKS.path]) assert.equal(all.includes(s), false, `${how}: ${s} leaked`);
+    }
+    // A failure on a later page fails the whole read: no partial list is kept.
+    const rows = Array.from({ length: 60 }, (_, i) => taskPr(i + 1));
+    const late = (f) => (f.cursor ? refusals['gh exits 1 and prints the errors']() : ghAnswer(rows, f.cursor));
+    assert.deepEqual(cal.readMergedPrs(ENGINE, { runner: ghRunner(late), env: {} }), { ok: false, kind: 'refused' });
+    // A command that failed with no GraphQL answer is still `other`.
+    assert.deepEqual(cal.readMergedPrs(ENGINE, { runner: ghRunner(() => ({ ok: false, stdout: '', stderr: 'HTTP 502' })), env: {} }), { ok: false, kind: 'other' });
   } finally { p.done(); }
 });
 
@@ -489,19 +600,19 @@ const YAD = new URL('../bin/yad.mjs', import.meta.url).pathname;
 const { tokenPath } = await import('./auto/lock.mjs');
 const { runAuto } = await import('./auto.mjs');
 
-// PATH holds only node, git, `which` (yad asks it where gh is) and a fake `gh` that answers from the fixtures.
+// PATH holds only node, git, `which` (yad asks it where gh is) and a fake `gh` that answers the GraphQL read from the fixtures.
 function fakeBin(dir) {
   fs.mkdirSync(dir, { recursive: true });
   fs.symlinkSync(process.execPath, path.join(dir, 'node'));
   for (const tool of ['git', 'which']) fs.symlinkSync(execFileSync('which', [tool], { encoding: 'utf8' }).trim(), path.join(dir, tool));
-  put(path.join(dir, 'engine-prs.json'), JSON.stringify(ENGINE_PRS));
-  put(path.join(dir, 'product-prs.json'), JSON.stringify(PRODUCT_PRS));
+  put(path.join(dir, 'engine-prs.json'), ghAnswer(ENGINE_PRS).stdout);
+  put(path.join(dir, 'product-prs.json'), ghAnswer(PRODUCT_PRS).stdout);
   put(path.join(dir, 'gh'), `#!/bin/sh
 case "$1" in
   auth) exit 0 ;;
-  pr) for a in "$@"; do case "$a" in
-        */orchard-engine) /bin/cat '${path.join(dir, 'engine-prs.json')}'; exit 0 ;;
-        */orchard-product) /bin/cat '${path.join(dir, 'product-prs.json')}'; exit 0 ;;
+  api) for a in "$@"; do case "$a" in
+        name=orchard-engine) /bin/cat '${path.join(dir, 'engine-prs.json')}'; exit 0 ;;
+        name=orchard-product) /bin/cat '${path.join(dir, 'product-prs.json')}'; exit 0 ;;
       esac; done; exit 1 ;;
 esac
 exit 1
