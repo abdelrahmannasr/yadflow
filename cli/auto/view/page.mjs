@@ -313,17 +313,37 @@ export function accValue(p, field) {
   if (v && typeof v === 'object' && Object.values(v).every(Number.isSafeInteger)) return out(Object.entries(v).map(([k, n]) => `${k} ${int(n)}`));
   return out([valueText(field)]);
 }
+// What the verdict's bold line names: per track (Autopilot, then classic), "time" then "cost" when some
+// scenario of the track has it "not available"; no track named when both list the same.
+export function missingLine(plan) {
+  const sc = plan?.scenarios || [];
+  const listOf = (x) => [x.some((s) => isNA(s.timeMin)) && 'time', x.some((s) => isNA(s.costMicroUsd?.total)) && 'cost'].filter(Boolean);
+  const a = listOf(sc.filter((s) => s.track === 'autopilot')), c = listOf(sc.filter((s) => s.track === 'classic'));
+  let what;
+  if (a.join() === c.join()) what = a.join(' and ');
+  else {
+    const parts = [a.length && `Autopilot's ${a.join(' and ')}`, c.length && `classic's ${c.join(' and ')}`].filter(Boolean);
+    what = parts.join(parts.some((x) => x.includes(' and ')) ? ', and ' : ' and ');
+  }
+  if (!what) what = listOf(sc).join(' and ');
+  return what ? `${what[0].toUpperCase()}${what.slice(1)} cannot be shown yet.` : null;
+}
 // The verdict: the first state that holds, with its badge, bold line and sentence.
 export function verdictOf(plan, counts) {
   const sc = plan?.scenarios || [];
-  const naTime = sc.some((s) => isNA(s.timeMin) || isNA(s.costMicroUsd?.total));
+  const naTime = sc.some((s) => isNA(s.timeMin));
+  const naCost = sc.some((s) => isNA(s.costMicroUsd?.total));
   const n = counts.missing;
   const have = `${n} input${n === 1 ? ' has' : 's have'} no data.`;
-  if (naTime) {
+  if (naTime || naCost) {
     const a = picksOf(plan, 'autopilot').balanced, c = picksOf(plan, 'classic').balanced;
     const yours = a && c && !isNA(a.ownerActionsPermille) && !isNA(c.ownerActionsPermille) ? ` Your actions (${acts(a.ownerActionsPermille)} against ${acts(c.ownerActionsPermille)}) do not need them.` : '';
-    return { state: 'not-ready', badge: 'Not ready', line: 'Time and cost cannot be shown yet.',
-      text: `${have} The plan's time and cost are worked out from them, so they read "not available" instead of a guess.${yours}` };
+    const line = missingLine(plan);
+    if (!naTime) return { state: 'no-cost', badge: 'No cost yet', line,
+      text: `Every time is shown. The cost is worked out from inputs that have no data, so it reads "not available" instead of a guess. What fills them is under Missing.${yours}` };
+    const measures = naCost ? 'time and cost are worked out from them, so they read' : 'time is worked out from them, so it reads';
+    return { state: 'not-ready', badge: 'Not ready', line,
+      text: `${have} The plan's ${measures} "not available" instead of a guess.${yours}` };
   }
   if (n) return { state: 'partly', badge: 'Partly', line: 'Some numbers rest on missing data.', text: `${have} The figures that need them read "not available".` };
   const e = counts.estimate;

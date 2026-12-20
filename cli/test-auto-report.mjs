@@ -662,7 +662,7 @@ test('trust section: the live plan — missing inputs grouped by what fills them
   assert.deepEqual(w.doc.querySelectorAll('#accuracy .acc-group[data-group="other"] .acc-fill').map((x) => x.textContent), ['no plan-limit reading for the week', 'no plan-limit reading for the 5-hour window']);
 });
 
-test('trust section: the verdict has four states, decided in order', () => {
+test('trust section: the verdict has five states, decided in order', () => {
   const live = pageDom(liveData());
   const a = PG.picksOf(live.api.state.plan, 'autopilot').balanced, c = PG.picksOf(live.api.state.plan, 'classic').balanced;
   assert.equal(verdict(live).textContent, `Not readyTime and cost cannot be shown yet.9 inputs have no data. The plan's time and cost are worked out from them, so they read "not available" instead of a guess. Your actions (${PG.acts(a.ownerActionsPermille)} against ${PG.acts(c.ownerActionsPermille)}) do not need them.`);
@@ -682,6 +682,55 @@ test('trust section: the verdict has four states, decided in order', () => {
   const one = pageDom(pageData({ limits: { ...MEASURED_LIMITS, weeklyCapacityMicroUsd: { value: M.NA, status: 'not-available', source: 'no spend for the window' } }, edit: (i) => { i.rates.stopPerTask.status = 'proposal'; } }));
   assert.equal(verdict(one).textContent, 'PartlySome numbers rest on missing data.1 input has no data. The figures that need them read "not available".');
   assert.match(one.doc.querySelector('#accuracy [data-path="rates.stopPerTask"]').textContent, /20%not approved$/);
+});
+
+// The second live run of 2026-12-20: these inputs were measured, so only tokens.review and the two plan limits are missing.
+const LIVE2_KNOWN = {
+  'durations.classicGateWait': ['measured', 'autopilot/calibration.json#shape_review_gates', { epic: { a: 1, m: 5, b: 46 }, stories: { a: 1, m: 4, b: 33 } }],
+  'durations.classicPrWait': ['measured', 'autopilot/calibration.json#build_task_prs.engine.pr_open_to_merge_min', { a: 17, m: 71, b: 580 }],
+  'durations.deployWait': ['measured', 'autopilot/calibration.json#deploy.merge_to_release_min', { a: 1, m: 2308, b: 10598 }],
+  'durations.ownerStopResponse': ['measured-proxy', 'autopilot/calibration.json#build_task_prs.engine.pr_open_to_merge_min', { a: 17, m: 71, b: 580 }],
+  'durations.taskWork': ['measured', 'autopilot/calibration.json#build_task_prs.engine.work_before_pr_min', { a: 12, m: 46, b: 613 }],
+  'tokens.perTaskPr': ['measured', 'autopilot/calibration.json#tokens.monthly[2026-11].per_merged_pr', { input: 99, output: 31384, cacheRead: 7849766, cacheWrite: 180861 }],
+};
+const live2Data = () => pageData({ edit: restate(LIVE.map((row) => (LIVE2_KNOWN[row[0]] ? [row[0], ...LIVE2_KNOWN[row[0]]] : row))) });
+// A plan of one Autopilot and one classic scenario; each says whether its time and its cost are "not available".
+const naPlan = (auto, classic) => ({ scenarios: [['autopilot', auto], ['classic', classic]].map(([track, [time, cost]]) => ({ id: track, track, timeMin: time ? M.NA : 100, costMicroUsd: { total: cost ? M.NA : 5 } })) });
+
+test('trust section: the verdict\'s bold line names what is missing, and on which track', () => {
+  const rows = [
+    [[true, true], [true, true], 'Time and cost cannot be shown yet.'],
+    [[false, true], [false, false], 'Autopilot\'s cost cannot be shown yet.'],
+    [[false, true], [false, true], 'Cost cannot be shown yet.'],
+    [[true, true], [false, true], 'Autopilot\'s time and cost, and classic\'s cost cannot be shown yet.'],
+    [[false, false], [true, false], 'Classic\'s time cannot be shown yet.'],
+    [[true, false], [false, true], 'Autopilot\'s time and classic\'s cost cannot be shown yet.'],
+    [[true, false], [true, false], 'Time cannot be shown yet.'],
+  ];
+  for (const [a, c, line] of rows) assert.equal(PG.missingLine(naPlan(a, c)), line, line);
+  assert.equal(PG.missingLine(naPlan([false, false], [false, false])), null);
+  // Not ready names its measures in good grammar; no cost yet says every time is shown.
+  const counts = { missing: 1, estimate: 0 };
+  assert.deepEqual(PG.verdictOf(naPlan([false, false], [true, false]), counts), { state: 'not-ready', badge: 'Not ready', line: 'Classic\'s time cannot be shown yet.',
+    text: '1 input has no data. The plan\'s time is worked out from them, so it reads "not available" instead of a guess.' });
+  assert.equal(PG.verdictOf(naPlan([true, false], [false, true]), counts).text, '1 input has no data. The plan\'s time and cost are worked out from them, so they read "not available" instead of a guess.');
+  assert.deepEqual(PG.verdictOf(naPlan([false, true], [false, true]), { missing: 3, estimate: 2 }), { state: 'no-cost', badge: 'No cost yet', line: 'Cost cannot be shown yet.',
+    text: 'Every time is shown. The cost is worked out from inputs that have no data, so it reads "not available" instead of a guess. What fills them is under Missing.' });
+});
+
+test('trust section: the live plan of the second run — every time shown, Autopilot\'s cost missing — is NO COST YET', () => {
+  const p = pageDom(live2Data());
+  const plan = p.api.state.plan;
+  assert.ok(plan.scenarios.every((s) => !PG.isNA(s.timeMin)), 'every time is shown');
+  assert.ok(plan.scenarios.some((s) => s.track === 'autopilot' && PG.isNA(s.costMicroUsd.total)), 'Autopilot\'s cost is missing');
+  assert.ok(plan.scenarios.filter((s) => s.track === 'classic').every((s) => !PG.isNA(s.costMicroUsd.total)), 'classic\'s cost is shown');
+  assert.match(p.doc.querySelector('#accuracy .acc-missing h3').textContent, /^Missing 3$/);
+  const a = PG.picksOf(plan, 'autopilot').balanced, c = PG.picksOf(plan, 'classic').balanced;
+  assert.equal(verdict(p).textContent, `No cost yetAutopilot's cost cannot be shown yet.Every time is shown. The cost is worked out from inputs that have no data, so it reads "not available" instead of a guess. What fills them is under Missing. Your actions (${PG.acts(a.ownerActionsPermille)} against ${PG.acts(c.ownerActionsPermille)}) do not need them.`);
+  assert.ok(verdict(p).classList.contains('no-cost'));
+  assert.equal(verdict(p).getAttribute('role'), 'status');
+  assert.equal(verdict(p).querySelector('.acc-badge').className, 'acc-badge', 'the default dotted muted badge');
+  assert.doesNotMatch(readView('page.css'), /no-cost/, 'no style of its own');
 });
 
 test('trust section: every input of the worked example has a plain name; one the table does not know shows its machine name', () => {
