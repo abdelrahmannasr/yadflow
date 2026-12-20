@@ -321,7 +321,8 @@ const NINE_ITEMS = Object.entries(fixture('engine-nine.json').issues).map(([n, x
 const NINE = `issues:${NINE_ITEMS.map((i) => i.ref).join(',')}`;
 // The page's data, as report.mjs writes it, for the 9 engine issues and the worked example's calibration.
 function pageData({ calibration = fixture('calibration.json'), limits = null, stop = null, decision = null, edit = null } = {}) {
-  const inputs = IN.buildInputs({ goal: { source: NINE, items: NINE_ITEMS }, calibration, limits });
+  // A copy: buildInputs may share its default fields between calls, and `edit` changes them in place.
+  const inputs = JSON.parse(JSON.stringify(IN.buildInputs({ goal: { source: NINE, items: NINE_ITEMS }, calibration, limits })));
   if (edit) edit(inputs);
   const planText = M.stableStringify(M.plan(inputs));
   const planSha = M.sha256(planText);
@@ -356,7 +357,8 @@ test('TC-39: the page draws all 11 regions from the recorded plan', () => {
   assert.equal(p.doc.querySelectorAll('#mirror tbody tr').length, 7);
   assert.equal(p.doc.querySelectorAll('#choose-body .cmd').length, 2);
   assert.match(p.text('choose-body'), /yad auto choose G-engine-nine --track autopilot --scenario autopilot\/P2-tiered\/k6/);
-  assert.match(p.text('accuracy'), /not measured yet/);
+  assert.match(p.text('accuracy'), /^The plan is worked out from 29 inputs\./);
+  assert.match(p.text('accuracy'), /Your estimates 10You approved these on 2026-12-12\./);
   assert.ok(p.doc.querySelectorAll('#inputs-list details').length >= 5);
   assert.equal(p.$('report-trace').hidden, true);
   assert.match(p.text('foot'), /makes no network calls/);
@@ -526,13 +528,15 @@ test('TC-42: every input shows its status chip; "not available" reads as such, n
   // With no calibration every time is "not available": the page says so, and never shows 0, NaN or undefined.
   const shown = (n) => (n.nodeType === 3 ? n.data : ['script', 'style'].includes(n.localName) ? '' : n.childNodes.map(shown).join(''));
   const all = shown(p.doc.body);
-  for (const bad of ['NaN', 'undefined', 'null', '0 min', '$NaN']) assert.equal(all.includes(bad), false, bad);
+  for (const bad of ['NaN', 'undefined', 'null', '$NaN']) assert.equal(all.includes(bad), false, bad);
+  assert.equal(/(?<![\d,])0 min/.test(all), false, '0 min');
   assert.ok(p.doc.querySelectorAll('#scenarios .na').length >= 4);
   assert.equal(p.doc.querySelectorAll('#trade circle').length, 0);
   assert.match(p.text('trade'), /^Not available: no option has a known time and cost/);
   assert.match(p.text('gantt'), /^Not available: the times of .* are not available/);
-  assert.match(p.text('accuracy'), /values are not available.*durations\.taskWork not available — /);
-  assert.ok(p.doc.querySelectorAll('[data-path="durations.taskWork"] .na').length === 1);
+  assert.match(p.text('accuracy'), /Time an agent works on one taskdurations\.taskWorknot available/);
+  assert.ok(p.doc.querySelectorAll('#accuracy [data-path="durations.taskWork"] .na').length === 1);
+  assert.ok(p.doc.querySelectorAll('#inputs-list [data-path="durations.taskWork"] .na').length === 1);
 });
 
 test('TC-42: every control is a button, an input, a summary, a link or a focusable dot', () => {
@@ -572,6 +576,176 @@ test('the page helpers: formats, words and ranges', () => {
   assert.equal(PG.valueText({ value: 'not available', status: 'not-available' }), 'not available');
   assert.equal(PG.editable({ value: { vendor: 'x', input: 1 }, status: 'published' }), false);
   assert.equal(PG.editable({ value: { a: 1, m: 2, b: 3 }, status: 'measured' }), true);
+});
+
+// ---- EP-autopilot-live-fixes-S02: the redrawn "How far to trust these numbers" ----------------------------------
+// The live plan of 2026-12-20 (G-engine-open-15): each input's status and source, as its inputs.json recorded them.
+const LIVE = [
+  ['ceilingPermille', 'provisional', 'owner-approved provisional value, 2026-12-12'],
+  ['durations.agentGateReview', 'provisional', 'owner-approved provisional value, 2026-12-12'],
+  ['durations.agentPrReview', 'provisional', 'owner-approved provisional value, 2026-12-12'],
+  ['durations.ci', 'provisional', 'owner-approved provisional value, 2026-12-12'],
+  ['durations.classicGateWait', 'not-available', 'autopilot/calibration.json#shape_review_gates: no review-gate figure for epic, stories'],
+  ['durations.classicPrWait', 'not-available', 'autopilot/calibration.json#build_task_prs.engine.pr_open_to_merge_min: not in the calibration'],
+  ['durations.deployWait', 'not-available', 'autopilot/calibration.json#deploy.merge_to_release_min: not in the calibration'],
+  ['durations.ownerStopResponse', 'not-available', 'autopilot/calibration.json#build_task_prs.engine.pr_open_to_merge_min: not in the calibration'],
+  ['durations.shapeAuthor', 'provisional', 'owner-approved provisional value, 2026-12-12'],
+  ['durations.taskWork', 'not-available', 'autopilot/calibration.json#build_task_prs.engine.work_before_pr_min: not in the calibration'],
+  ['prices.gpt-6.2-sol', 'published', 'https://developers.openai.com/api/docs/pricing'],
+  ['prices.opus', 'published', 'https://platform.claude.com/docs/en/about-claude/pricing'],
+  ['prices.sonnet', 'published', 'https://platform.claude.com/docs/en/about-claude/pricing'],
+  ['rates.rework.implement', 'measured', 'autopilot/calibration.json#build_trust_verdicts.implement.rework_permille', 42],
+  ['rates.rework.tasks', 'measured', 'autopilot/calibration.json#build_trust_verdicts.tasks.rework_permille', 24],
+  ['rates.sameVendorReviewPenaltyPermille', 'provisional', 'the EP-autopilot analysis\'s proposal, written as provisional until it can be measured'],
+  ['rates.sonnetReworkFactor', 'provisional', 'owner-approved provisional value, 2026-12-12'],
+  ['rates.stopPerTask', 'provisional', 'owner-approved provisional value, 2026-12-12'],
+  ['resources.fiveHourCapacityMicroUsd', 'not-available', 'no spend for the window'],
+  ['resources.kMax', 'derived', 'lanesPerRepo × 2 repos touched (engine, product)'],
+  ['resources.lanesPerRepo', 'provisional', 'owner-approved provisional value, 2026-12-12'],
+  ['resources.weeklyCapacityMicroUsd', 'not-available', 'no spend for the window'],
+  ['sizing.maxStoriesPerEpic', 'measured', 'autopilot/calibration.json#reference_class_reported_chore.stories_per_epic.p90'],
+  ['sizing.storiesPerIssue', 'derived', 'sizing table v1: one story per item (reference class of reported-issue epics)'],
+  ['sizing.tasksPerStory', 'measured', 'autopilot/calibration.json#reference_class_reported_chore.tasks_per_story', { a: 1, m: 3, b: 9 }],
+  ['tokens.perTaskPr', 'not-available', 'autopilot/calibration.json#tokens.monthly: no full month of Claude Code tokens with merged PRs'],
+  ['tokens.planShare', 'provisional', 'the EP-autopilot analysis\'s proposal, written as provisional until it can be measured'],
+  ['tokens.review', 'not-available', 'autopilot/calibration.json#tokens.codex_sessions: not in the calibration'],
+  ['zTable', 'published', 'standard normal table, z × 1000'],
+];
+// Set the status and source of each listed input, and its value when one is given ("not available" for that status).
+const restate = (rows) => (inputs) => {
+  const at = new Map(PG.inputEntries(inputs));
+  for (const [p, status, source, value] of rows) {
+    const f = at.get(p);
+    assert.ok(f, p);
+    Object.assign(f, { status, source }, status === 'not-available' ? { value: M.NA } : value === undefined ? {} : { value });
+  }
+};
+const liveData = () => pageData({ edit: restate(LIVE) });
+const MEASURED_LIMITS = { weeklyCapacityMicroUsd: { value: 1_084_210_526, status: 'measured', source: 'sampler' }, fiveHourCapacityMicroUsd: { value: 172_727_272, status: 'measured', source: 'sampler' } };
+const verdict = (p) => p.doc.querySelector('#accuracy [role="status"]');
+const accGroups = (p) => p.doc.querySelectorAll('#accuracy .acc-group').map((g) => [g.getAttribute('data-group'), g.querySelector('h4').textContent, g.querySelectorAll('li').length, g.querySelector('.acc-fill').textContent]);
+
+test('trust section: the live plan — the source bar counts 4, 4, 2, 10, 9, and its label names every count', () => {
+  const p = pageDom(liveData());
+  assert.deepEqual(PG.sourceCounts(p.api.state.inputs), { measured: 4, published: 4, derived: 2, estimate: 10, missing: 9, total: 29 });
+  const bar = p.doc.querySelector('#accuracy .acc-bar');
+  assert.equal(bar.getAttribute('role'), 'img');
+  assert.equal(bar.getAttribute('aria-label'), '29 inputs: 4 measured, 4 published prices, 2 worked out, 10 your estimates, 9 missing');
+  assert.deepEqual(bar.children.map((i) => [i.className, i.style.props.get('--n')]),
+    [['acc-s-measured', '4'], ['acc-s-published', '4'], ['acc-s-derived', '2'], ['acc-s-estimate', '10'], ['acc-s-missing', '9']]);
+  assert.deepEqual(p.doc.querySelectorAll('#accuracy .acc-legend li').map((li) => li.textContent),
+    ['4measured in this project', '4published prices', '2worked out from others', '10your estimates', '9missing']);
+  assert.match(p.text('accuracy'), /^The plan is worked out from 29 inputs\. Here is where each one comes from, and what is still missing\./);
+});
+
+test('trust section: the live plan — missing inputs grouped by what fills them, each group with its last line', () => {
+  const p = pageDom(liveData());
+  assert.deepEqual(accGroups(p), [
+    ['prs', 'Needs the merged PRs · 6', 6, 'Filled when yad auto calibrate reads this project\'s merged PRs. Plan again after it.'],
+    ['codex', 'Needs Codex sessions · 1', 1, 'Filled when this machine has Codex session logs for the project.'],
+    ['window', 'Needs spend in a plan window · 2', 2, 'Filled when the session logs show spend inside one 5-hour window or one week.'],
+  ]);
+  assert.equal(p.doc.querySelector('#accuracy .acc-fill code').textContent, 'yad auto calibrate');
+  assert.match(p.doc.querySelector('#accuracy .acc-missing h3').textContent, /^Missing 9$/);
+  assert.match(p.doc.querySelector('#accuracy .acc-missing').textContent, /No data yet\. Each one is left out, never guessed and never 0\./);
+  // tokens.perTaskPr is missing because no merged PR was read: it is with the merged PRs.
+  assert.ok(p.doc.querySelector('#accuracy .acc-group[data-group="prs"] [data-path="tokens.perTaskPr"]'));
+  // The estimates: one date in their sources; the two with no date do not hide it.
+  assert.match(p.doc.querySelector('#accuracy .acc-estimates').textContent, /^Your estimates 10You approved these on 2026-12-12\. Each real run replaces them with a measure\./);
+  assert.equal(p.doc.querySelector('#accuracy .acc-known summary').textContent, 'Show the 10 inputs that are measured, published or worked out');
+  assert.equal(p.doc.querySelector('#accuracy .acc-known').open, false);
+  // The rules: each source word, in order; anything else is Other, its own source its last line.
+  assert.deepEqual(['x#build_task_prs.y', 'x#shape_review_gates', 'x#deploy.merge_to_release_min', 'x#tokens.monthly', 'x#tokens.codex_sessions', 'x#tokens.claude_sessions', 'no spend for the window', 'no plan-limit reading for the week'].map(PG.missingGroup),
+    ['prs', 'prs', 'prs', 'prs', 'codex', 'claude', 'window', 'other']);
+  const w = pageDom(pageData());
+  assert.deepEqual(accGroups(w).map((g) => g[0]), ['other'], 'a group with no inputs is not shown');
+  assert.deepEqual(w.doc.querySelectorAll('#accuracy .acc-group[data-group="other"] .acc-fill').map((x) => x.textContent), ['no plan-limit reading for the week', 'no plan-limit reading for the 5-hour window']);
+});
+
+test('trust section: the verdict has four states, decided in order', () => {
+  const live = pageDom(liveData());
+  const a = PG.picksOf(live.api.state.plan, 'autopilot').balanced, c = PG.picksOf(live.api.state.plan, 'classic').balanced;
+  assert.equal(verdict(live).textContent, `Not readyTime and cost cannot be shown yet.9 inputs have no data. The plan's time and cost are worked out from them, so they read "not available" instead of a guess. Your actions (${PG.acts(a.ownerActionsPermille)} against ${PG.acts(c.ownerActionsPermille)}) do not need them.`);
+  assert.ok(verdict(live).classList.contains('not-ready'));
+  const partly = pageDom(pageData());
+  assert.equal(verdict(partly).textContent, 'PartlySome numbers rest on missing data.2 inputs have no data. The figures that need them read "not available".');
+  const est = pageDom(pageData({ limits: MEASURED_LIMITS }));
+  assert.equal(verdict(est).textContent, 'EstimatesThe plan rests partly on your estimates.10 values are your estimates. Each real run replaces one with a measure.');
+  assert.equal(est.doc.querySelector('#accuracy .acc-missing'), null, 'no missing input: no Missing card');
+  assert.ok(est.doc.querySelector('#accuracy .acc-cols').classList.contains('one'), 'the Estimates card takes the full width');
+  const allKnown = (i) => { for (const [, f] of PG.inputEntries(i)) if (f.status === 'provisional' || f.status === 'proposal') f.status = 'measured'; };
+  const measured = pageDom(pageData({ limits: MEASURED_LIMITS, edit: allKnown }));
+  assert.equal(verdict(measured).textContent, 'MeasuredEvery input is measured or published.Overruns are still likely: see below.');
+  assert.equal(measured.doc.querySelector('#accuracy .acc-cols'), null, 'neither card');
+  assert.equal(measured.doc.querySelector('#accuracy .acc-known').open, true, 'with neither card the known inputs are open');
+  // A proposal reads "not approved" under its value; one missing input is said in the singular.
+  const one = pageDom(pageData({ limits: { ...MEASURED_LIMITS, weeklyCapacityMicroUsd: { value: M.NA, status: 'not-available', source: 'no spend for the window' } }, edit: (i) => { i.rates.stopPerTask.status = 'proposal'; } }));
+  assert.equal(verdict(one).textContent, 'PartlySome numbers rest on missing data.1 input has no data. The figures that need them read "not available".');
+  assert.match(one.doc.querySelector('#accuracy [data-path="rates.stopPerTask"]').textContent, /20%not approved$/);
+});
+
+test('trust section: every input of the worked example has a plain name; one the table does not know shows its machine name', () => {
+  const data = pageData();
+  for (const [p] of PG.inputEntries(data.inputs)) assert.ok(PG.plainName(p), p);
+  assert.equal(PG.plainName('sizing.somethingNew'), null);
+  const p = pageDom(data);
+  const row = p.doc.querySelector('#accuracy [data-path="durations.ci"]');
+  assert.equal(row.querySelector('.acc-what').textContent, 'CI checks before a mergedurations.ci', 'the plain name, then the machine name');
+  const extra = { ...data, inputs: { ...data.inputs, sizing: { ...data.inputs.sizing, somethingNew: { value: 4, status: 'measured', source: 'x' } } } };
+  const q = pageDom(extra);
+  const odd = q.doc.querySelector('#accuracy [data-path="sizing.somethingNew"]');
+  assert.equal(odd.querySelector('.acc-what').textContent, 'sizing.somethingNew');
+  assert.ok(odd.querySelector('.acc-key.only'));
+});
+
+test('trust section: values read as the design\'s formats', () => {
+  const v = (p, value, status = 'provisional') => PG.accValue(p, { value, status });
+  assert.deepEqual(v('durations.agentPrReview', { a: 10, m: 20, b: 45 }), { main: ['20 min'], small: ['10 to 45'], na: false });
+  assert.deepEqual(v('sizing.tasksPerStory', { a: 1, m: 3, b: 9 }, 'measured'), { main: ['3'], small: ['1 to 9'], na: false });
+  assert.deepEqual([v('rates.stopPerTask', 200), v('rates.rework.implement', 42, 'measured'), v('tokens.planShare', 300)].map((x) => x.main[0]), ['20%', '4.2%', '30%']);
+  assert.deepEqual(v('ceilingPermille', 2000).main, ['2× plan']);
+  assert.deepEqual(v('ceilingPermille', 2500).main, ['2.5× plan']);
+  assert.deepEqual(v('rates.sameVendorReviewPenaltyPermille', 500), { main: ['+500'], small: ['risk points per merge'], na: false });
+  assert.deepEqual(v('rates.sonnetReworkFactor', 2).main, ['2×']);
+  assert.deepEqual([v('prices.opus', { vendor: 'anthropic', input: 40 }, 'published'), v('zTable', { p80: 842, p90: 1282 }, 'published')].map((x) => x.main), [['published'], ['published']]);
+  assert.deepEqual(PG.accValue('durations.taskWork', { value: M.NA, status: 'not-available' }), { main: ['not available'], small: [], na: true });
+  assert.deepEqual(v('durations.classicGateWait', { epic: { a: 1, m: 3, b: 23 }, stories: { a: 1, m: 4, b: 12 } }, 'measured'),
+    { main: ['epic 3 min', 'stories 4 min'], small: ['epic 1 to 23', 'stories 1 to 12'], na: false });
+  assert.deepEqual(v('resources.weeklyCapacityMicroUsd', 1_084_210_526, 'measured').main, ['$1,084.21']);
+  // On the page: the value on the right, its range below; "not available" in its own muted style; the source word in the fold.
+  const p = pageDom(liveData());
+  assert.equal(p.doc.querySelector('#accuracy [data-path="durations.agentPrReview"] .acc-val').textContent, '20 min10 to 45');
+  assert.ok(p.doc.querySelector('#accuracy [data-path="durations.taskWork"] .acc-val').classList.contains('na'));
+  assert.equal(p.doc.querySelector('#accuracy [data-path="rates.rework.implement"] .acc-val').textContent, '4.2%measured');
+  assert.equal(p.doc.querySelector('#accuracy [data-path="prices.opus"] .acc-val').textContent, 'published');
+  assert.equal(p.doc.querySelector('#accuracy [data-path="prices.gpt-6.2-sol"] .acc-what').textContent, 'Price of GPT-6.2 Solprices.gpt-6.2-sol');
+});
+
+test('trust section: it is drawn again when an input is edited; an input with another status is in another place', () => {
+  const p = pageDom(pageData());
+  change(boxOf(p, 'durations.ci m'), '15');
+  assert.equal(p.doc.querySelector('#accuracy [data-path="durations.ci"] .acc-val').textContent, '15 min5 to 20');
+  // The fold keeps a person's open or close across a redraw.
+  const fold = p.doc.querySelector('#accuracy .acc-known');
+  fold.open = true; fold.dispatchEvent(ev('toggle'));
+  change(boxOf(p, 'durations.ci m'), '12');
+  assert.equal(p.doc.querySelector('#accuracy .acc-known').open, true);
+  // The same input, by its status: an estimate, then missing (and in the group its source names).
+  assert.ok(p.doc.querySelector('#accuracy .acc-estimates [data-path="tokens.planShare"]'));
+  const q = pageDom(pageData({ edit: restate([['tokens.review', 'not-available', 'autopilot/calibration.json#tokens.claude_sessions: not in the calibration'], ['tokens.planShare', 'not-available', 'x#tokens.codex_sessions']]) }));
+  assert.equal(q.doc.querySelector('#accuracy .acc-estimates [data-path="tokens.planShare"]'), null);
+  assert.ok(q.doc.querySelector('#accuracy .acc-group[data-group="codex"] [data-path="tokens.planShare"]'));
+  assert.ok(q.doc.querySelector('#accuracy .acc-group[data-group="claude"] [data-path="tokens.review"]'));
+});
+
+test('trust section: the narrow-screen rules — one column below 860 px, the badge and the figure above their words, names wrap', () => {
+  const css = readView('page.css');
+  const narrow = /@media \(max-width: 860px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] || '';
+  assert.match(narrow, /\.acc-cols \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+  assert.match(narrow, /\.acc-verdict, \.acc-overrun \{ grid-template-columns: minmax\(0, 1fr\);/);
+  assert.match(narrow, /\.acc-big \{ font-size: 2\.1rem; \}/);
+  assert.match(css, /\.acc-key \{[^}]*overflow-wrap: anywhere;/);
+  assert.match(css, /\.acc-bar i \{[^}]*flex: var\(--n, 0\)/, 'the segment widths come from --n, set from script');
 });
 
 // ---- T06: the report builder (TC-37, TC-38) ---------------------------------------------------------------------

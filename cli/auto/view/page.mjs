@@ -214,6 +214,123 @@ export function setValue(inputs, p, keys, n) {
   x[keys[keys.length - 1]] = n;
 }
 
+// ---- how far to trust these numbers: the page's own words (EP-autopilot-live-fixes, ui-design.md report-accuracy) ---
+// The plain name of each input of formulaVersion 1. An input this table does not know shows its machine name only.
+export const PLAIN_NAMES = Object.freeze({
+  ceilingPermille: 'Hard stop when a run passes',
+  'durations.agentGateReview': 'An agent reviews a Shape step',
+  'durations.agentPrReview': 'An agent reviews one task PR',
+  'durations.ci': 'CI checks before a merge',
+  'durations.classicGateWait': 'Wait for your approval of a Shape step',
+  'durations.classicPrWait': 'Wait for your review of a task PR',
+  'durations.deployWait': 'Time from merge to your deploy',
+  'durations.ownerStopResponse': 'Time you take to answer a stop',
+  'durations.shapeAuthor': 'An agent writes a Shape step',
+  'durations.taskWork': 'Time an agent works on one task',
+  'prices.opus': 'Price of Claude Opus',
+  'prices.sonnet': 'Price of Claude Sonnet',
+  'prices.gpt-6.2-sol': 'Price of GPT-6.2 Sol',
+  'rates.rework.implement': 'Rework after an agent\'s code',
+  'rates.rework.tasks': 'Rework after an agent\'s task list',
+  'rates.sameVendorReviewPenaltyPermille': 'Risk when reviewer and builder share a vendor',
+  'rates.sonnetReworkFactor': 'Rework with the cheaper model',
+  'rates.stopPerTask': 'Chance a task hits a stop',
+  'resources.fiveHourCapacityMicroUsd': 'Plan spend in one 5-hour window',
+  'resources.kMax': 'Most agents at once',
+  'resources.lanesPerRepo': 'Agents at once in one repo',
+  'resources.weeklyCapacityMicroUsd': 'Plan spend in one week',
+  'sizing.maxStoriesPerEpic': 'Most stories in one epic',
+  'sizing.storiesPerIssue': 'Stories for one issue',
+  'sizing.tasksPerStory': 'Tasks in one story',
+  'tokens.perTaskPr': 'Tokens for one task PR',
+  'tokens.planShare': 'Share of tokens spent planning',
+  'tokens.review': 'Tokens for one agent review',
+  zTable: 'Table for the p80 and p90 times',
+});
+export const plainName = (p) => (Object.hasOwn(PLAIN_NAMES, p) ? PLAIN_NAMES[p] : null);
+// Where each input comes from, as the source bar counts it: [id, the statuses, the legend's words, the label's words].
+export const ACC_SOURCES = Object.freeze([
+  ['measured', ['measured', 'measured-proxy'], 'measured in this project', 'measured'],
+  ['published', ['published'], 'published prices', 'published prices'],
+  ['derived', ['derived'], 'worked out from others', 'worked out'],
+  ['estimate', ['provisional', 'proposal'], 'your estimates', 'your estimates'],
+  ['missing', ['not-available'], 'missing', 'missing'],
+]);
+const sourceOf = (status) => (ACC_SOURCES.find(([, st]) => st.includes(status)) || ACC_SOURCES[4])[0];
+// The counts per source: { measured, published, derived, estimate, missing, total }.
+export function sourceCounts(inputs) {
+  const c = Object.fromEntries(ACC_SOURCES.map(([id]) => [id, 0]));
+  const all = inputEntries(inputs);
+  for (const [, f] of all) c[isInputNA(f) ? 'missing' : sourceOf(f.status)] += 1;
+  c.total = all.length;
+  return c;
+}
+export const sourceLabel = (c) => `${c.total} input${c.total === 1 ? '' : 's'}: ${ACC_SOURCES.map(([id, , , words]) => `${c[id]} ${words}`).join(', ')}`;
+// The groups of missing inputs, by what would fill them: [id, title, the source words that put an input here, last line].
+// The merged-PRs line names `yad auto calibrate`: the page renders that command as code.
+export const MISSING_GROUPS = Object.freeze([
+  ['prs', 'Needs the merged PRs', ['build_task_prs', 'shape_review_gates', 'deploy.merge_to_release_min', 'tokens.monthly'], ['Filled when ', ['yad auto calibrate'], ' reads this project\'s merged PRs. Plan again after it.']],
+  ['codex', 'Needs Codex sessions', ['tokens.codex_sessions'], ['Filled when this machine has Codex session logs for the project.']],
+  ['claude', 'Needs Claude Code sessions', ['tokens.claude_sessions'], ['Filled when this machine has Claude Code session logs for the project.']],
+  ['window', 'Needs spend in a plan window', ['no spend for the window'], ['Filled when the session logs show spend inside one 5-hour window or one week.']],
+]);
+export function missingGroup(source) {
+  const s = String(source || '');
+  const g = MISSING_GROUPS.find(([, , words]) => words.some((w) => s.includes(w)));
+  return g ? g[0] : 'other';
+}
+// The date the owner approved the estimates on: the one date their sources name, or null (none, or two dates).
+export function approvedDate(entries) {
+  const dates = new Set(entries.map(([, f]) => /\b(\d{4}-\d{2}-\d{2})\b/.exec(String(f.source || ''))?.[1]).filter(Boolean));
+  return dates.size === 1 ? [...dates][0] : null;
+}
+// Per mille as a per cent with one decimal at most (42 → 4.2%), and as a multiple (2000 → 2×).
+export const pct1 = (permille) => `${group(Math.floor(permille / 10))}${permille % 10 ? `.${permille % 10}` : ''}%`;
+const PCT_PATHS = ['rates.stopPerTask', 'tokens.planShare'];
+const isTri = (v) => v && typeof v === 'object' && ['a', 'm', 'b'].every((k) => Number.isSafeInteger(v[k]));
+// A value as the trust section shows it: { main: [lines], small: [lines], na }.
+export function accValue(p, field) {
+  if (isInputNA(field)) return { main: [NA], small: [], na: true };
+  const v = raw(field);
+  const out = (main, small = []) => ({ main, small, na: false });
+  if (p.startsWith('prices.') || p === 'zTable') return out(['published']);
+  if (p.startsWith('durations.')) {
+    if (isTri(v)) return out([`${int(v.m)} min`], [`${int(v.a)} to ${int(v.b)}`]);
+    if (v && typeof v === 'object' && Object.values(v).every(isTri)) {
+      const parts = Object.entries(v);
+      return out(parts.map(([k, t]) => `${k} ${int(t.m)} min`), parts.map(([k, t]) => `${k} ${int(t.a)} to ${int(t.b)}`));
+    }
+  }
+  if (Number.isSafeInteger(v)) {
+    if (p === 'ceilingPermille') return out([`${acts(v)}× plan`]);
+    if (p === 'rates.sameVendorReviewPenaltyPermille') return out([`+${int(v)}`], ['risk points per merge']);
+    if (p === 'rates.sonnetReworkFactor') return out([`${int(v)}×`]);
+    if (p.startsWith('rates.rework.') || PCT_PATHS.includes(p)) return out([pct1(v)]);
+    if (p.endsWith('MicroUsd')) return out([usd(v)]);
+    return out([int(v)]);
+  }
+  if (isTri(v)) return out([int(v.m)], [`${int(v.a)} to ${int(v.b)}`]);
+  if (v && typeof v === 'object' && Object.values(v).every(Number.isSafeInteger)) return out(Object.entries(v).map(([k, n]) => `${k} ${int(n)}`));
+  return out([valueText(field)]);
+}
+// The verdict: the first state that holds, with its badge, bold line and sentence.
+export function verdictOf(plan, counts) {
+  const sc = plan?.scenarios || [];
+  const naTime = sc.some((s) => isNA(s.timeMin) || isNA(s.costMicroUsd?.total));
+  const n = counts.missing;
+  const have = `${n} input${n === 1 ? ' has' : 's have'} no data.`;
+  if (naTime) {
+    const a = picksOf(plan, 'autopilot').balanced, c = picksOf(plan, 'classic').balanced;
+    const yours = a && c && !isNA(a.ownerActionsPermille) && !isNA(c.ownerActionsPermille) ? ` Your actions (${acts(a.ownerActionsPermille)} against ${acts(c.ownerActionsPermille)}) do not need them.` : '';
+    return { state: 'not-ready', badge: 'Not ready', line: 'Time and cost cannot be shown yet.',
+      text: `${have} The plan's time and cost are worked out from them, so they read "not available" instead of a guess.${yours}` };
+  }
+  if (n) return { state: 'partly', badge: 'Partly', line: 'Some numbers rest on missing data.', text: `${have} The figures that need them read "not available".` };
+  const e = counts.estimate;
+  if (e) return { state: 'estimates', badge: 'Estimates', line: 'The plan rests partly on your estimates.', text: `${e} value${e === 1 ? ' is' : 's are'} your estimate${e === 1 ? '' : 's'}. Each real run replaces one with a measure.` };
+  return { state: 'measured', badge: 'Measured', line: 'Every input is measured or published.', text: 'Overruns are still likely: see below.' };
+}
+
 // ---- the trace: formula, inputs, sources ----------------------------------------------------------------------
 export const TRACE_KINDS = Object.freeze(['time', 'p90', 'cost', 'acts', 'merges', 'risk', 'stopAt', 'limit']);
 export function traceFor(kind, sc, { inputs, plan, edited = new Set() } = {}) {
@@ -349,7 +466,7 @@ export function start(doc, win) {
   const chip = (status) => el('span', { class: `chip ${String(status).replace(/ /g, '-')}`, text: CHIP[status] || status });
 
   const state = {
-    inputs: clone(DATA.inputs), plan: DATA.plan, edited: new Set(), invalid: new Map(), axis: 'time', inputsOpen: true, closedGroups: new Set(), selected: null,
+    inputs: clone(DATA.inputs), plan: DATA.plan, edited: new Set(), invalid: new Map(), axis: 'time', inputsOpen: true, closedGroups: new Set(), knownOpen: null, selected: null,
   };
   state.selected = defaultSelection(state.plan);
   const sel = () => byIdOf(state.plan, state.selected);
@@ -693,19 +810,65 @@ export function start(doc, win) {
   }
 
   // ---- how far to trust these numbers ----
+  // One input as a row: its plain name, its machine name below, its value on the right (and a word under it).
+  function accRow(p, f, under = []) {
+    const name = plainName(p);
+    const v = accValue(p, f);
+    const small = [...v.small, ...under].filter(Boolean);
+    return el('li', { 'data-path': p },
+      el('span', { class: 'acc-what' }, name ? [name, el('span', { class: 'acc-key', text: p })] : el('span', { class: 'acc-key only', text: p })),
+      el('span', { class: `acc-val${v.na ? ' na' : ''}` }, v.main.flatMap((x, i) => [i ? el('br') : null, x]).filter(Boolean),
+        small.length ? el('small', { text: small.join(' · ') }) : null));
+  }
+  const accRows = (list, under) => el('ul', { class: 'acc-rows' }, list.map(([p, f]) => accRow(p, f, under ? under(f) : [])));
+  const fillNote = (parts) => el('p', { class: 'acc-fill' }, parts.map((x) => (Array.isArray(x) ? el('code', { text: x[0] }) : x)));
   function drawAccuracy() {
     const all = inputEntries(state.inputs);
-    const prov = all.filter(([, f]) => f.status === 'provisional' || f.status === 'proposal');
-    const na = all.filter(([, f]) => isInputNA(f));
+    const counts = sourceCounts(state.inputs);
+    const missing = all.filter(([, f]) => isInputNA(f));
+    const est = all.filter(([, f]) => !isInputNA(f) && (f.status === 'provisional' || f.status === 'proposal'));
+    const known = all.filter(([, f]) => !isInputNA(f) && !(f.status === 'provisional' || f.status === 'proposal'));
+    const v = verdictOf(state.plan, counts);
+    const bar = el('div', { class: 'acc-bar', role: 'img', 'aria-label': sourceLabel(counts) });
+    for (const [id] of ACC_SOURCES) {
+      if (!counts[id]) continue;
+      const seg = el('i', { class: `acc-s-${id}` });
+      seg.style.setProperty('--n', String(counts[id]));
+      bar.append(seg);
+    }
+    const legend = el('ul', { class: 'acc-legend' }, ACC_SOURCES.map(([id, , words]) => el('li', {}, el('i', { class: `acc-s-${id}`, 'aria-hidden': 'true' }), el('b', { text: String(counts[id]) }), words)));
+    const cards = [];
+    if (missing.length) {
+      const groups = [...MISSING_GROUPS.map(([id, title, , line]) => [id, title, line]), ['other', 'Other', null]].map(([id, title, line]) => {
+        const rows = missing.filter(([, f]) => missingGroup(f.source) === id);
+        if (!rows.length) return null;
+        const lines = line ? [fillNote(line)] : [...new Set(rows.map(([, f]) => String(f.source || 'no source recorded')))].map((x) => fillNote([x]));
+        return el('div', { class: 'acc-group', 'data-group': id }, el('h4', { text: `${title} · ${rows.length}` }), accRows(rows), ...lines);
+      }).filter(Boolean);
+      cards.push(el('div', { class: 'acc-card acc-missing' }, el('h3', {}, 'Missing ', el('span', { class: 'acc-n', text: String(missing.length) })),
+        el('p', { text: 'No data yet. Each one is left out, never guessed and never 0.' }), ...groups));
+    }
+    if (est.length) {
+      const date = approvedDate(est);
+      cards.push(el('div', { class: 'acc-card acc-estimates' }, el('h3', {}, 'Your estimates ', el('span', { class: 'acc-n', text: String(est.length) })),
+        el('p', { text: `You approved these${date ? ` on ${date}` : ''}. Each real run replaces them with a measure.` }),
+        accRows(est, (f) => (f.status === 'proposal' ? ['not approved'] : []))));
+    }
+    const WORD = { measured: 'measured', 'measured-proxy': 'measured by proxy', derived: 'worked out' };
+    const fold = el('details', { class: 'acc-known', open: (state.knownOpen ?? !cards.length) || null },
+      el('summary', { text: `Show the ${known.length} input${known.length === 1 ? '' : 's'} that ${known.length === 1 ? 'is' : 'are'} measured, published or worked out` }),
+      accRows(known, (f) => [WORD[f.status] || null]));
+    fold.addEventListener('toggle', () => { state.knownOpen = fold.open; });
     $('accuracy').replaceChildren(el('div', { class: 'acc' },
-      el('div', {}, el('h3', { text: `${prov.length} value${prov.length === 1 ? ' is' : 's are'} not measured yet` }),
-        el('p', { text: 'Provisional values were approved by you; proposals were not. Real runs replace them.' }),
-        el('ul', {}, prov.map(([p, f]) => el('li', {}, el('code', { text: p }), ' ', chip(f.status))))),
-      el('div', {}, el('h3', { text: `${na.length} value${na.length === 1 ? ' is' : 's are'} not available` }),
-        el('p', { text: 'Shown as "not available", never guessed, and never as 0.' }),
-        el('ul', {}, na.map(([p, f]) => el('li', {}, el('code', { text: p }), ' ', chip('not-available'), f.source ? ` — ${f.source}` : '')))),
-      el('div', {}, el('h3', { text: 'Expect overruns' }),
-        el('p', { text: 'Plans like this one usually run 30–40% over. The p90 time allows for spread in the inputs, not for inputs that are wrong. Agent records in a run are the agents\' own statement, made under your login: an audit trail, not proof.' }))));
+      el('p', { class: 'lede acc-lede', text: `The plan is worked out from ${counts.total} input${counts.total === 1 ? '' : 's'}. Here is where each one comes from, and what is still missing.` }),
+      el('div', { class: `acc-verdict ${v.state}`, role: 'status' }, el('div', { class: 'acc-badge', text: v.badge }),
+        el('div', {}, el('strong', { text: v.line }), el('span', { text: v.text }))),
+      bar, legend,
+      cards.length ? el('div', { class: `acc-cols${cards.length === 1 ? ' one' : ''}` }, cards) : null,
+      known.length ? fold : null,
+      el('div', { class: 'acc-overrun' }, el('div', { class: 'acc-big', text: '+30–40%' }),
+        el('div', {}, el('p', {}, el('strong', { text: 'Expect overruns.' }), ' Plans like this one usually run 30–40% over. The p90 time covers normal spread in the inputs, not an input that is wrong.'),
+          el('p', { text: 'What agents record in a run is their own statement, made under your login: an audit trail, not proof.' })))));
   }
 
   // ---- the inputs panel ----
