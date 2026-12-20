@@ -446,16 +446,16 @@ test('calibrate: every page is read, in order, up to 1,000 PRs; the PRs come out
 test('calibrate: a PR with more than 100 commits keeps the 100 dates it read and still counts', () => {
   const p = project();
   try {
-    // GitHub gives the first 100 of 150 commits: 99 before the PR opened, one after it.
-    const dates = [...Array.from({ length: 99 }, (_, i) => `2026-11-19T${String(i % 24).padStart(2, '0')}:00:00Z`), day(20, '10:30')];
+    // GitHub gives the oldest 100 of 150 commits, all from before the PR opened (the newer 50 are not read).
+    const dates = Array.from({ length: 100 }, (_, i) => `2026-11-19T${String(i % 24).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00Z`);
     const big = [ghPr(7, 'feat/EP-x-S03-T01-big', day(20), day(20, '11:00'), { adds: 5000, files: 80, commits: dates })];
     const runner = ghRunner((f) => ghAnswer(f.name === 'orchard-engine' ? big : PRODUCT_PRS, f.cursor));
     assert.equal(cal.readMergedPrs(ENGINE, { runner, env: {} }).prs[0].commitDates.length, 100);
     const e = cal.calibrate(p.root, { sessions: false, home: p.home, env: {}, runner, now: NOW_CAL }).calibration.build_task_prs.engine;
     assert.equal(e.prs, 1);
-    // The earliest read commit is 2026-11-19 00:00, 34 hours before the PR opened; the one after it is rework.
+    // The earliest read commit is 2026-11-19 00:00, 34 hours before the PR opened; none read came after it.
     assert.deepEqual(e.work_before_pr_min, { n: 1, p10: 2040, p50: 2040, p90: 2040 });
-    assert.equal(e.rework_after_pr_permille, 1000);
+    assert.equal(e.rework_after_pr_permille, 0);
     assert.equal(e.rework_sample, 1);
   } finally { p.done(); }
 });

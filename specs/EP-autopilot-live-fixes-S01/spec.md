@@ -27,15 +27,18 @@ merged PRs is "not available". The tests passed because their fake `gh pr` answe
   before.
 - **R4. More than 100 commits.** A PR keeps the dates of the commits it read; the calibration uses only
   the earliest one and whether any came after the PR opened. A test checks such a PR still counts.
+  `commits(first:100)` gives the oldest 100, so for such a PR a commit after the PR opened may be missed
+  and its rework is counted low. `gh pr list` read the same 100 before; a task PR this big is rare.
 - **R5. A refused query.** An answer with a non-empty `errors` list (with or without `data`, with a zero or
-  non-zero exit) is `{ ok: false, kind: 'refused' }`; a failed command with no such answer stays
-  `kind: 'other'`; an answer that does not parse or has the wrong shape is `unreadable`. A failure on any
+  non-zero exit) is `{ ok: false, kind: 'refused' }`, and so is a failed command whose error output is
+  gh's `GraphQL: …` line; any other failed command stays `kind: 'other'`; an answer that does not parse or has the wrong shape is `unreadable`. A failure on any
   page fails the whole read: no partial list is kept. The warning is `platform-prs: … not read (<kind>)`,
   a fixed word: GitHub's message is never copied into it. A test uses the real error text of 2026-12-20.
 - **R6. Nothing else changes.** `readGitHub`'s answer (`{ ok, prs: [prRow(…)] }` or `{ ok: false, kind }`),
   `prRow`, `readMergedPrs`, `taskStats` and `readGitLab` are unchanged, and so are `calibration.json`'s
   keys and shapes. The existing calibrate tests pass with only their fake answer changed to the GraphQL
-  shape; the leak checks (`LEAKS`) stay, and the fake still carries a name, a login, a title and a
+  shape (in `cli/test-auto-calibrate.mjs` and the `calibration.json` contract test in
+  `cli/test-auto-contract.mjs`); the leak checks (`LEAKS`) stay, and the fake still carries a name, a login, a title and a
   message that must not reach the file.
 - **R7.** Every engine test passes, and `eslint` is clean.
 
@@ -68,6 +71,7 @@ merged PRs is "not available". The tests passed because their fake `gh pr` answe
 - `specs/EP-autopilot-live-fixes-S01/link.md`
 - `cli/auto/calibrate.mjs`
 - `cli/test-auto-calibrate.mjs`
+- `cli/test-auto-contract.mjs` (its `calibration.json` contract test fakes the same read: only its fake answer changes)
 
 **Done when:** R1–R7 hold. The query test fails when `authors`, a text field or a larger page size is put
 back in the query, and the refused test fails when an `errors` answer is read as PRs.
