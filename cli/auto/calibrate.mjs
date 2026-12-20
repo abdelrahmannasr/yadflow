@@ -92,19 +92,48 @@ function projectRepos(root) {
 // One PR as numbers, dates and its branches; `commitDates` null when the platform gave none.
 const prRow = (x) => ({ createdAt: x.createdAt, mergedAt: x.mergedAt, branch: x.branch, base: x.base, size: x.size, files: x.files, commitDates: x.commitDates });
 
+// The merged PRs, newest first, 50 a page and the first 100 commits of each: at most 5,000 commit nodes a page, far
+// under GitHub's 500,000. Never an author, a title, a body or a message (`gh pr list --json commits` also asked for
+// each commit's authors, 1,000,000 nodes a page, and GitHub refused it).
+const GH_PAGE = 50;
+const GH_MERGED = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
+pullRequests(states:MERGED,first:${GH_PAGE},after:$cursor,orderBy:{field:CREATED_AT,direction:DESC}){
+nodes{number createdAt mergedAt headRefName baseRefName additions deletions changedFiles commits(first:100){nodes{commit{committedDate}}}}
+pageInfo{hasNextPage endCursor}}}}`;
+
+// One call: `{ ok: true, page }` or `{ ok: false, kind }`. An `errors` list is a refusal even beside `data` and
+// even when gh exits 0; GitHub's message is never kept.
+function ghPage(t, owner, name, cursor, runner) {
+  const r = runner('gh', ['api', '--hostname', t.host, 'graphql', '-f', `query=${GH_MERGED}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
+    ...(cursor ? ['-f', `cursor=${cursor}`] : [])], { timeout: TIMEOUT * 6 });
+  let body = null;
+  try { body = JSON.parse(r.stdout); } catch { /* no answer yad can read */ }
+  if (Array.isArray(body?.errors) && body.errors.length) return { ok: false, kind: 'refused' };
+  if (!r.ok) return { ok: false, kind: /\bGraphQL:/.test(String(r.stderr || '')) ? 'refused' : 'other' };
+  const page = body?.data?.repository?.pullRequests;
+  if (!page || !Array.isArray(page.nodes) || typeof page.pageInfo?.hasNextPage !== 'boolean') return { ok: false, kind: 'unreadable' };
+  return { ok: true, page };
+}
+
 function readGitHub(t, runner) {
-  const r = runner('gh', ['pr', 'list', '--repo', `${t.host}/${t.repo}`, '--state', 'merged', '--limit', String(MERGED_LIMIT),
-    '--json', 'number,createdAt,mergedAt,headRefName,baseRefName,additions,deletions,changedFiles,commits'], { timeout: TIMEOUT * 6 });
-  if (!r.ok) return { ok: false, kind: 'other' };
-  let rows;
-  try { rows = JSON.parse(r.stdout); } catch { return { ok: false, kind: 'unreadable' }; }
-  if (!Array.isArray(rows)) return { ok: false, kind: 'unreadable' };
+  const parts = t.repo.split('/');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return { ok: false, kind: 'no-url' };
+  const rows = [];
+  let cursor = null;
+  for (let call = 0; call < MERGED_LIMIT / GH_PAGE && rows.length < MERGED_LIMIT; call++) {
+    const r = ghPage(t, parts[0], parts[1], cursor, runner);
+    if (!r.ok) return r;
+    rows.push(...r.page.nodes);
+    if (!r.page.pageInfo.hasNextPage) break;
+    cursor = r.page.pageInfo.endCursor;
+    if (typeof cursor !== 'string' || !cursor) return { ok: false, kind: 'unreadable' };
+  }
   return {
     ok: true,
-    prs: rows.filter((x) => x && typeof x === 'object').map((x) => prRow({
+    prs: rows.slice(0, MERGED_LIMIT).filter((x) => x && typeof x === 'object').map((x) => prRow({
       createdAt: iso(x.createdAt), mergedAt: iso(x.mergedAt), branch: typeof x.headRefName === 'string' ? x.headRefName : '',
       base: typeof x.baseRefName === 'string' ? x.baseRefName : '', size: int(x.additions) + int(x.deletions), files: int(x.changedFiles),
-      commitDates: Array.isArray(x.commits) ? x.commits.map((c) => iso(c?.committedDate ?? c?.authoredDate)).filter(Number.isFinite) : null,
+      commitDates: Array.isArray(x.commits?.nodes) ? x.commits.nodes.map((c) => iso(c?.commit?.committedDate)).filter(Number.isFinite) : null,
     })).filter((x) => Number.isFinite(x.createdAt) && Number.isFinite(x.mergedAt)),
   };
 }
