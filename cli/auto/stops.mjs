@@ -271,16 +271,24 @@ function sigma2(input) {
 
 // ---- usage tests (input: { kind: 'usage', measured, planned, halts }) ------------------------------------
 
-// measured × 1000 ≥ planned × permille, in whole numbers; a planned value of 0 or not a number is not judged.
-const atLeast = (measured, planned, permille) => isInt(measured) && isInt(planned) && planned > 0 && measured * 1000 >= planned * permille;
+// EP-autopilot-run-S01 (F2): measured × 1000 ≥ planned × permille, in whole numbers, with three answers: 'yes',
+// 'no', or the side that cannot be read ('measured' or 'planned'). A value that is not a whole number ≥ 0, or a
+// planned value of 0, cannot be read — and a rule fires on it, so it is never skipped as "not judged".
+function atLeast(measured, planned, permille) {
+  if (!isInt(measured)) return 'measured';
+  if (!isInt(planned) || planned === 0) return 'planned';
+  return measured * 1000 >= planned * permille ? 'yes' : 'no';
+}
+// The fired answer of one comparison: reached → `text`; not readable → which value cannot be read.
+const judged = (answer, what, text) => answer === 'yes' ? fired(text) : answer === 'no' ? null : fired(`the ${answer} ${what} cannot be read`);
 
 function w1(input) {
   if (input.kind !== 'usage') return null;
-  return atLeast(input.measured?.costMicroUsd, input.planned?.costMicroUsd, 1000) ? fired('cost at 1× the plan') : null;
+  return judged(atLeast(input.measured?.costMicroUsd, input.planned?.costMicroUsd, 1000), 'cost', 'cost at 1× the plan');
 }
 function w2(input) {
   if (input.kind !== 'usage') return null;
-  return atLeast(input.measured?.timeMin, input.planned?.timeMin, 1000) ? fired('time at 1× the plan') : null;
+  return judged(atLeast(input.measured?.timeMin, input.planned?.timeMin, 1000), 'time', 'time at 1× the plan');
 }
 function w3(input) {
   if (input.kind !== 'usage') return null;
@@ -288,11 +296,18 @@ function w3(input) {
   const win = ['fiveHourPermille', 'weekPermille'].find((k) => isInt(m[k]) && m[k] >= WINDOW_WARN_PERMILLE);
   return win ? fired(`the ${win === 'weekPermille' ? 'week' : '5-hour'} window at 80%`) : null;
 }
+// S6 at 2× the plan, or (F4) at 1× the owner's new ceiling, recorded at an S6 resume. A ceiling that is not two
+// whole numbers > 0 is not used, so the 2× stays (the stricter limit). Reached first, then not readable.
+const ceilingOk = (c) => Boolean(c) && isInt(c.costMicroUsd) && isInt(c.timeMin) && c.costMicroUsd > 0 && c.timeMin > 0;
 function s6(input) {
   if (input.kind !== 'usage') return null;
-  if (atLeast(input.measured?.costMicroUsd, input.planned?.costMicroUsd, CEILING_PERMILLE)) return fired('cost at 2× the plan');
-  if (atLeast(input.measured?.timeMin, input.planned?.timeMin, CEILING_PERMILLE)) return fired('time at 2× the plan');
-  return null;
+  const own = ceilingOk(input.ceiling);
+  const [plan, permille, label] = own ? [input.ceiling, 1000, 'the new ceiling'] : [input.planned, CEILING_PERMILLE, '2× the plan'];
+  const cost = atLeast(input.measured?.costMicroUsd, plan?.costMicroUsd, permille);
+  const time = atLeast(input.measured?.timeMin, plan?.timeMin, permille);
+  if (cost === 'yes') return fired(`cost at ${label}`);
+  if (time === 'yes') return fired(`time at ${label}`);
+  return judged(cost, 'cost', '') ?? judged(time, 'time', '');
 }
 function s7(input) {
   if (input.kind !== 'usage') return null;
@@ -353,20 +368,65 @@ export const usageRules = (input = {}) => evaluate('usage', input);
 // S8 on the preflight's facts: the fired rule (with `failed`, the conditions not met), or null.
 export const preconditionRule = (facts = {}) => evaluate('precondition', { facts })[0] ?? null;
 
-// A run's measured totals from its run log (the provisional `step` record, read defensively): the sum of each
-// step's `usage.costMicroUsd` and `elapsedMin`, and the halts per lane (`<story>/<step>`, from `halted: true`).
-export function runTotals(records = []) {
+// A unit id: `<story-id>/<repo>/<step>` (contract: Unit ids).
+const UNIT_STEPS = ['spec', 'tasks', 'implement', 'checks', 'pr', 'review', 'merge'];
+export const unitIdOk = (u) => typeof u === 'string' && u.length <= 200 && /^[^/\s]+\/[^/\s]+\/[a-z]+$/.test(u) && UNIT_STEPS.includes(u.split('/')[2]);
+const text = (v) => typeof v === 'string' && v.length > 0;
+
+// EP-autopilot-run-S01 — a run's measured totals from its run log (contract: Events, "Counting").
+// Cost and time sum over the whole goal: every `step` (cost and `elapsedMin`), every `review` (cost), and the full
+// budget of each `session` with no later `step` or `review` of its unit (lost in a crash, or still running).
+// When `usage.read` is false, the larger of the record's cost and the unit's budget is added (F3). A needed number
+// that is not a whole number falls back to the budget; with none, the unit id (or `line <n>`, when the record has
+// no unit id) goes in `unreadable`. `halts` counts the `step` records with `halted: true` after the last `resume`,
+// per lane `<story>/<repo>`. `budgetOf(unit)` → `{costMicroUsd, timeMin}` or null.
+export function runTotals(records = [], { budgetOf } = {}) {
+  const list = Array.isArray(records) ? records : [];
   let costMicroUsd = 0;
   let timeMin = 0;
   const halts = {};
-  for (const r of Array.isArray(records) ? records : []) {
-    if (!r || r.type !== 'step') continue;
-    if (isInt(r.usage?.costMicroUsd)) costMicroUsd += r.usage.costMicroUsd;
-    if (isInt(r.elapsedMin)) timeMin += r.elapsedMin;
-    if (r.halted === true) {
-      const lane = `${typeof r.story === 'string' ? r.story : ''}/${typeof r.step === 'string' ? r.step : ''}`;
-      halts[lane] = (halts[lane] ?? 0) + 1;
+  const unreadable = new Set();
+  const budget = (unit) => {
+    if (typeof budgetOf !== 'function' || !unitIdOk(unit)) return {};
+    let b;
+    try { b = budgetOf(unit); } catch { b = null; }
+    return b && typeof b === 'object' ? b : {};
+  };
+  const where = (r, i) => (unitIdOk(r.unit) ? r.unit : `line ${i + 1}`);
+  // The whole number to add, or null (and the record noted as unreadable).
+  const pick = (r, i, own, key, notRead) => {
+    const b = budget(r.unit)[key];
+    if (notRead) {
+      const known = [own, b].filter(isInt);
+      if (known.length) return Math.max(...known);
+    } else if (isInt(own)) return own;
+    else if (isInt(b)) return b;
+    unreadable.add(where(r, i));
+    return null;
+  };
+  let lastResume = -1;
+  list.forEach((r, i) => { if (r?.type === 'resume') lastResume = i; });
+  list.forEach((r, i) => {
+    if (!r || typeof r !== 'object') return;
+    if (r.type === 'step' || r.type === 'review') {
+      const c = pick(r, i, r.usage?.costMicroUsd, 'costMicroUsd', r.usage?.read === false);
+      if (c !== null) costMicroUsd += c;
+      if (r.type === 'step') {
+        const t = pick(r, i, r.elapsedMin, 'timeMin', false);
+        if (t !== null) timeMin += t;
+        if (r.halted === true && i > lastResume) {
+          if (text(r.story) && text(r.repo)) {
+            const lane = `${r.story}/${r.repo}`;
+            halts[lane] = (halts[lane] ?? 0) + 1;
+          } else unreadable.add(where(r, i));
+        }
+      }
+    } else if (r.type === 'session') {
+      const ended = unitIdOk(r.unit) && list.slice(i + 1).some((x) => (x?.type === 'step' || x?.type === 'review') && x.unit === r.unit);
+      if (ended) return;
+      const b = budget(r.unit);
+      if (isInt(b.costMicroUsd) && isInt(b.timeMin)) { costMicroUsd += b.costMicroUsd; timeMin += b.timeMin; } else unreadable.add(where(r, i));
     }
-  }
-  return { costMicroUsd, timeMin, halts };
+  });
+  return { costMicroUsd, timeMin, halts, unreadable: [...unreadable].sort() };
 }

@@ -170,24 +170,104 @@ test('TC-51: the usage rules — W1 at 1× cost, W2 at 1× time, W3 at 80%, S6 a
   assert.deepEqual(at(0, 0, { fiveHourPermille: 799, weekPermille: 799 }), []);
   assert.deepEqual(at(0, 0, { fiveHourPermille: 800 }), ['W3']);
   assert.deepEqual(at(0, 0, { weekPermille: 800 }), ['W3']);
-  // A plan whose numbers are not available judges nothing on them.
-  assert.deepEqual(ids(S.usageRules({ measured: { costMicroUsd: 9e9, timeMin: 9e9 }, planned: { costMicroUsd: 'not available', timeMin: 0 } })), []);
-  assert.deepEqual(ids(S.usageRules({ measured: { costMicroUsd: 1.5, timeMin: -1 }, planned })), []);
-  assert.deepEqual(S.usageRules(), []);
+  // EP-autopilot-run-S01 (F2): a value that cannot be read fires the rule, never "not judged".
+  assert.deepEqual(ids(S.usageRules({ measured: { costMicroUsd: 9e9, timeMin: 9e9 }, planned: { costMicroUsd: 'not available', timeMin: 0 } })), ['S6', 'W1', 'W2']);
+  assert.deepEqual(ids(S.usageRules({ measured: { costMicroUsd: 1.5, timeMin: -1 }, planned })), ['S6', 'W1', 'W2']);
+  assert.deepEqual(ids(S.usageRules()), ['S6', 'W1', 'W2']);
   assert.equal(S.CEILING_PERMILLE, 2000);
 });
 
 test('S7: a lane that halts twice stops; once does not', () => {
-  assert.deepEqual(ids(S.usageRules({ halts: { 'S01/implement': 1 } })), []);
-  assert.deepEqual(ids(S.usageRules({ halts: { 'S01/implement': 1, 'S02/checks': 2 } })), ['S7']);
+  const calm = { measured: { costMicroUsd: 0, timeMin: 0 }, planned: { costMicroUsd: 1, timeMin: 1 } };
+  assert.deepEqual(ids(S.usageRules({ ...calm, halts: { 'S01/engine': 1 } })), []);
+  assert.deepEqual(ids(S.usageRules({ ...calm, halts: { 'S01/engine': 1, 'S02/engine': 2 } })), ['S7']);
   const t = S.runTotals([
-    { type: 'step', story: 'S01', step: 'checks', usage: { costMicroUsd: 10 }, elapsedMin: 3, halted: true },
-    { type: 'step', story: 'S01', step: 'checks', usage: { costMicroUsd: 5 }, elapsedMin: 2, halted: true },
+    { type: 'step', story: 'S01', repo: 'engine', step: 'checks', usage: { costMicroUsd: 10 }, elapsedMin: 3, halted: true },
+    { type: 'step', story: 'S01', repo: 'engine', step: 'checks', usage: { costMicroUsd: 5 }, elapsedMin: 2, halted: true },
     { type: 'step', usage: { costMicroUsd: 1.5 }, elapsedMin: 'x' },
     { type: 'warning', rule: 'W1' }, null, 'x',
   ]);
-  assert.deepEqual(t, { costMicroUsd: 15, timeMin: 5, halts: { 'S01/checks': 2 } });
-  assert.deepEqual(S.runTotals('nope'), { costMicroUsd: 0, timeMin: 0, halts: {} });
+  assert.deepEqual(t, { costMicroUsd: 15, timeMin: 5, halts: { 'S01/engine': 2 }, unreadable: ['line 3'] });
+  assert.deepEqual(S.runTotals('nope'), { costMicroUsd: 0, timeMin: 0, halts: {}, unreadable: [] });
+});
+
+// ---- EP-autopilot-run-S01: counting that fails closed -------------------------------------------------------
+
+const U = 'EP-x-S01/engine/implement';
+const budgets = { [U]: { costMicroUsd: 400_000, timeMin: 40 }, 'EP-x-S01/engine/review': { costMicroUsd: 60_000, timeMin: 6 } };
+const budgetOf = (u) => budgets[u] ?? null;
+
+test('TC-02 (F2): a planned cost or time that is not a whole number fires W1, W2 and S6, naming the value', () => {
+  const measured = { costMicroUsd: 10, timeMin: 1 };
+  for (const bad of [4.5, 'not available', -1, 0, null, undefined]) {
+    const hits = S.usageRules({ measured, planned: { costMicroUsd: bad, timeMin: 100 } });
+    assert.deepEqual(ids(hits), ['S6', 'W1'], String(bad));
+    assert.ok(hits.every((h) => h.trigger === 'the planned cost cannot be read'), String(bad));
+    assert.deepEqual(ids(S.usageRules({ measured, planned: { costMicroUsd: 1_000_000, timeMin: bad } })), ['S6', 'W2'], String(bad));
+  }
+  const m = S.usageRules({ measured: { costMicroUsd: 'x', timeMin: 1 }, planned: { costMicroUsd: 1_000_000, timeMin: 100 } });
+  assert.deepEqual(m.map((h) => [h.id, h.trigger]), [['S6', 'the measured cost cannot be read'], ['W1', 'the measured cost cannot be read']]);
+});
+
+test('TC-03 (F3): a step whose usage was not read adds the unit\'s full budget', () => {
+  const step = { type: 'step', unit: U, story: 'EP-x-S01', repo: 'engine', usage: { costMicroUsd: 0, read: false }, elapsedMin: 5 };
+  assert.deepEqual(S.runTotals([step], { budgetOf }), { costMicroUsd: 400_000, timeMin: 5, halts: {}, unreadable: [] });
+  // The runner's own number wins when it is the larger.
+  assert.equal(S.runTotals([{ ...step, usage: { costMicroUsd: 500_000, read: false } }], { budgetOf }).costMicroUsd, 500_000);
+  // With no budget, the record's whole-number cost is used; with neither, the unit is unreadable.
+  assert.equal(S.runTotals([{ ...step, usage: { costMicroUsd: 400_000, read: false } }]).costMicroUsd, 400_000);
+  assert.deepEqual(S.runTotals([{ ...step, usage: { read: false } }]).unreadable, [U]);
+  // A read cost that is not a whole number falls back to the budget, or is unreadable.
+  assert.equal(S.runTotals([{ ...step, usage: { costMicroUsd: 1.5 } }], { budgetOf }).costMicroUsd, 400_000);
+  assert.deepEqual(S.runTotals([{ ...step, unit: 'nope', usage: { costMicroUsd: 1.5 } }], { budgetOf }).unreadable, ['line 1']);
+  // A budget lookup that throws counts as no budget.
+  assert.deepEqual(S.runTotals([{ ...step, usage: { read: false } }], { budgetOf: () => { throw new Error('x'); } }).unreadable, [U]);
+});
+
+test('TC-04: a review adds its usage; a session with no step or review after it adds its full budget', () => {
+  const recs = [
+    { type: 'review', unit: 'EP-x-S01/engine/review', usage: { costMicroUsd: 60_000, read: true } },
+    { type: 'session', unit: 'EP-x-S02/engine/implement' },
+  ];
+  const lost = { 'EP-x-S02/engine/implement': { costMicroUsd: 900_000, timeMin: 90 } };
+  assert.deepEqual(S.runTotals(recs, { budgetOf: (u) => lost[u] ?? budgetOf(u) }), { costMicroUsd: 960_000, timeMin: 90, halts: {}, unreadable: [] });
+  // A session whose unit ended in a step or a review adds nothing of its own.
+  const ended = [
+    { type: 'session', unit: U }, { type: 'step', unit: U, usage: { costMicroUsd: 7 }, elapsedMin: 1 },
+    { type: 'session', unit: 'EP-x-S01/engine/review' }, { type: 'review', unit: 'EP-x-S01/engine/review', usage: { costMicroUsd: 3 } },
+  ];
+  assert.deepEqual(S.runTotals(ended, { budgetOf }), { costMicroUsd: 10, timeMin: 1, halts: {}, unreadable: [] });
+  // A step before its session does not end it; a lost session with no budget, or no unit, is unreadable.
+  assert.equal(S.runTotals([ended[1], ended[0]], { budgetOf }).costMicroUsd, 400_007);
+  assert.deepEqual(S.runTotals([{ type: 'session', unit: 'EP-x-S09/engine/spec' }, { type: 'session' }], { budgetOf }).unreadable, ['EP-x-S09/engine/spec', 'line 2']);
+});
+
+test('TC-05: S7 keys a lane as <story>/<repo> and fires on its second halted step', () => {
+  const halt = (story, repo) => ({ type: 'step', unit: `${story}/${repo}/checks`, story, repo, usage: { costMicroUsd: 1 }, elapsedMin: 1, halted: true });
+  const calm = { measured: { costMicroUsd: 0, timeMin: 0 }, planned: { costMicroUsd: 1_000_000, timeMin: 100 } };
+  const two = S.runTotals([halt('EP-x-S01', 'engine'), halt('EP-x-S01', 'yadflow-site')]);
+  assert.deepEqual(two.halts, { 'EP-x-S01/engine': 1, 'EP-x-S01/yadflow-site': 1 });
+  assert.deepEqual(ids(S.usageRules({ ...calm, halts: two.halts })), []);
+  const same = S.runTotals([halt('EP-x-S01', 'engine'), halt('EP-x-S01', 'engine')]);
+  assert.deepEqual(ids(S.usageRules({ ...calm, halts: same.halts })), ['S7']);
+  // Only halts after the last resume count, so a resume does not fire S7 again with no new halt.
+  const resumed = S.runTotals([halt('EP-x-S01', 'engine'), halt('EP-x-S01', 'engine'), { type: 'resume', by: 'o', choice: 'resume' }, halt('EP-x-S01', 'engine')]);
+  assert.deepEqual(resumed.halts, { 'EP-x-S01/engine': 1 });
+  // A halted step with no story or repo is unreadable.
+  assert.deepEqual(S.runTotals([{ ...halt('EP-x-S01', 'engine'), repo: undefined }]).unreadable, ['EP-x-S01/engine/checks']);
+});
+
+test('TC-06 (F4, the S6 half): with a new ceiling, S6 fires at 1× the ceiling instead of 2× the plan', () => {
+  const planned = { costMicroUsd: 1_000_000, timeMin: 100 };
+  const ceiling = { costMicroUsd: 5_000_000, timeMin: 400 };
+  const s6 = (cost, time, c) => S.usageRules({ measured: { costMicroUsd: cost, timeMin: time }, planned, ceiling: c }).filter((h) => h.id === 'S6').map((h) => h.trigger);
+  assert.deepEqual(s6(2_000_000, 0), ['cost at 2× the plan']);
+  assert.deepEqual(s6(2_000_000, 0, ceiling), []);
+  assert.deepEqual(s6(4_999_999, 399, ceiling), []);
+  assert.deepEqual(s6(5_000_000, 0, ceiling), ['cost at the new ceiling']);
+  assert.deepEqual(s6(0, 400, ceiling), ['time at the new ceiling']);
+  // A ceiling that is not two whole numbers is not used: the 2× stays.
+  assert.deepEqual(s6(2_000_000, 0, { costMicroUsd: 5e6, timeMin: 'x' }), ['cost at 2× the plan']);
 });
 
 test('S8: the precondition rule fires on each failed condition, in the table\'s order', () => {
@@ -315,7 +395,8 @@ test('checkUsage: no plan or no choice writes nothing; S7 fires on two halts of 
     assert.equal(N.checkUsage(T, 'G-x', { readings: [], ...fakes().send }).reason, 'no plan');
     R.writeAutopilotFile(T, 'autopilot/G-y/plan.json', JSON.stringify({ scenarios: [] }));
     assert.equal(N.checkUsage(T, 'G-y', { readings: [], ...fakes().send }).reason, 'no scenario chosen');
-    goalWithPlan(T, 'G-z', [{ story: 'S01', step: 'checks', halted: true }, { story: 'S01', step: 'checks', halted: true }]);
+    const halted = { unit: 'S01/engine/checks', story: 'S01', repo: 'engine', step: 'checks', usage: { costMicroUsd: 1 }, elapsedMin: 1, halted: true };
+    goalWithPlan(T, 'G-z', [halted, halted]);
     assert.deepEqual(N.checkUsage(T, 'G-z', { readings: [], now: NOW, ...fakes().send }).fired, ['S7']);
     // The default readings come from the sampler file under `home` (an empty temp home here).
     assert.deepEqual(N.checkUsage(T, 'G-z', { home: T, now: NOW, ...fakes().send }).fired, []);
