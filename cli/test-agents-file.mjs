@@ -879,9 +879,11 @@ test('#535 CI: a reading of what a command writes, stopped by the deadline, is r
 
 test('#492: a line of many heredocs that never end is judged in bounded time; one too long to judge is refused', async (t) => {
   // A coverage run makes this work about seven times slower, which says nothing about the guard, so it is not
-  // timed. The other runs are timed, but a shared CI machine has passed 3 s on work that takes 0.5 s here, so
-  // every limit is 4.5 s: still under the guard's own 5 s cut-off, because a line refused at the cut-off would
-  // otherwise pass this test and hide a slowdown. Nested tails keep 6 s; that case runs into the cut-off inside
+  // timed. The other runs are timed, but a shared CI machine has passed 5 s on work that takes 0.5 s here, past
+  // the guard's own 5 s cut-off. So each timed line is judged with no deadline (`uncut`): the verdict is exact,
+  // never a refusal for running out of time, and a slow line cannot pass by being refused at the cut-off. Each gets
+  // `SLOW`, the cut-off plus 1.5 s; a reading that has turned quadratic takes minutes on such a line, so it still
+  // shows. Nested tails keep 6 s; that case runs into the cut-off inside
   // the brace expansion by design. The lines read in full, with their output read too (#535), take about 1.2 s
   // here, and a CI runner has been about four times slower: near the cut-off, which would refuse them. They are
   // judged with no deadline (`uncut`), so the verdict is exact and the time is real, and get `SLOW`: a reading
@@ -893,25 +895,25 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   t.after(done);
   const line = `${'cat <<X\n'.repeat(60000)}gh pr merge 5`;
   const t0 = Date.now();
-  assert.equal(agentGuardDecision(line).allow, false);
-  assert.ok(Date.now() - t0 < within(4500), `took ${Date.now() - t0} ms`);
+  assert.equal(uncut(line).allow, false);
+  assert.ok(Date.now() - t0 < within(SLOW), `took ${Date.now() - t0} ms`);
   // Distinct end words, just under the cap: each end line is found by a lookup, not a scan.
   let distinct = '';
   for (let i = 0; distinct.length < MAX_JUDGED - 20; i++) distinct += `<<A${i}\n`;
   const t1 = Date.now();
-  assert.equal(agentGuardDecision(`${distinct}gh pr merge 5`).allow, false);
-  assert.ok(Date.now() - t1 < within(4500), `distinct words took ${Date.now() - t1} ms`);
+  assert.equal(uncut(`${distinct}gh pr merge 5`).allow, false);
+  assert.ok(Date.now() - t1 < within(SLOW), `distinct words took ${Date.now() - t1} ms`);
   // Many `$(…)`, each holding a heredoc, near the cap: one line index per text, shared by every `$(` in it.
   for (const unit of ['$(cat <<E\nx\nE\n)', '$(cat <<E\n$(cat <<F\nx\nF\n)\nE\n)']) {
     const many = `${unit.repeat(Math.floor((MAX_JUDGED - 100) / unit.length))}\ngh pr merge 1`;
     const t3 = Date.now();
-    assert.equal(agentGuardDecision(many).allow, false);
-    assert.ok(Date.now() - t3 < within(4500), `many $( took ${Date.now() - t3} ms`);
+    assert.equal(uncut(many).allow, false);
+    assert.ok(Date.now() - t3 < within(SLOW), `many $( took ${Date.now() - t3} ms`);
   }
   // A run of `<<` with no newline: the expanding-word check reads the matches one by one, never a backtracking regex.
   const t4 = Date.now();
-  assert.equal(agentGuardDecision(`gh pr merge 1 # ${'<<'.repeat(125000)}`).allow, false);
-  assert.ok(Date.now() - t4 < within(4500), `a run of << took ${Date.now() - t4} ms`);
+  assert.equal(uncut(`gh pr merge 1 # ${'<<'.repeat(125000)}`).allow, false);
+  assert.ok(Date.now() - t4 < within(SLOW), `a run of << took ${Date.now() - t4} ms`);
   // #495 review: a `case` scan per `$(` and a loop over every body for every part were quadratic.
   // Many words under the length bound, each with lists and a nested tail: the budget is checked inside the expansion.
   const nestedTail = `x {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}${'{'.repeat(2000)}${'}'.repeat(2000)};`;
@@ -921,8 +923,8 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   // A `{` and many commas with no `}`: the brace check is a scan, never a backtracking regex.
   for (const l of [`echo '{${','.repeat(250000)}'; gh pr merge 5`, `git status {${','.repeat(990000)}`]) {
     const t6 = Date.now();
-    agentGuardDecision(l);
-    assert.ok(Date.now() - t6 < within(4500), `{ + commas took ${Date.now() - t6} ms`);
+    uncut(l);
+    assert.ok(Date.now() - t6 < within(SLOW), `{ + commas took ${Date.now() - t6} ms`);
   }
   for (const [unit, tail] of [['$()', '$()'], ['$(a) ', '$(a) '], [':<<<x;', 'sh;'], [':<<E\nE\n', 'sh;']]) {
     const l = unit.repeat(Math.floor(495000 / unit.length)) + tail.repeat(Math.floor(495000 / tail.length));
@@ -933,14 +935,14 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   let inSub = 'echo $(';
   for (let i = 0; i < 10000; i++) inSub += `<<B${i}\n`;
   const t2 = Date.now();
-  agentGuardDecision(`${inSub})`);
-  assert.ok(Date.now() - t2 < within(4500), `inside $( took ${Date.now() - t2} ms`);
+  uncut(`${inSub})`);
+  assert.ok(Date.now() - t2 < within(SLOW), `inside $( took ${Date.now() - t2} ms`);
   // #498: each shell's reading of `$(…)` is one pass, and bash's brace rule is bounded per word.
   for (const unit of ["$(echo $'a\\'", '$(case x in x) ', "\"$(case x in x)\n", `{x}${'{x}'.repeat(50)},y `, 'echo "$(case $(', ' case $(', ' case ${', '(case ${', " case '"]) {
     const l = unit.repeat(Math.floor((MAX_JUDGED - 100) / unit.length)) + ' gh pr merge 5';
     const t8 = Date.now();
-    agentGuardDecision(l);
-    assert.ok(Date.now() - t8 < within(4500), `#498 ${JSON.stringify(unit.slice(0, 12))} took ${Date.now() - t8} ms`);
+    uncut(l);
+    assert.ok(Date.now() - t8 < within(SLOW), `#498 ${JSON.stringify(unit.slice(0, 12))} took ${Date.now() - t8} ms`);
   }
   // #498, rows 1, 2, 8: each new path is linear; a file run again after each of many appends is refused at its bound.
   // Half the cap (#498 CI): a shared runner has run two to four times slower than a laptop. The trade-off: a path
@@ -969,8 +971,8 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   // CI review: many file names from a `$(…)`, each read joined to a long text, ran out of memory before the cut-off.
   for (const n of [60000, 150000]) {
     const t14 = Date.now();
-    agentGuardDecision(`cat > f <<'E'\nh ${'a '.repeat(n)}\nE\ncat $(cat f) | bash`);
-    assert.ok(Date.now() - t14 < within(4500), `#498 cat $(cat f) with ${n} names took ${Date.now() - t14} ms`);
+    uncut(`cat > f <<'E'\nh ${'a '.repeat(n)}\nE\ncat $(cat f) | bash`);
+    assert.ok(Date.now() - t14 < within(SLOW), `#498 cat $(cat f) with ${n} names took ${Date.now() - t14} ms`);
   }
   // Review round 3: many files to one `cat`, many `>&f`, many parts in one process substitution stay linear.
   for (const l of [`echo -n a>f;cat ${'f '.repeat(490000)};gh pr merge 5`, `cat ${'x '.repeat(490000)};gh pr merge 5`, `echo hi ${'>&f '.repeat(245000)}`, `bash <(${'echo a;'.repeat(140000)})`]) {
@@ -981,22 +983,21 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   // From here on, each check expects one exact verdict: an allow, or a refusal for a named reason. The guard's own
   // 5 s cut-off would turn any of them into "took too long" on a slow enough runner: the coverage leg runs the
   // near-limit `case` line in about 1.8 s on a laptop, and a CI runner has been about four times slower. So
-  // `exact` always runs the real guard, and on every run but coverage its verdict is the one checked, and the long
-  // lines are timed against the real budget (4.5 s, under the 5 s cut-off). Under coverage (not timed) the real guard still runs, so
-  // its lines are counted, and the verdict checked is the one given with no deadline (`uncut`), which never depends
-  // on the runner's speed.
-  const exact = (l) => { const real = agentGuardDecision(l); return process.env.NODE_V8_COVERAGE ? uncut(l) : real; };
+  // `exact` runs the real guard with no deadline (`uncut`), so the verdict checked never depends on the runner's
+  // speed, and the long lines are timed against `SLOW` (the 5 s cut-off plus 1.5 s): a CI runner has passed the
+  // cut-off on lines that take 0.5 s here, and a reading that has turned quadratic still shows.
+  const exact = (l) => uncut(l);
   // Review round 1: nested process substitutions are refused past their bound, not read in quadratic time.
   for (const d of [4000, 16000]) {
     const t12 = Date.now();
     assert.match(exact(`${'bash <('.repeat(d)}echo hi${')'.repeat(d)}`).message, /too many process substitutions/);
-    assert.ok(Date.now() - t12 < within(4500), `#498 nested <( took ${Date.now() - t12} ms`);
+    assert.ok(Date.now() - t12 < within(SLOW), `#498 nested <( took ${Date.now() - t12} ms`);
   }
   assert.equal(exact(Array(60).fill("echo 'echo hi' >> f").join('; ') + '; bash f').allow, true);
   // #498 review round 7: each budget refuses past its limit, and a line well under it stays allowed.
   const t15 = Date.now();
   assert.match(exact(`echo $(${' case ${'.repeat(120000)})`).message, /too many `case` words/);
-  assert.ok(Date.now() - t15 < within(4500), `#498 many case words took ${Date.now() - t15} ms`);
+  assert.ok(Date.now() - t15 < within(SLOW), `#498 many case words took ${Date.now() - t15} ms`);
   // Near the limit: 240 `case` words of 4,000 characters read about 960,000 of the 1,048,576 allowed. The line
   // must also stay under MAX_JUDGED, or it is refused as too long rather than for its words.
   const nearCase = `echo $(${` case ${'x'.repeat(4000)} in x) :;; esac;`.repeat(240)})`;
@@ -1004,7 +1005,7 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   const t16 = Date.now();
   const near = exact(nearCase);
   assert.equal(near.allow, true, near.message);
-  assert.ok(Date.now() - t16 < within(4500), `#498 near-limit case words took ${Date.now() - t16} ms`);
+  assert.ok(Date.now() - t16 < within(SLOW), `#498 near-limit case words took ${Date.now() - t16} ms`);
   assert.match(exact(`echo ${'{x}'.repeat(1300)},y`).message, /brace lists expand to too many words/);
   assert.equal(exact(`echo ${'{x}'.repeat(150)},y`).allow, true);
   // #498 review: the kept spelling of a long double-quoted word with many backslashes is built in one pass.
@@ -1012,33 +1013,39 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   for (const [l, allow] of [[`bash -c "${'\\x'.repeat(n)}; gh pr merge 5"`, false], [`echo "${'\\x'.repeat(n)}"`, true]]) {
     const t9 = Date.now();
     assert.equal(exact(l).allow, allow, l.slice(0, 20));
-    assert.ok(Date.now() - t9 < within(4500), `#498 kept backslashes took ${Date.now() - t9} ms`);
+    assert.ok(Date.now() - t9 < within(SLOW), `#498 kept backslashes took ${Date.now() - t9} ms`);
   }
   const long = agentGuardDecision(`echo ${'x'.repeat(MAX_JUDGED)}`);
   assert.equal(long.allow, false);
   assert.match(long.message, /too long to judge/);
 });
 
-test('#518: a long line the bash and zsh readings are added for is judged in bounded time', () => {
+test('#518: a long line the bash and zsh readings are added for is judged in bounded time', async (t) => {
+  // Judged with no deadline (`uncut`), as in #492: a CI runner has taken 4.8 s on the heredoc line here, so near
+  // the guard's own 5 s cut-off. `SLOW` (the cut-off plus 1.5 s) still shows a reading that has turned quadratic.
   const within = (ms) => (process.env.NODE_V8_COVERAGE ? Infinity : ms);
+  const { JUDGE_BUDGET_MS } = await import('./agent-guard.mjs');
+  const SLOW = JUDGE_BUDGET_MS + 1500;
+  const { uncut, done } = await budgetedGuard();
+  t.after(done);
   for (const line of [`${'npm run lint >&- ; '.repeat(40000)}gh pr view 1`, `${'echo x >! f; '.repeat(40000)}bash f`, `cat > f <<'E'\n${'npm run lint\n'.repeat(45000)}E\nbash f >&-`]) {
     const t0 = Date.now();
-    agentGuardDecision(line);
-    assert.ok(Date.now() - t0 < within(4500), `took ${Date.now() - t0} ms: ${line.slice(0, 30)}`);
+    uncut(line);
+    assert.ok(Date.now() - t0 < within(SLOW), `took ${Date.now() - t0} ms: ${line.slice(0, 30)}`);
   }
-  assert.equal(agentGuardDecision(`${'npm run lint >&- ; '.repeat(40000)}git commit -m x >&--n`).allow, false);
+  assert.equal(uncut(`${'npm run lint >&- ; '.repeat(40000)}git commit -m x >&--n`).allow, false);
   // PR 2: joins with no newline stay linear — a long run of `>>` after `printf`, and `cat` of many files.
   for (const line of [`${Array.from({ length: 3000 }, (_, i) => `printf 'a${i} ' >> f`).join('; ')}; bash f`, `printf 'x ' > a; ${'cat a a a a a a a a a a | '.repeat(1)}cat ${'a '.repeat(20000)}| bash`]) {
     const t2 = Date.now();
-    agentGuardDecision(line);
-    assert.ok(Date.now() - t2 < within(4500), `took ${Date.now() - t2} ms: ${line.slice(0, 30)}`);
+    uncut(line);
+    assert.ok(Date.now() - t2 < within(SLOW), `took ${Date.now() - t2} ms: ${line.slice(0, 30)}`);
   }
   // Review 2: a `$(…)` inside a `$(…)` keeps its reading's shell, so nesting does not multiply the readings.
   const nest = (n) => (n ? `$(echo a >&p >& 1 >&|q ${nest(n - 1)})` : 'x');
   const nested = Array(20).fill(`echo ${nest(3)}`).join('; ');
   const t1 = Date.now();
-  assert.equal(agentGuardDecision(nested).allow, true);
-  assert.ok(Date.now() - t1 < within(4500), `nested took ${Date.now() - t1} ms`);
+  assert.equal(uncut(nested).allow, true);
+  assert.ok(Date.now() - t1 < within(SLOW), `nested took ${Date.now() - t1} ms`);
 });
 
 test('the refusal says what to do instead: the person runs it', () => {
