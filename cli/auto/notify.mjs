@@ -14,7 +14,7 @@
 import os from 'node:os';
 import { run } from '../lib.mjs';
 import { autopilotStopped } from './lock.mjs';
-import { appendRunLog, goalIdOk, nextStopId, readPlanRecord, readRunLog, runIdOk, withRunLogLock } from './record.mjs';
+import { appendRunLog, goalIdOk, nextStopId, readPlanRecord, readRunLogFull, runIdOk, TRIGGER_MAX, withRunLogLock } from './record.mjs';
 import { readSamples } from './limits.mjs';
 import { ruleById, runTotals, usageRules } from './stops.mjs';
 
@@ -70,16 +70,18 @@ export function notify(root, goalId, ref, { rule, run: runId, numbers = {}, stop
 }
 
 // A stop fires: its record goes to the run log, with the run's totals so far, and its notice is sent.
-// → { record, notice }.
-export function fireStop(root, goalId, { rule, trigger, run: runId, step, now = Date.now(), ...send } = {}) {
+// `budgetOf(unit)` (EP-autopilot-run-S01, R7) is passed to runTotals. When the log or the totals hold anything that
+// cannot be read, the totals are written as "not available", never as a sum that is too low. → { record, notice }.
+export function fireStop(root, goalId, { rule, trigger, run: runId, step, budgetOf, now = Date.now(), ...send } = {}) {
   // The id and the append under one lock, so two stops at once never share an id or lose a line.
   const record = withRunLogLock(root, goalId, () => {
-    const records = readRunLog(root, goalId);
-    const totals = runTotals(records);
+    const log = readRunLogFull(root, goalId);
+    const totals = runTotals(log.records, { budgetOf });
+    const known = log.unreadable.length === 0 && totals.unreadable.length === 0;
     return appendRunLog(root, goalId, {
-      type: 'stop', id: nextStopId(records), rule, trigger,
+      type: 'stop', id: nextStopId(log.records), rule, trigger,
       ...(runIdOk(runId) ? { run: runId } : {}), ...(typeof step === 'string' && step ? { step } : {}),
-      costSoFar: totals.costMicroUsd, timeSoFar: totals.timeMin,
+      costSoFar: known ? totals.costMicroUsd : NA, timeSoFar: known ? totals.timeMin : NA,
     }, { now, locked: true });
   });
   const notice = notify(root, goalId, record.id, { ...send, rule, run: runId, now, numbers: { costSoFar: record.costSoFar, timeSoFar: record.timeSoFar } });
@@ -99,35 +101,79 @@ function windowsNow(readings = []) {
   return { fiveHourPermille: last('fiveHourPct'), weekPermille: last('weekPct') };
 }
 
+// A list in a trigger: the first LIST_MAX entries, then `…`, so the trigger stays under the record's cut.
+const LIST_MAX = 10;
+const listed = (xs) => (xs.length > LIST_MAX ? `${xs.slice(0, LIST_MAX).join(', ')}, …` : xs.join(', '));
+// The records after the last `resume` (all of them when there is none): what "already fired" counts (R8).
+function sinceResume(records) {
+  let k = -1;
+  records.forEach((r, i) => { if (r?.type === 'resume') k = i; });
+  return records.slice(k + 1);
+}
+// The newest `resume` record's ceiling with a whole-number cost and time, or null (R8). One that cannot be read
+// is passed over, so the 2× of the plan stays: the stricter limit.
+function resumeCeiling(records) {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const c = records[i]?.type === 'resume' ? records[i].ceiling : null;
+    if (c && isInt(c.costMicroUsd) && isInt(c.timeMin)) return { costMicroUsd: c.costMicroUsd, timeMin: c.timeMin };
+  }
+  return null;
+}
+
 // The usage check after a step (the runner calls it in the next epic): the run's totals from the run log, the plan
-// from the chosen scenario, and the newest sampler reading. Each W rule writes a `warning` once per goal; S6 and S7
-// fire a stop once per goal. → { fired: [ids written], skipped: [ids already in the log], reason? }.
-// `readings`: the sampler readings (default: this machine's file under `home`).
-export function checkUsage(root, goalId, { readings, home = os.homedir(), run: runId, now = Date.now(), ...send } = {}) {
-  const rec = readPlanRecord(root, goalId);
-  const scenario = chosenScenario(rec);
-  if (!scenario) return { fired: [], skipped: [], reason: rec ? 'no scenario chosen' : 'no plan' };
-  const records = readRunLog(root, goalId);
-  const totals = runTotals(records);
-  const win = windowsNow(readings ?? readSamples(home).readings);
-  const planned = { costMicroUsd: scenario.costMicroUsd?.total, timeMin: scenario.timeMin };
-  const hits = usageRules({ measured: { costMicroUsd: totals.costMicroUsd, timeMin: totals.timeMin, ...win }, planned, halts: totals.halts });
+// from the chosen scenario, and the newest sampler reading. EP-autopilot-run-S01: it fails closed.
+// - No plan, or no chosen scenario, is an S8 stop (R6). A goal id that is not one writes nothing (it has no log).
+// - A run log line, or a unit's usage, that cannot be read is an S8 stop (R7); the other rules still run on what
+//   could be read.
+// - "Already fired" counts the warnings and stops after the last `resume` (R8); an S8 counts only with the same
+//   trigger, so a new reason still stops. The newest readable `resume` ceiling is S6's limit (R2).
+// → { fired: [ids written], skipped: [ids already fired], stopped, reason? }. `stopped` is true when a stop fired
+// now or already had (R7b). `readings`: the sampler readings (default: this machine's file under `home`).
+// `budgetOf(unit)`: each unit's budget, for runTotals.
+export function checkUsage(root, goalId, { readings, home = os.homedir(), run: runId, budgetOf, now = Date.now(), ...send } = {}) {
+  if (!goalIdOk(goalId)) return { fired: [], skipped: [], stopped: true, reason: 'bad goal id' };
+  const log = readRunLogFull(root, goalId);
+  const records = log.records;
+  const recent = sinceResume(records);
   const fired = [];
   const skipped = [];
+  const answer = (extra = {}) => ({ fired, skipped, stopped: [...fired, ...skipped].some((id) => ruleById(id)?.effect === 'stop'), ...extra });
+  const s8 = (trigger) => {
+    const kept = trigger.slice(0, TRIGGER_MAX);
+    if (recent.some((r) => r?.type === 'stop' && r.rule === 'S8' && r.trigger === kept)) { skipped.push('S8'); return; }
+    fireStop(root, goalId, { ...send, rule: 'S8', trigger, run: runId, budgetOf, now });
+    fired.push('S8');
+  };
+  // There is a log, but it cannot be read: nothing can be counted. No stop is written either: with no records to
+  // read, an S8 already written cannot be seen, so each call would write it again. The answer alone says stopped.
+  if (log.unreadable.includes('file')) return { fired, skipped, stopped: true, reason: 'the run log cannot be read' };
+  if (log.unreadable.length) s8(`the run log has unreadable lines: ${listed(log.unreadable)}`);
+  const rec = readPlanRecord(root, goalId);
+  const scenario = chosenScenario(rec);
+  if (!scenario) {
+    const reason = rec ? 'no scenario chosen' : 'no plan';
+    s8(reason);
+    return answer({ reason });
+  }
+  const totals = runTotals(records, { budgetOf });
+  if (totals.unreadable.length) s8(`usage cannot be read: ${listed(totals.unreadable)}`);
+  const win = windowsNow(readings ?? readSamples(home).readings);
+  const planned = { costMicroUsd: scenario.costMicroUsd?.total, timeMin: scenario.timeMin };
+  const hits = usageRules({ measured: { costMicroUsd: totals.costMicroUsd, timeMin: totals.timeMin, ...win }, planned, halts: totals.halts, ceiling: resumeCeiling(records) });
   for (const h of hits) {
     const type = h.effect === 'stop' ? 'stop' : 'warning';
-    if (records.some((r) => r?.type === type && r.rule === h.id)) { skipped.push(h.id); continue; }
+    if (recent.some((r) => r?.type === type && r.rule === h.id)) { skipped.push(h.id); continue; }
     if (type === 'stop') {
-      fireStop(root, goalId, { ...send, rule: h.id, trigger: h.trigger, run: runId, now });
+      fireStop(root, goalId, { ...send, rule: h.id, trigger: h.trigger, run: runId, budgetOf, now });
     } else {
       const winKey = (win.fiveHourPermille ?? -1) >= (win.weekPermille ?? -1) ? 'fiveHourPermille' : 'weekPermille';
       const plannedShare = scenario.limitShare?.[winKey];
       const [measured, plan] = h.id === 'W1' ? [totals.costMicroUsd, planned.costMicroUsd] : h.id === 'W2' ? [totals.timeMin, planned.timeMin]
         : [win[winKey], isInt(plannedShare) ? plannedShare : NA];
-      appendRunLog(root, goalId, { type: 'warning', rule: h.id, measured, planned: isInt(plan) ? plan : NA }, { now });
+      appendRunLog(root, goalId, { type: 'warning', rule: h.id, measured: isInt(measured) ? measured : NA, planned: isInt(plan) ? plan : NA }, { now });
       notify(root, goalId, h.id, { ...send, rule: h.id, run: runId, now, numbers: { measured, planned: plan } });
     }
     fired.push(h.id);
   }
-  return { fired, skipped };
+  return answer();
 }
