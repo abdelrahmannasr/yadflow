@@ -5,7 +5,7 @@
 // A `.js` file, not `.mjs`, because OpenSSF Scorecard's Fuzzing check only looks in `*.js` / `*.ts`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { parseReviewBranch, artifactFromBase } from './epic-state.mjs';
 import { folderPathspec } from './riskmap.mjs';
 import { parseVersion, normalizeVersion, isNewer } from './update-notice.mjs';
