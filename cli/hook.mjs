@@ -33,7 +33,7 @@ import { note, readJSON, run } from './lib.mjs';
 import { isVerifiedLedger, mirrorDrift, productConfigPath, HOOK_PROJECT_DIR_ENVS, PROJECT_FILES } from './manifest.mjs';
 import { DISCOVERY_EPIC, FOUNDATION_DIR, FOUNDATION_EPIC } from './epic-state.mjs';
 import { payloadCommand, isCursorPayload, JUDGE_BUDGET_MS, isAutopilotTokenPath } from './agent-guard.mjs';
-import { inRun, STOP_FILE } from './auto/lock.mjs';
+import { STOP_FILE } from './auto/lock.mjs';
 import { goalIdOk, runIdOk } from './auto/record.mjs';
 import { findProduct } from './find-product.mjs';
 
@@ -773,7 +773,7 @@ export async function runAgentGuardHook({ format = null } = {}) {
   // No command to judge (no payload, or none in it) fails open without a worker, as before.
   const command = payloadCommand(payload);
   const skip = process.env.YAD_HOOK_DISABLE || typeof command !== 'string' || !command.trim();
-  // EP-autopilot-S08: inside a run, the run's context (null outside one: the marker is not set, or the lock is off).
+  // EP-autopilot-S08: inside a run, the run's context (null outside one: the marker is not set).
   const ran = skip ? { ctx: null } : runContextOrRefusal(root, preapproval?.cwd ?? (typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : root));
   const runCtx = ran.ctx;
   const { verdict, pre } = skip ? { verdict: { allow: true }, pre: null } : ran.refusal ? { verdict: ran.refusal, pre: null }
@@ -793,31 +793,33 @@ export async function runAgentGuardHook({ format = null } = {}) {
   return 2;
 }
 
-// EP-autopilot-S07 (R9, architecture D3): whether this hook judges a command inside an Autopilot run — the lock
-// on and YAD_AUTOPILOT_RUN set in the hook's OWN environment (what the runner gave the agent's session), with the
-// Product found from the project folder. Never read from the command line, so `env -u YAD_AUTOPILOT_RUN …` changes
-// nothing. Decided on the environment, never on the text (`yad un""kill` is `yad unkill`): with no marker it is no
-// run and costs nothing; only with the marker set are the Product and the lock read. `command` is kept for callers.
-export function guardRunFor(command, root, env = process.env, home = os.homedir()) {
-  if (typeof env?.YAD_AUTOPILOT_RUN !== 'string' || env.YAD_AUTOPILOT_RUN === '') return false;
-  let product = root;
-  try { product = findProduct(root)?.root ?? root; } catch { /* the folder itself */ }
-  return inRun(product, env, home);
+// EP-autopilot-S07 (R9, architecture D3), EP-autopilot-run-S02 (R1): whether this hook judges a command inside an
+// Autopilot run — YAD_AUTOPILOT_RUN set in the hook's OWN environment (what the runner gave the agent's session).
+// The marker alone decides: the lock is not read here, so a lock turned off (or unreadable) mid-run does not let a
+// run session act as if it were outside one. Never read from the command line, so `env -u YAD_AUTOPILOT_RUN …`
+// changes nothing; decided on the environment, never on the text (`yad un""kill` is `yad unkill`). The command and
+// the folder are kept in the signature for callers.
+export function guardRunFor(_command, _root, env = process.env) {
+  return typeof env?.YAD_AUTOPILOT_RUN === 'string' && env.YAD_AUTOPILOT_RUN !== '';
 }
 
-// EP-autopilot-S08 (R12): the context the command rules need inside a run, or null outside one (S07's test: the
-// lock on and YAD_AUTOPILOT_RUN set, both from the hook's OWN environment). From the marker `<goal-id>/<run-id>`:
+// EP-autopilot-S08 (R12): the context the command rules need inside a run, or null outside one (the marker set in
+// the hook's OWN environment, R1 above). `productFound` says whether a Product was found from the project folder;
+// with none, `goalId` is null, so no stop record is ever written into the worktree. From the marker `<goal-id>/<run-id>`:
 // the goal and run ids, each checked (a bad marker still applies the rules, and writes no record). The repo is the
 // registered repo the command runs in (by its path, then by its `origin` URL), or `Product`; its branch, whether the
 // branch is pushed (an upstream, or a remote-tracking branch of the same name; null when git cannot tell) and its
-// default branch, from git and the registry. Local git reads only: no network.
+// default branch, from git and the registry; and `defaultBranches`, every registered repo's default branch and the
+// Product's (`main` when one is not set, or when its file cannot be read), for S2. Local git reads only: no network.
 const normUrl = (u) => String(u ?? '').trim().toLowerCase().replace(/\.git$/, '').replace(/\/+$/, '').replace(/^(?:https?:\/\/|ssh:\/\/)?(?:[^@/]+@)?/, '').replace(/:(?!\d)/, '/');
-export function guardRunContext(root, cwd = root, env = process.env, home = os.homedir(), runner = run) {
-  if (!guardRunFor(null, root, env, home)) return null;
-  let product = root;
-  try { product = findProduct(root)?.root ?? root; } catch { /* the folder itself */ }
+export function guardRunContext(root, cwd = root, env = process.env, _home = os.homedir(), runner = run) {
+  if (!guardRunFor(null, root, env)) return null;
+  let found = null;
+  try { found = findProduct(root)?.root ?? null; } catch { /* no Product */ }
+  const productFound = typeof found === 'string' && found !== '';
+  const product = productFound ? found : root;
   const [g, r, ...more] = String(env.YAD_AUTOPILOT_RUN).split('/');
-  const goalId = !more.length && goalIdOk(g) ? g : null;
+  const goalId = productFound && !more.length && goalIdOk(g) ? g : null;
   const runId = !more.length && runIdOk(r) ? r : null;
   const here = path.resolve(cwd || root);
   const within = (dir) => here === dir || here.startsWith(`${dir}${path.sep}`);
@@ -829,7 +831,7 @@ export function guardRunContext(root, cwd = root, env = process.env, home = os.h
     const origin = git('remote', 'get-url', 'origin');
     if (origin.ok && origin.stdout) entry = entries.find((e) => typeof e.git_url === 'string' && normUrl(e.git_url) === normUrl(origin.stdout)) ?? null;
   }
-  const repo = entry ? entry.name : within(path.resolve(product)) ? 'Product' : null;
+  const repo = entry ? entry.name : productFound && within(path.resolve(product)) ? 'Product' : null;
   const head = git('rev-parse', '--abbrev-ref', 'HEAD');
   const branch = head.ok && head.stdout && head.stdout !== 'HEAD' ? head.stdout : null;
   let pushed = null;
@@ -837,8 +839,12 @@ export function guardRunContext(root, cwd = root, env = process.env, home = os.h
     if (git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}').ok || git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`).ok) pushed = true;
     else if (git('rev-parse', '--git-dir').ok) pushed = false;
   }
-  const defaultBranch = typeof entry?.default_branch === 'string' && entry.default_branch ? entry.default_branch : 'main';
-  return { goalId, runId, product, repo, branch, pushed, defaultBranch };
+  const branchOf = (e) => (typeof e?.default_branch === 'string' && e.default_branch ? e.default_branch : 'main');
+  const defaultBranch = branchOf(entry);
+  const defaultBranches = {};
+  for (const e of entries) if (e.name !== 'Product' && !Object.hasOwn(defaultBranches, e.name)) defaultBranches[e.name] = branchOf(e);
+  defaultBranches.Product = productFound ? branchOf(readJSON(productConfigPath(product), null)) : 'main';
+  return { goalId, runId, product, productFound, repo, branch, pushed, defaultBranch, defaultBranches };
 }
 
 // EP-autopilot-S08 (review): the run context, failing closed. With the marker set, a context that cannot be worked

@@ -26,6 +26,9 @@ process.env.YAD_NO_UPDATE_NOTIFIER = '1';
 process.env.YAD_PLATFORM_LOGIN = '0';
 process.env.YAD_PLATFORM_READ = '0';
 process.env.YAD_CAPTURE = '0';
+// EP-autopilot-run-S02 (R13): the marker alone puts the hook in a run, so a test run started inside one must not
+// hand it to the hooks these tests spawn with `...process.env`.
+delete process.env.YAD_AUTOPILOT_RUN;
 
 const { applyMarkedBlock } = await import('./marked-block.mjs');
 const { AGENTS_MARKERS, agentsBlock, pointerBlock, claudeBlock, RULES, HUMAN_ONLY_ACTS, NEVER, humanOnlyCommands, SKILL_WRITTEN_SDLC } = await import('./agent-rules.mjs');

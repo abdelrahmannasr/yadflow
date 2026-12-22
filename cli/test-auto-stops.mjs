@@ -788,14 +788,14 @@ function runProduct() {
   return { T, home, env, product, engine };
 }
 
-test('guardRunContext: null outside a run (no marker, or the lock off); the run\'s context inside one', () => {
+test('guardRunContext: null outside a run (no marker); the run\'s context inside one, whatever the lock says', () => {
   const { T, home, env, product, engine } = runProduct();
   try {
     // TC-52, the hook half: the lock on but no marker → no run, so no command rule applies.
     assert.equal(H.guardRunContext(product, engine, env, home), null);
-    assert.equal(H.guardRunContext(product, engine, { YAD_AUTOPILOT_RUN: 'G-x/r1' }, home), null, 'lock env part off');
+    assert.equal(H.guardRunContext(product, engine, { ...env, YAD_AUTOPILOT_RUN: '' }, home), null, 'an empty marker');
     const ctx = H.guardRunContext(product, engine, { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home);
-    assert.deepEqual({ ...ctx, product: path.basename(ctx.product) }, { goalId: 'G-x', runId: 'r1', product: 'product', repo: 'engine', branch: 'release', pushed: false, defaultBranch: 'main' });
+    assert.deepEqual({ ...ctx, product: path.basename(ctx.product) }, { goalId: 'G-x', runId: 'r1', product: 'product', productFound: true, repo: 'engine', branch: 'release', pushed: false, defaultBranch: 'main', defaultBranches: { engine: 'main', Product: 'main' } });
     const inProduct = H.guardRunContext(product, product, { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home);
     assert.equal(inProduct.repo, 'Product');
     assert.equal(inProduct.branch, 'main');
@@ -809,6 +809,48 @@ test('guardRunContext: null outside a run (no marker, or the lock off); the run\
     assert.deepEqual([wt.repo, wt.branch, wt.pushed], ['engine', 'feat/x', true]);
     const none = H.guardRunContext(product, os.tmpdir(), { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home, () => ({ ok: false }));
     assert.deepEqual([none.repo, none.branch, none.pushed], [null, null, null]);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-08 (the run half): the marker decides — the lock off, an unreadable lock or no Product is still a run', () => {
+  const { T, home, env, product, engine } = runProduct();
+  try {
+    const marker = { YAD_AUTOPILOT_RUN: 'G-x/r1' };
+    // The lock's environment part off: still a run, with the same context.
+    assert.equal(H.guardRunFor(null, product, marker), true);
+    const off = H.guardRunContext(product, engine, marker, home);
+    assert.deepEqual([off.goalId, off.repo, off.productFound], ['G-x', 'engine', true]);
+    // The owner's file gone (the lock off for this machine): still a run.
+    const lockless = path.join(T, 'no-home');
+    fs.mkdirSync(lockless);
+    assert.equal(H.guardRunContext(product, engine, { ...env, ...marker }, lockless).goalId, 'G-x');
+    // An unreadable lock (product.json not JSON): still a run; the Product's default branch falls back to main.
+    fs.writeFileSync(path.join(product, '.sdlc', 'product.json'), '{ not json');
+    const broken = H.guardRunContext(product, engine, { ...env, ...marker }, home);
+    assert.equal(broken.productFound, true);
+    assert.deepEqual(broken.defaultBranches, { engine: 'main', Product: 'main' });
+    // No Product found: a context, with no goal to write a stop record to.
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'yad-noproduct-'));
+    try {
+      const lost = H.guardRunContext(bare, bare, { ...env, ...marker }, home, () => ({ ok: false }));
+      assert.deepEqual([lost.productFound, lost.goalId, lost.runId, lost.repo], [false, null, 'r1', null]);
+      assert.deepEqual(lost.defaultBranches, { Product: 'main' });
+    } finally { fs.rmSync(bare, { recursive: true, force: true }); }
+    // No marker: no run, whatever else is set.
+    assert.equal(H.guardRunFor(null, product, env), false);
+    assert.equal(H.guardRunContext(product, engine, env, home), null);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('guardRunContext: defaultBranches names every registered repo\'s default branch and the Product\'s', () => {
+  const { T, home, env, product, engine } = runProduct();
+  try {
+    fs.writeFileSync(path.join(product, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'engine', path: '../engine', default_branch: 'trunk' }, { name: 'site', path: '../site' }, { name: 'engine', path: '../other', default_branch: 'dev' }, { name: 'Product', path: '../p2', default_branch: 'x' }, { path: '../nameless' }] }));
+    const cfg = JSON.parse(fs.readFileSync(path.join(product, '.sdlc', 'product.json'), 'utf8'));
+    fs.writeFileSync(path.join(product, '.sdlc', 'product.json'), JSON.stringify({ ...cfg, default_branch: 'prod' }));
+    const ctx = H.guardRunContext(product, engine, { ...env, YAD_AUTOPILOT_RUN: 'G-x/r1' }, home);
+    assert.deepEqual(ctx.defaultBranches, { engine: 'trunk', site: 'main', Product: 'prod' });
+    assert.equal(ctx.defaultBranch, 'trunk');
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
