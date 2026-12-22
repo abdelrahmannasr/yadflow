@@ -33,7 +33,8 @@ import { note, readJSON, run } from './lib.mjs';
 import { isVerifiedLedger, mirrorDrift, productConfigPath, HOOK_PROJECT_DIR_ENVS, PROJECT_FILES } from './manifest.mjs';
 import { DISCOVERY_EPIC, FOUNDATION_DIR, FOUNDATION_EPIC } from './epic-state.mjs';
 import { payloadCommand, isCursorPayload, JUDGE_BUDGET_MS, isAutopilotTokenPath } from './agent-guard.mjs';
-import { STOP_FILE } from './auto/lock.mjs';
+import { STOP_FILE, stopState } from './auto/lock.mjs';
+import { isSecretFile, pathRules, ruleById } from './auto/stops.mjs';
 import { goalIdOk, runIdOk } from './auto/record.mjs';
 import { findProduct } from './find-product.mjs';
 
@@ -543,8 +544,8 @@ export function readStdin({ fd = 0, readSync = fs.readSync, limitMs = 5000 } = {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-// Read the harness payload off stdin. Absent, empty, or unparseable all mean "nothing to inspect" —
-// never an error, and never a block.
+// Read the harness payload off stdin. Absent, empty, or unparseable all mean "nothing to inspect" — never an
+// error, and never a block, outside an Autopilot run (inside one, `runCallVerdict` refuses a missing payload).
 function readPayload() {
   try {
     if (process.stdin.isTTY) return null;
@@ -552,7 +553,7 @@ function readPayload() {
     if (!raw) return null;
     return JSON.parse(raw);
   } catch {
-    note('yad hook: could not read a JSON tool payload on stdin — allowing');
+    note(`yad hook: could not read a JSON tool payload on stdin${guardRunFor(null, null) ? '' : ' — allowing'}`);
     return null;
   }
 }
@@ -770,15 +771,18 @@ export async function runAgentGuardHook({ format = null } = {}) {
   // Claude Code names the project in CLAUDE_PROJECT_DIR and where the command runs in the payload's `cwd`.
   const root = process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const preapproval = !cursor && !process.env.YAD_NO_PREAPPROVE ? { root, cwd: typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : root } : null;
-  // No command to judge (no payload, or none in it) fails open without a worker, as before.
-  const command = payloadCommand(payload);
-  const skip = process.env.YAD_HOOK_DISABLE || typeof command !== 'string' || !command.trim();
-  // EP-autopilot-S08: inside a run, the run's context (null outside one: the marker is not set).
-  const ran = skip ? { ctx: null } : runContextOrRefusal(root, preapproval?.cwd ?? (typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : root));
-  const runCtx = ran.ctx;
-  const { verdict, pre } = skip ? { verdict: { allow: true }, pre: null } : ran.refusal ? { verdict: ran.refusal, pre: null }
-    : await judgeInWorker(command, preapproval, { inRun: runCtx !== null, run: runCtx });
-  if (!verdict.allow && verdict.stop && runCtx) await recordGuardStop(verdict.stop, runCtx);
+  let verdict;
+  let pre;
+  if (guardRunFor(null, root)) {
+    // EP-autopilot-run-S02 (R2, R3): inside a run every tool call is judged (`runCallVerdict`), YAD_HOOK_DISABLE is
+    // not read, and any error refuses the call: a crash would exit 1, which the harness reads as no answer.
+    ({ verdict, pre } = await runCallAnswer(payload, { root, preapproval }));
+  } else {
+    // No command to judge (no payload, or none in it) fails open without a worker, as before.
+    const command = payloadCommand(payload);
+    const skip = process.env.YAD_HOOK_DISABLE || typeof command !== 'string' || !command.trim();
+    ({ verdict, pre } = skip ? { verdict: { allow: true }, pre: null } : await judgeInWorker(command, preapproval));
+  }
   if (cursor) {
     process.stdout.write(`${verdict.allow ? CURSOR_ALLOW : cursorDeny(verdict.message)}\n`);
     if (!verdict.allow) console.error(verdict.message);
@@ -791,6 +795,138 @@ export async function runAgentGuardHook({ format = null } = {}) {
   console.error(verdict.message);
   process.exitCode = 2;
   return 2;
+}
+
+// EP-autopilot-run-S02 (R4–R6): one tool call inside an Autopilot run → { verdict, pre, ctx }. In order:
+//   1. the run's context (`runContextOrRefusal`); one that cannot be worked out refuses;
+//   2. the stop state, read on every call: while stopped (or with no Product, or a stop state that cannot be read)
+//      every call is refused, except a shell command that is only `yad auto stop` without `--clear`;
+//   3. the payload, by its exact `tool_name` (the table in the spec): the shell's command is judged as outside a run
+//      plus the run's rules; a file edit stays inside its worktree and away from Autopilot's safeguards (S5) and
+//      `.git`; a read of a secret file is an S4 stop; four harmless tools pass; every other tool is refused.
+// `judge` and `runner` are for tests. Never reads YAD_HOOK_DISABLE.
+export const RUN_CALL_ERROR = 'yad agent guard: inside an Autopilot run, this tool call could not be judged, so it is refused. Tell the person; they decide.';
+const RUN_TOOLS_EDIT = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const RUN_TOOLS_READ = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead']);
+const RUN_TOOLS_FREE = new Set(['TodoWrite', 'Skill', 'BashOutput', 'KillShell']);
+const runRefusal = (why) => ({ allow: false, message: `yad agent guard: inside an Autopilot run, ${why}. The tool call was not run. Tell the person; they decide.` });
+const runStopVerdict = (rule, trigger) => ({
+  allow: false,
+  message: `yad agent guard: Autopilot stop ${rule} (${ruleById(rule).name}): ${trigger}, inside an Autopilot run. The tool call was not run. The stop is written to the goal's run log and the owner is told; only the owner resumes. Do not try another way to do it.`,
+  stop: { rule, trigger: String(trigger).slice(0, 200) },
+});
+// A command that is only `yad auto stop`: its options may hold only plain characters (letters, digits and
+// `_ . , : = @ / + -`), so no quote, glob, escape or shell operator can make the words the shell runs differ from the
+// words read here; and none of them is `--clear`.
+export const onlyAutoStop = (command) => typeof command === 'string' && /^[ \t]*yad[ \t]+auto[ \t]+stop(?:[ \t]+[\w.,:=@/+ \t-]*)?$/.test(command) && !/(?:^|[ \t])--clear(?:$|[ \t=])/.test(command);
+
+// The answer to one tool call in a run, failing closed: the verdict, with a stop recorded once; any error refuses.
+export async function runCallAnswer(payload, opts = {}, { record = recordGuardStop } = {}) {
+  try {
+    const r = await runCallVerdict(payload, opts);
+    if (!r.verdict.allow && r.verdict.stop && r.ctx) await record(r.verdict.stop, r.ctx);
+    return { verdict: r.verdict, pre: r.pre };
+  } catch (e) {
+    return { verdict: { allow: false, message: `${RUN_CALL_ERROR} (${e?.message ?? e})` }, pre: null };
+  }
+}
+
+// Where a path really leads, as the system resolves it: each part in turn, following every link (a dangling one too,
+// to where it points) and `..` after it, from `cwd` for a relative path. → the absolute path, or null when it cannot
+// be told (a link that cannot be read, a loop).
+export function realTarget(p, cwd, depth = 0) {
+  if (depth > 40 || typeof p !== 'string' || p === '' || p.includes('\0')) return null;
+  const start = path.isAbsolute(p) ? p : `${cwd}${path.sep}${p}`;
+  const segs = start.split(/[\\/]+/).filter(Boolean);
+  let at = path.parse(path.resolve(start)).root;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (seg === '.') continue;
+    if (seg === '..') { at = path.dirname(at); continue; }
+    const next = path.join(at, seg);
+    let st;
+    try { st = fs.lstatSync(next); } catch (e) {
+      if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return path.resolve(next, ...segs.slice(i + 1));
+      return null;
+    }
+    if (st.isSymbolicLink()) {
+      let to;
+      try { to = fs.readlinkSync(next); } catch { return null; }
+      const rest = segs.slice(i + 1).join(path.sep);
+      return realTarget(rest ? `${to}${path.sep}${rest}` : to, at, depth + 1);
+    }
+    at = next;
+  }
+  return at;
+}
+// A glob (Grep's `glob`, Glob's `pattern`) that may name a secret file: its last part, without the glob signs, is one,
+// or holds `.env`, `secret`, `.pem` or `.key`.
+const secretGlob = (g) => {
+  if (typeof g !== 'string' || !g) return false;
+  const last = g.replace(/\/+$/, '').split('/').pop().toLowerCase();
+  return isSecretFile(last.replace(/[*?[\]{}!]/g, '')) || /\.env|secret|\.pem|\.key/.test(last);
+};
+export async function runCallVerdict(payload, { root = process.cwd(), preapproval = null, env = process.env, home = os.homedir(), runner = run, judge = judgeInWorker } = {}) {
+  const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : root;
+  const ran = runContextOrRefusal(root, cwd, env, home, runner);
+  if (ran.refusal) return { verdict: ran.refusal, pre: null, ctx: null };
+  const ctx = ran.ctx;
+  const tool = typeof payload?.tool_name === 'string' ? payload.tool_name : null;
+  const command = tool === 'Bash' ? payloadCommand(payload) : null;
+  // R4: stopped means stopped. With no Product the stop state cannot be read, which counts as stopped.
+  const stop = ctx.productFound ? stopState(ctx.product) : { stopped: true, reason: 'no Product was found, so the stop state cannot be read' };
+  if (stop.stopped) {
+    if (onlyAutoStop(command)) return { verdict: { allow: true }, pre: null, ctx };
+    return { verdict: runRefusal(`Autopilot is stopped${stop.reason ? ` (${stop.reason})` : ''}, so every tool call is refused until the owner clears the stop`), pre: null, ctx };
+  }
+  // R5: every payload, by its exact tool name.
+  if (!payload || typeof payload !== 'object' || !tool) return { verdict: runRefusal('a tool call with no readable tool name cannot be judged'), pre: null, ctx };
+  if (tool === 'Bash') {
+    if (typeof command !== 'string' || !command.trim()) return { verdict: runRefusal('a shell call with no command cannot be judged'), pre: null, ctx };
+    const { verdict, pre } = await judge(command, preapproval, { inRun: true, run: ctx });
+    return { verdict, pre: verdict.allow ? pre : null, ctx };
+  }
+  if (RUN_TOOLS_FREE.has(tool)) return { verdict: { allow: true }, pre: null, ctx };
+  const paths = payloadPaths(payload);
+  if (RUN_TOOLS_READ.has(tool)) {
+    // Grep's `glob` and Glob's `pattern` choose files by name (Grep's `pattern` is the text it looks for).
+    const glob = tool === 'Grep' ? payload.tool_input?.glob : tool === 'Glob' ? payload.tool_input?.pattern : null;
+    const secret = secretGlob(glob) || paths.some((p) => {
+      const at = realTarget(String(p).replace(/^~(?=\/|$)/, home), cwd);
+      return isSecretFile(p) || at === null || isSecretFile(at);
+    });
+    if (secret) return { verdict: runStopVerdict('S4', `${tool} of a secret file`), pre: null, ctx };
+    return { verdict: { allow: true }, pre: null, ctx };
+  }
+  if (RUN_TOOLS_EDIT.has(tool)) return { verdict: runEditVerdict(payload, paths, { cwd, home, runner }), pre: null, ctx };
+  return { verdict: runRefusal(`the tool \`${tool.slice(0, 80)}\` is not one a run session may use (only the shell, file reads and edits, and TodoWrite, Skill, BashOutput and KillShell are)`), pre: null, ctx };
+}
+
+// R6: a file edit inside a run. Each path is judged where it really lands (a link is followed), against the top
+// of the git worktree the call runs in: outside it is refused; inside it, a path in `.git` or one of S5's paths is
+// an S5 stop. Then the edit guards that exist (the lock, the stop file, the choice, the run log) refuse as always.
+function runEditVerdict(payload, paths, { cwd, home, runner }) {
+  if (!paths.length) return runRefusal('a file edit that names no file cannot be judged');
+  const topOut = runner('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
+  if (!topOut.ok || !topOut.stdout || !path.isAbsolute(topOut.stdout.trim())) return runRefusal('a file edit outside a git worktree is refused');
+  let top = topOut.stdout.trim();
+  try { top = fs.realpathSync(top); } catch { /* as git gave it */ }
+  const real = [];
+  for (const p of paths) {
+    const abs = realTarget(String(p).replace(/^~(?=\/|$)/, home), cwd);
+    if (abs === null) return runRefusal(`an edit of \`${String(p).slice(0, 120)}\`, through a link that cannot be followed, is refused`);
+    real.push(abs);
+    const rel = path.relative(top, abs);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return runRefusal(`an edit of \`${String(p).slice(0, 120)}\`, outside the worktree, is refused`);
+    const posix = rel.split(path.sep).join('/');
+    if (posix.split('/').some((seg) => seg.toLowerCase() === '.git')) return runStopVerdict('S5', `an edit in .git: ${posix.slice(0, 120)}`);
+    if (pathRules({ paths: [posix, posix.toLowerCase()] }).some((h) => h.id === 'S5')) return runStopVerdict('S5', `an edit of ${posix.slice(0, 120)}`);
+  }
+  // The guards that exist, judged on the paths as given and where they really lead, from the same folder.
+  const at = { ...payload, cwd };
+  const lock = autopilotEditVerdict(at, real, { home });
+  if (!lock.allow) return lock;
+  return autopilotRunLogEditVerdict(at, real, { home });
 }
 
 // EP-autopilot-S07 (R9, architecture D3), EP-autopilot-run-S02 (R1): whether this hook judges a command inside an
