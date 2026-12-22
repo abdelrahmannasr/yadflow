@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readPlainFile, refuseLinkedWrite, removeFile, writeFileAtomic } from '../lib.mjs';
+import { readPlainBytes, readPlainFile, refuseLinkedWrite, removeFile, writeFileAtomic } from '../lib.mjs';
 import { maskTrigger } from './stops.mjs';
 import { stopFilePath } from './lock.mjs';
 import { stableStringify, sha256 } from './model.mjs';
@@ -88,18 +88,33 @@ export function readPlanRecord(root, goalId) {
   };
 }
 
-// The records of a goal's run log, one object per line; a line that is not a JSON object is skipped.
-export function readRunLog(root, goalId) {
-  if (!goalIdOk(goalId)) return [];
-  const t = readText(root, `${recordDir(goalId)}/${RECORD_FILES.runLog}`);
-  if (t === null) return [];
-  const out = [];
-  for (const line of t.split('\n')) {
-    if (!line.trim()) continue;
-    try { const o = JSON.parse(line); if (o && typeof o === 'object' && !Array.isArray(o)) out.push(o); } catch { /* not a record */ }
+// EP-autopilot-run-S01 (R5) — a goal's run log read in full, for every caller that counts: `{ exists, records,
+// unreadable }`. `exists` is false only when the file is not found (ENOENT), or for a goal id that is not one (no
+// folder can hold it). A log that is there but cannot be read (a folder, a link, a file under a linked folder, one
+// too big or not allowed) gives `exists: true`, no records and `unreadable: ['file']`. Otherwise `unreadable` lists
+// the 1-based numbers of the lines that are not a JSON object; blank lines are not counted.
+export function readRunLogFull(root, goalId) {
+  if (!goalIdOk(goalId)) return { exists: false, records: [], unreadable: [] };
+  let t;
+  try { t = readPlainBytes(abs(root, runLogRel(goalId)), { within: root }).toString('utf8'); } catch (e) {
+    if (e?.code === 'ENOENT') return { exists: false, records: [], unreadable: [] };
+    return { exists: true, records: [], unreadable: ['file'] };
   }
-  return out;
+  const records = [];
+  const unreadable = [];
+  t.split('\n').forEach((line, i) => {
+    if (!line.trim()) return;
+    let o;
+    try { o = JSON.parse(line); } catch { o = null; }
+    if (o && typeof o === 'object' && !Array.isArray(o)) records.push(o); else unreadable.push(i + 1);
+  });
+  return { exists: true, records, unreadable };
 }
+
+// The records of a goal's run log, one object per line, for DISPLAY only: a line that is not a JSON object, or a
+// log that cannot be read, is dropped without a word. Nothing that counts (a stop, a total) may use it: use
+// readRunLogFull, which names what it could not read.
+export const readRunLog = (root, goalId) => readRunLogFull(root, goalId).records;
 
 // EP-autopilot-S08 — the run-log append (contract: Events, `run-log.jsonl`). Every line of a goal's run log is
 // written here, by yad only (the guard and the file-edit hook refuse an agent's write of the file). This epic
