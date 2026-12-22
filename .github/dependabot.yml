@@ -56,6 +56,12 @@ updates:
       - dependency-name: "semantic-release"
         versions:
           - ">= 26.0.0"
+      # fast-check 5 needs Node 22.12 or newer (it calls Iterator.from when it loads), but the test matrix runs
+      # Node 18 and 20 too, where cli/test-fuzz.js then cannot load (#837). Remove this when the package and
+      # the test matrix drop Node 18 and 20.
+      - dependency-name: "fast-check"
+        versions:
+          - ">= 5.0.0"
 
   - package-ecosystem: "github-actions"
     directory: "/"
