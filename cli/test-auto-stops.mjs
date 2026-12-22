@@ -287,6 +287,40 @@ test('isSecretFile: the secret file names, and not their look-alikes', () => {
 });
 
 
+test('TC-07 (R5): the run log read in full — no file, a clean log, broken lines, a log that cannot be read', () => {
+  const T = tmp();
+  try {
+    const none = { exists: false, records: [], unreadable: [] };
+    assert.deepEqual(R.readRunLogFull(T, 'G-x'), none);
+    assert.deepEqual(R.readRunLogFull(T, '../x'), none);
+    assert.deepEqual(R.readRunLog(T, 'G-x'), []);
+    const dir = path.join(T, 'autopilot', 'G-x');
+    fs.mkdirSync(dir, { recursive: true });
+    const log = path.join(dir, 'run-log.jsonl');
+    fs.writeFileSync(log, '{"type":"warning","rule":"W1"}\n{"type":"notice"}\n');
+    assert.deepEqual(R.readRunLogFull(T, 'G-x'), { exists: true, records: [{ type: 'warning', rule: 'W1' }, { type: 'notice' }], unreadable: [] });
+    // Line 3 is not JSON, line 5 is an array and line 7 is a number; blank lines (4, 6 and the end) are not counted.
+    fs.writeFileSync(log, '{"type":"a"}\n{"type":"b"}\nnot json\n\n[1]\n  \n7\n{"type":"c"}\n');
+    const full = R.readRunLogFull(T, 'G-x');
+    assert.deepEqual(full.records.map((r) => r.type), ['a', 'b', 'c']);
+    assert.deepEqual(full.unreadable, [3, 5, 7]);
+    assert.equal(full.exists, true);
+    // readRunLog answers as before: the records, the broken lines dropped.
+    assert.deepEqual(R.readRunLog(T, 'G-x'), full.records);
+    // A log that is a folder is there but cannot be read.
+    fs.rmSync(log);
+    fs.mkdirSync(log);
+    assert.deepEqual(R.readRunLogFull(T, 'G-x'), { exists: true, records: [], unreadable: ['file'] });
+    assert.deepEqual(R.readRunLog(T, 'G-x'), []);
+    // A log that is a link is not followed.
+    fs.rmSync(log, { recursive: true });
+    const outside = path.join(T, 'outside.jsonl');
+    fs.writeFileSync(outside, '{"type":"warning"}\n');
+    fs.symlinkSync(outside, log);
+    assert.deepEqual(R.readRunLogFull(T, 'G-x'), { exists: true, records: [], unreadable: ['file'] });
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
 // ---- T03: the run-log append -----------------------------------------------------------------------------
 
 test('appendRunLog: warning, stop and notice records, each with t and goalId, one JSON line each', () => {
