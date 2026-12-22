@@ -92,7 +92,8 @@ Words used below.
     (no argument but `--list`, `-a`, `-r`, `--show-current`, `-v`); `config` that only reads (`--get`,
     `--get-all`, `--get-regexp`, `--list`, `-l`).
   - Every other subcommand is refused, including an alias, since an alias is not on the list.
-  - Any program named `git-*` (`git-push`, `/usr/libexec/git-core/git-push`) or `hub` is refused.
+  - Any program named `git-*` (`git-push`, `/usr/libexec/git-core/git-push`) is refused, and so is GitHub's older git
+    wrapper (the program whose name is h, u, b), which runs git commands under another name.
 - **R9 — gh and glab only read in a run (G3).**
   - In a run, a `gh` or `glab` command is refused unless it is on a read list:
     - `gh`: `pr|issue|run|release|repo view`, `pr|issue|run|release list`, `pr status|checks|diff`,
