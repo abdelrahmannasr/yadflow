@@ -423,17 +423,115 @@ test('TC-51: injected usage over the run log writes W1, W2, W3 warnings and an S
   }
 });
 
-test('checkUsage: no plan or no choice writes nothing; S7 fires on two halts of one lane', () => {
+test('TC-01 (F1, R6): no plan or no choice is an S8 stop, with its reason; a bad goal id writes nothing; S7 on two halts', () => {
   const T = tmp();
   try {
-    assert.equal(N.checkUsage(T, 'G-x', { readings: [], ...fakes().send }).reason, 'no plan');
+    const none = N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...fakes().send });
+    assert.deepEqual([none.reason, none.fired, none.stopped], ['no plan', ['S8'], true]);
+    assert.deepEqual(logOf(T).filter((x) => x.type === 'stop').map((x) => [x.rule, x.trigger]), [['S8', 'no plan']]);
     R.writeAutopilotFile(T, 'autopilot/G-y/plan.json', JSON.stringify({ scenarios: [] }));
-    assert.equal(N.checkUsage(T, 'G-y', { readings: [], ...fakes().send }).reason, 'no scenario chosen');
+    const nochoice = N.checkUsage(T, 'G-y', { readings: [], now: NOW, ...fakes().send });
+    assert.deepEqual([nochoice.reason, nochoice.fired, nochoice.stopped], ['no scenario chosen', ['S8'], true]);
+    // Asked again: already fired, still stopped (R7b), nothing new written.
+    const again = N.checkUsage(T, 'G-y', { readings: [], now: NOW, ...fakes().send });
+    assert.deepEqual([again.fired, again.skipped, again.stopped], [[], ['S8'], true]);
+    assert.equal(logOf(T, 'G-y').filter((x) => x.type === 'stop').length, 1);
+    // A goal id that is not one: no folder, nothing written, and the answer says stopped.
+    assert.deepEqual(N.checkUsage(T, '../G-x', { readings: [], ...fakes().send }), { fired: [], skipped: [], stopped: true, reason: 'bad goal id' });
+    assert.equal(fs.existsSync(path.join(T, 'autopilot', '..', 'G-x')), false);
     const halted = { unit: 'S01/engine/checks', story: 'S01', repo: 'engine', step: 'checks', usage: { costMicroUsd: 1 }, elapsedMin: 1, halted: true };
     goalWithPlan(T, 'G-z', [halted, halted]);
-    assert.deepEqual(N.checkUsage(T, 'G-z', { readings: [], now: NOW, ...fakes().send }).fired, ['S7']);
+    const s7 = N.checkUsage(T, 'G-z', { readings: [], now: NOW, ...fakes().send });
+    assert.deepEqual([s7.fired, s7.stopped], [['S7'], true]);
     // The default readings come from the sampler file under `home` (an empty temp home here).
-    assert.deepEqual(N.checkUsage(T, 'G-z', { home: T, now: NOW, ...fakes().send }).fired, []);
+    const s7b = N.checkUsage(T, 'G-z', { home: T, now: NOW, ...fakes().send });
+    assert.deepEqual([s7b.fired, s7b.skipped, s7b.stopped], [[], ['S7'], true]);
+    // Below every line: nothing fires and the run goes on.
+    goalWithPlan(T, 'G-calm', [{ usage: { costMicroUsd: 10 }, elapsedMin: 1 }]);
+    assert.deepEqual(N.checkUsage(T, 'G-calm', { readings: [], now: NOW, ...fakes().send }), { fired: [], skipped: [], stopped: false });
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-07 (R7, the stop half): unreadable run-log lines are an S8 stop naming at most 10 lines; the other rules still run', () => {
+  const T = tmp();
+  try {
+    goalWithPlan(T, 'G-x', [{ usage: { costMicroUsd: 1_000_000 }, elapsedMin: 1 }]);
+    const file = path.join(T, 'autopilot', 'G-x', 'run-log.jsonl');
+    fs.appendFileSync(file, `${Array.from({ length: 12 }, () => 'broken').join('\n')}\n`);
+    const r = N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...fakes().send });
+    assert.deepEqual([r.fired, r.stopped], [['S8', 'W1'], true]);
+    const stop = logOf(T).find((x) => x.type === 'stop');
+    assert.equal(stop.trigger, 'the run log has unreadable lines: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, …');
+    assert.deepEqual([stop.costSoFar, stop.timeSoFar], ['not available', 'not available']);
+    // The same lines again: already fired. A new broken line is a new reason: a new stop.
+    assert.deepEqual(N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...fakes().send }).skipped, ['S8', 'W1']);
+    const T2 = tmp();
+    try {
+      goalWithPlan(T2, 'G-x', [{ usage: { costMicroUsd: 1 }, elapsedMin: 1 }]);
+      const f2 = path.join(T2, 'autopilot', 'G-x', 'run-log.jsonl');
+      fs.appendFileSync(f2, 'broken\n');
+      assert.deepEqual(N.checkUsage(T2, 'G-x', { readings: [], now: NOW, ...fakes().send }).fired, ['S8']);
+      // The stop and its notices were written after line 2, so the new broken line comes after them.
+      const next = fs.readFileSync(f2, 'utf8').split('\n').length;
+      fs.appendFileSync(f2, 'broken\n');
+      assert.deepEqual(N.checkUsage(T2, 'G-x', { readings: [], now: NOW, ...fakes().send }).fired, ['S8']);
+      assert.deepEqual(logOf(T2).filter((x) => x.type === 'stop').map((x) => x.trigger),
+        ['the run log has unreadable lines: 2', `the run log has unreadable lines: 2, ${next}`]);
+    } finally { fs.rmSync(T2, { recursive: true, force: true }); }
+    // A log that is there but cannot be read at all: stopped, and no throw.
+    const T3 = tmp();
+    try {
+      goalWithPlan(T3, 'G-x');
+      fs.mkdirSync(path.join(T3, 'autopilot', 'G-x', 'run-log.jsonl'));
+      assert.deepEqual(N.checkUsage(T3, 'G-x', { readings: [], now: NOW, ...fakes().send }), { fired: [], skipped: [], stopped: true, reason: 'the run log cannot be read' });
+    } finally { fs.rmSync(T3, { recursive: true, force: true }); }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-03 (R7, the stop half): a unit whose usage cannot be read is an S8 stop; fireStop takes budgetOf', () => {
+  const T = tmp();
+  try {
+    const unread = { unit: 'EP-x-S01/engine/implement', story: 'EP-x-S01', repo: 'engine', usage: { read: false }, elapsedMin: 1 };
+    goalWithPlan(T, 'G-x', [unread]);
+    const r = N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...fakes().send });
+    assert.deepEqual([r.fired, r.stopped], [['S8'], true]);
+    const stop = logOf(T).find((x) => x.type === 'stop');
+    assert.deepEqual([stop.trigger, stop.costSoFar, stop.timeSoFar], ['usage cannot be read: EP-x-S01/engine/implement', 'not available', 'not available']);
+    // With the unit's budget known, the same log is readable: no S8, and the budget counts (W1 at the $1.00 plan).
+    const T2 = tmp();
+    try {
+      goalWithPlan(T2, 'G-x', [unread]);
+      const budgetOf = (u) => (u === unread.unit ? { costMicroUsd: 1_000_000, timeMin: 30 } : null);
+      assert.deepEqual(N.checkUsage(T2, 'G-x', { readings: [], budgetOf, now: NOW, ...fakes().send }).fired, ['W1']);
+      const { record } = N.fireStop(T2, 'G-x', { rule: 'S1', trigger: 'git push --force', budgetOf, now: NOW, ...fakes().send });
+      assert.deepEqual([record.costSoFar, record.timeSoFar], [1_000_000, 1]);
+      // No budgetOf: the same totals cannot be known.
+      const { record: blind } = N.fireStop(T2, 'G-x', { rule: 'S1', trigger: 'git push --force', now: NOW, ...fakes().send });
+      assert.deepEqual([blind.costSoFar, blind.timeSoFar], ['not available', 'not available']);
+    } finally { fs.rmSync(T2, { recursive: true, force: true }); }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-06 (F4, R8): after a resume, rules count again; the newest readable ceiling is S6\'s limit', () => {
+  const T = tmp();
+  try {
+    goalWithPlan(T, 'G-x', [{ usage: { costMicroUsd: 2_000_000 }, elapsedMin: 1 }]);
+    assert.deepEqual(N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...fakes().send }).fired, ['S6', 'W1']);
+    const file = path.join(T, 'autopilot', 'G-x', 'run-log.jsonl');
+    const add = (o) => fs.appendFileSync(file, `${JSON.stringify(o)}\n`);
+    // A resume with a new $3.00 ceiling: $2.00 is under it, so S6 stays quiet; W1 counts again.
+    add({ type: 'resume', ceiling: { costMicroUsd: 3_000_000, timeMin: 300 } });
+    const r1 = N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...fakes().send });
+    assert.deepEqual([r1.fired, r1.skipped, r1.stopped], [['W1'], [], false]);
+    add({ type: 'step', usage: { costMicroUsd: 1_000_000 }, elapsedMin: 1 });
+    assert.deepEqual(N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...fakes().send }).fired, ['S6']);
+    const s6 = logOf(T).filter((x) => x.type === 'stop' && x.rule === 'S6').at(-1);
+    assert.match(s6.trigger, /the new ceiling/);
+    // A newer resume whose ceiling cannot be read is passed over for the ceiling, but still resets "already fired":
+    // the $3.00 ceiling stays, and $3.00 is at it.
+    add({ type: 'resume', ceiling: { costMicroUsd: 'lots', timeMin: 300 } });
+    assert.deepEqual(N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...fakes().send }).fired, ['S6', 'W1']);
+    assert.match(logOf(T).filter((x) => x.type === 'stop' && x.rule === 'S6').at(-1).trigger, /the new ceiling/);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
