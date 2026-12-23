@@ -144,7 +144,7 @@ Words used below.
     | `tags` | **required**: `{ <path>: [risk tags] }`, for S4; `{}` when no path is tagged | the runner, from the story |
     | `declared` | the task's file list (strings), for Σ1, or absent | the runner, from the spec's task |
     | `contractChange` | `true` or `false`: a commit in range has `Contract-Change: yes`, for Σ2; absent counts as `false` | the runner, from the commits |
-    | `packageJson` | `{ base, head }`: the full text of `package.json` at `<base>` and at `<head>` (`null` on a side where it does not exist). Needed only when the diff changes `package.json`. | the runner (`git show <sha>:package.json`) |
+    | `packageJson` | `{ base, head }`: the full text of `package.json` at `<base>` and at `<head>`. Needed only when the diff changes `package.json`. | the runner (`git show <sha>:package.json`) |
 
   - **`<base>` and `<head>`.** `<head>` is the lane's head commit. `<base>` is the commit the lane's branch grew
     from: `git merge-base <default branch> <head>`. After AD9 merges the base into the branch (TC-77), `<base>` is
@@ -339,6 +339,29 @@ These are the readings this spec takes where the inputs leave a choice or disagr
     `lint` or `build` also stops the run. Such changes are rare, and npm runs some keys on its own (`pretest`,
     `postcoverage`), so a list of "test keys" would leave a way round. The other reading would judge only `test`,
     `coverage` and their `pre`/`post` keys.
+14. **An added or deleted `package.json` cannot be read** (R8, 2026-12-23): a side with no `package.json` (`null`)
+    answers unreadable, so S12 fires. Both readings stop the run, and this one needs less code.
+
+**Readings T04 took** where the text left a choice. Each one fires S12 or answers `unknown` at least as often as
+the other reading. Say if one should change.
+
+- A key that fails the `<key>` check: the words `the <key> script` become `a script` (`a script changed in
+  package.json`), not `the a script script`.
+- A shorthand skip key that opens or closes an object (`{ skip }`, `{ timeout, skip }`) is a skip mark too. A word
+  between two commas is not, because prose such as `resume, skip, end` would count.
+- A deleted test file, or one renamed away, gives `file-deleted` alone. Its removed lines are not counted as well.
+- `count` is 1 for `file-deleted` and the R10b kinds. For `skip-changed` it is the number of changed lines, and for
+  `comment-opened` it is the net number.
+- A threshold that is not a whole number on either side is `coverage-lowered`.
+- Test files (R10) and the paths of R12 are also matched in lower case. Any `cli/test…` path that is not an R10
+  test file is `unknown`, including a deeper one such as `cli/test-data/x.mjs`.
+- `unknownPaths` is filled for the engine even when the answer is `fired`.
+- R10b step 1 takes a new test-file path out of the head only at or after the place of the base's first test-file
+  path. When the base has none, nothing is taken out. So `node cli/test-new.mjs --test …` is `script-changed`.
+  (Read word for word, step 1 would allow it, though node then runs that one file as a plain script.)
+- Quotes are taken off in pairs only. A word that had a pair is not read as the same word without quotes (`'&&'` is
+  not `&&`). A quote with no pair stays in the word, so `'cli bin'` differs from `cli bin`. A quoted test-file
+  path is not read as a test file, so a change to it is `script-changed`.
 
 ## Not in this story
 
