@@ -294,7 +294,7 @@ const code = (t) => t.replace(ONE_LINE_STRING, '""');
 const opensComment = (c) => c.includes('/*') && !c.slice(c.lastIndexOf('/*') + 2).includes('*/');
 // A block comment closed that was not opened on the same line: a `*/` with no `/*` before it.
 const closesComment = (c) => c.includes('*/') && !c.slice(0, c.indexOf('*/')).includes('/*');
-// The backticks left once one-line strings and escapes are out: each one opens or closes a template that spans lines.
+// The backticks of a line once escapes are out. Quotes and `//` are not read here: inside a template they are text.
 const backticks = (c) => (c.replace(/\\./g, '').match(/`/g) ?? []).length;
 
 // The signals of one block's lines. With `added`, the lines are walked in order, and a line with an odd number of
@@ -304,18 +304,20 @@ function signals(lines, { added = false } = {}) {
   const n = { cases: 0, skips: 0, asserts: 0, opens: 0, closes: 0, ticks: 0, names: 0 };
   let inside = false;
   for (const line of lines) {
-    if (!counted(line)) continue;
     const t = line.trim();
-    const c = code(t);
-    const ticks = backticks(c);
+    // Inside a template, a `//` line or a quote is text, not a comment or a string: count every backtick, on every
+    // line, before the `//` lines are left out and before one-line strings are taken out.
+    const ticks = backticks(t);
     const credit = !added || (!inside && ticks % 2 === 0);
     if (ticks % 2) inside = !inside;
+    n.ticks += ticks;
+    if (!counted(line)) continue;
+    const c = code(t);
     n.cases += credit ? matches(CASE_CALL, t) : 0;
     n.skips += matches(SKIP_CALL, t) + matches(SKIP_KEY, t) + quotedKeys(t) + matches(SKIP_SHORT, c);
     n.asserts += credit ? matches(ASSERT_CALL, t) : 0;
     n.opens += opensComment(c) ? 1 : 0;
     n.closes += closesComment(c) ? 1 : 0;
-    n.ticks += ticks;
     n.names += SKIP_NAME.test(t) ? 1 : 0;
   }
   return n;

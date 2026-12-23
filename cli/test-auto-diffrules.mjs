@@ -664,6 +664,18 @@ test('templates per change block, template text gives no credit, and a shorthand
   assertFired(s12(marked(["  test('x', {", '-  timeout: 1', '+  timeout: 1,', `+  ${ON}`, ' }, () => {'])), ['skip-added']);
 });
 
+test('every backtick counts, in a quote or a // line too: inside a template they are text', () => {
+  // A template that already spans lines; the added lines close it early and open a new one over the unchanged test.
+  const wrapped = (first, last) => `diff --git a/${T} b/${T}\nindex 1..2 100644\n--- a/${T}\n+++ b/${T}\n@@ -1,5 +1,7 @@\n`
+    + ` import test from 'node:test';\n const sh = ${BQ}\n echo hi\n+${first}\n ${BQ};\n test('a', () => { throw new Error('boom'); });\n+${last}\n`;
+  const quote = s12(wrapped(`'${BQ}; void '';`, `x'${BQ};'';`));
+  assert.deepEqual(quote.tests.findings, [{ kind: 'comment-opened', path: T, count: 2, text: `a block comment opened in ${T}` }]);
+  const comment = s12(wrapped(`//${BQ}; void 0;`, `//${BQ};`));
+  assert.deepEqual(comment.tests.findings, [{ kind: 'comment-opened', path: T, count: 2, text: `a block comment opened in ${T}` }]);
+  // A one-line template on a // line is even: quiet.
+  assertPass(s12(edit(T, [], [`  // run ${BQ}npm test${BQ} first`])), 'a // line with a one-line template');
+});
+
 test('R12: .npmrc at any depth answers unknown', () => {
   for (const p of ['.npmrc', 'cli/.NPMRC', 'a/b/.npmrc']) {
     const a = run(change(p));
