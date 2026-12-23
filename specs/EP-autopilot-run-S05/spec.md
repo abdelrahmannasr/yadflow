@@ -159,7 +159,7 @@ Words used below.
 - **R10 — the Build-only shape (AD12, TC-30).**
   - `readGoal` (`intake.mjs`) also answers `epics`: the ready epics the goal takes, sorted by id. Each one is
     `{ id, refs, stories }`:
-    - `refs`: the goal items that take it, sorted;
+    - `refs`: the goal items that take it, in the items' order;
     - `stories`: one `{ id, repo, ref }` per lane still to build, sorted by `id` then `repo`. `ref` is the item that
       names the lane (an `epic:` goal), or the epic's first ref (a platform goal).
   - Which epic a goal item takes (Owner decision 11):
@@ -168,23 +168,33 @@ Words used below.
     - a `phase:` item also takes the epic its roadmap record names (`epicId`, `intake.mjs:244`).
   - An item **is covered** when it is linked to at least one epic, and every epic it is linked to is ready or
     shipped. A shipped epic adds no lanes (Owner decision 12). Only covered items put their ready epics in `epics`.
+  - `readGoal` also answers `covered`: the ref of every covered item, in the items' order, always present (`[]`
+    when none). An item can be covered and in no epic's `refs`: its epics are shipped, or its ready epic has no
+    lane left. Such an item adds no work (Owner decision 21). An `epic:` goal covers every item when its epic is
+    ready or shipped, and none otherwise.
+  - A ready epic with no lane left to build is not in `epics`, because the model refuses an epic with no stories.
   - A ready epic's lane in a repo that is not connected refuses with `YAD-AUTO-REPO`, as `epicItems` does today.
+    In a platform goal, a covered ready epic's story with no repos (`YAD-AUTO-REPO`) or an unusable id
+    (`YAD-AUTO-SOURCE`) refuses too, and the message names the goal item that takes the epic (Owner decision 22).
   - When any epic's links cannot be read (`allLinks().unreadable`), no platform item is covered, and `readGoal`
     answers a note that `plan` prints as a warning: `the issue links of <epics> could not be read, so the plan
-    guesses the stories of every item`.
+    guesses the stories of every item`. Then `covered` is `[]` too. The answer's field is `note`, present only then.
+  - The epics are read after the 25-item check, so a goal that is too large is refused first, and no ledger is read.
   - `buildInputs` puts the list in `inputs.goal.epics` as a model input in the `inputs.json` form:
     `{ value: [...], status: "measured", source: "the Product's ledger" }`, always present (`value: []` when
     empty). Only ids, refs and repo names go in, so the inputs stay free of text anyone typed, and the pure model
-    gets the real stories without reading a file. `kMax` counts the lanes' repos too.
+    gets the real stories without reading a file. `kMax` counts the lanes' repos too. `buildInputs` puts
+    `covered` in `inputs.goal.covered` the same way: `{ value: [...], status: "measured", source: "the Product's
+    ledger" }`, always present.
   - The model's `breakdown` (the contract's shape, unchanged) holds the ready epics first, sorted by id, then the
-    guessed epics `E1…` of the items that are not covered, grouped as today. A real story is
+    guessed epics `E1…` of the items that are not covered (not in `covered`), grouped as today. A real story is
     `{ id, ref, repo, tasks }` with `id` the story id, or `<story-id>@<repo>` when the story names more than one
     repo (as intake's refs do, `intake.mjs:216`). `route` is read from the items that are not covered. `tasks` is
     the sizing table's, for real stories too.
   - **What each track builds** (Owner decision 10):
     - `classic` and `autopilot-full`: every story of the breakdown. Shape activities only for guessed epics.
     - `autopilot-build`, when at least one epic is ready: only the real stories of the ready epics. The items that
-      are not covered are left out, because the run does not take them (`notReady`).
+      are not covered are left out, because the run does not take them (`notReady`, which is `items − covered`).
     - `autopilot-build`, when no epic is ready: the guessed stories, with no Shape activities.
   - A story with no Shape before it starts with no predecessor (`pred: []`).
   - Activity ids stay in the thread's `<epic>-<story>.<task>.<part>` form: a real story's are `<story>.T<k>.work`,
@@ -342,7 +352,7 @@ in each. Say if one should change.
     - Through the issue links (`yad issues link`), and, for a `phase:` item, also its roadmap record's `epicId`.
     - An item is covered only when every epic it is linked to is ready or shipped.
     - S06's `ready` row and S08's `notReady` list need this same mapping. So `readGoal` keeps it in one place, and
-      both should call it.
+      both should call it. `notReady` is `items − covered`.
     - The other way: an item is covered when any one of its epics is ready. That would leave out work from a
       not-ready epic without saying so.
 12. **An item linked to a shipped epic adds no work.** It counts as covered, with no lanes. The other way: plan it
@@ -385,6 +395,21 @@ in each. Say if one should change.
     - In Build mode the risk is low: the run builds approved stories, not issue text. Full mode (next epic) reads
       issues to shape them, and must look at these again.
 
+21. **`readGoal` answers a `covered` list** (2026-12-23). Without it, an item linked only to a shipped epic is in no
+    epic's `refs`, so the model could not tell it from an item that is not covered. It would plan guessed work for
+    it, against Owner decision 12. A goal whose items are all built would plan guessed stories for nothing.
+    - `covered` is every covered ref, in the items' order. It goes into `inputs.goal.covered` (T04).
+    - "Not covered" means "not in `covered`" everywhere: the model (T10), and S08's `notReady`.
+    - The other way: an item that is covered with no lane gets an empty epic. The model refuses an epic with no
+      stories.
+22. **A platform goal refuses when a covered ready epic has a story it cannot build** (2026-12-23). The story has no
+    repos (`YAD-AUTO-REPO`) or an id yadflow cannot use (`YAD-AUTO-SOURCE`). An `epic:` goal already refuses for
+    these, and such a story cannot be built anyway.
+    - Before T03, the same goal planned, with guessed work.
+    - The message names the goal item the person typed that takes the epic, for example `(taken by app#1)`, so
+      they can see why a story they did not name stops the plan.
+    - The other way: treat the item as not covered.
+
 ## Non-goals
 
 - Using the budgets: the session limits (S07), and the unit list and the R13a mapping (S08).
@@ -407,7 +432,7 @@ Golden files:
   `track`.
 - `cli/fixtures/autopilot/inputs.json` does not change. It is the worked example's frozen input, so it keeps its
   `formulaVersion: "autopilot-model/1"` while the golden `plan.json` says `/2`. The model reads neither that field
-  nor a missing `goal.epics` (read as none). A comment beside the golden test says so. The CLI tests compare the
+  nor a missing `goal.epics` (read as none) or `goal.covered` (read as `[]`). A comment beside the golden test says so. The CLI tests compare the
   plan, not the inputs, with the golden file (`goldenFor`, `test-auto-plan.mjs:129`).
 - The field-by-field test against `worked-plan.json` maps its `autopilot` track to `autopilot-full` (ids
   `autopilot/…` → `autopilot-full/…`).
@@ -463,7 +488,7 @@ TC-28, unit half). The whole suite passes.
 - `cli/auto/intake.mjs`
 - `cli/test-auto-intake.mjs`
 
-**Done when:** `readGoal` answers `epics` and the links note as R10 says. Tests cover an `epic:` goal that is ready
+**Done when:** `readGoal` answers `epics`, `covered` and the links note as R10 says. Tests cover an `epic:` goal that is ready
 and one that is not, issues linked to two ready epics, an item linked to a ready and a not-ready epic, an item
 linked to a shipped epic, a `phase:` item's `epicId`, unreadable links, a shipped and a retired story, a lane that
 build-state marks shipped, and a lane in a repo that is not connected. The whole suite passes.
@@ -473,8 +498,8 @@ build-state marks shipped, and a lane in a repo that is not connected. The whole
 - `cli/auto/inputs.mjs`
 - `cli/test-auto-plan.mjs`
 
-**Done when:** `buildInputs` writes `goal.epics` as `{value, status: "measured", source}` (always present) and counts
-the lanes' repos in `kMax`, with a test. The plan of a goal with no ready epic is unchanged (the golden tests pass
+**Done when:** `buildInputs` writes `goal.epics` and `goal.covered` as `{value, status: "measured", source}` (each
+always present) and counts the lanes' repos in `kMax`, with a test. The plan of a goal with no ready epic is unchanged (the golden tests pass
 as they are). The whole suite passes.
 
 ## T05 — `--scope` given, and `--confirm` a list
@@ -550,7 +575,16 @@ contract test holds exactly the three keys and the `<track>/<policy>/k<agents>` 
 Shape activity, holds only the ready lanes, has no `estimate`, and its activity ids name the stories (TC-30). The same
 goal with no ready epic, where `autopilot-build` carries `estimate: true` (TC-31, model half). A mixed goal, where
 Build holds only the ready lanes and `classic` and `autopilot-full` plan every item. A two-repo story's `@<repo>`
-ids. A malformed `goal.epics`. The whole suite passes.
+ids. A malformed `goal.epics`. An item in `goal.covered` and in no epic's `refs` adds no work: "not covered" means
+"not in `covered`", not "in no epic's `refs`". A malformed `goal.covered` (not a list, a ref that is not a string,
+or a ref not in `goal.items`) throws, as a malformed `goal.epics` does. The whole suite passes.
+
+**Notes from the T03 review (2026-12-23):**
+- A missing `goal.covered` reads as `[]`, as a missing `goal.epics` reads as none: every item is then uncovered,
+  which keeps v1's numbers for the frozen `inputs.json`.
+- **Open owner question, to settle before T10 is built:** a goal where every item is covered and no epic is ready
+  (every item is linked to a shipped epic) gives the model no stories at all. The spec does not yet say whether
+  `yad auto plan` refuses it ("nothing left to build") or the model plans zero work.
 
 ## T11 — per-activity budgets
 **Files:**
