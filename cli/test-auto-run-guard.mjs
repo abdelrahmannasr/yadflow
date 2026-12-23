@@ -289,3 +289,128 @@ test('realTarget: each part is followed through its links, as the system does', 
     for (const bad of ['', null, 'a\0b']) assert.equal(H.realTarget(bad, T), null, String(bad));
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
+
+// ---- R8-R10 / TC-08, TC-09, TC-11, TC-12: git, gh, glab and yad only read in a run -------------------------------
+
+const G = await import('./agent-guard.mjs');
+const CTX = { goalId: 'G-x', runId: 'r1', product: '/p', productFound: true, repo: 'engine', branch: 'feat/x', pushed: true, defaultBranch: 'main', defaultBranches: { engine: 'main', Product: 'main' } };
+const inRun = (line) => {
+  const was = G.setGuardRun(CTX);
+  try { return G.agentGuardDecision(line); } finally { G.setGuardRun(was); }
+};
+// A refusal: not allowed, and no stop record.
+const refusedOnly = (line) => {
+  const v = inRun(line);
+  assert.equal(v.allow, false, line);
+  assert.equal(v.stop, undefined, `${line}: a refusal, not a stop`);
+  return v;
+};
+
+test('TC-08: with the marker set, `git push origin x` is refused with the lock off, the Product unreadable, or the lock unreadable', async () => {
+  const s = runSandbox();
+  try {
+    const lockOff = await s.verdict(bash('git push origin x', s.engine));
+    assert.equal(lockOff.verdict.allow, false);
+    assert.equal(lockOff.ctx.goalId, 'G-x', 'the session counts as in a run');
+    fs.mkdirSync(path.join(s.home, '.config', 'yadflow', 'autopilot-owner'), { recursive: true });
+    assert.equal((await s.verdict(bash('git push origin x', s.engine))).verdict.allow, false, 'the lock file cannot be read');
+    fs.writeFileSync(path.join(s.product, '.sdlc', 'product.json'), '{ not json');
+    assert.equal((await s.verdict(bash('git push origin x', s.engine))).verdict.allow, false, 'the Product cannot be read');
+    const none = path.join(s.T, 'nowhere');
+    fs.mkdirSync(none);
+    assert.equal((await s.verdict(bash('git push origin x', s.engine), { root: none })).verdict.allow, false, 'no Product found');
+  } finally { s.done(); }
+});
+
+test('TC-09, TC-11, TC-12: in a run the outward acts are refused, and `yad auto stop --reason x` passes', async () => {
+  const s = runSandbox();
+  try {
+    for (const c of ['git commit -m x', 'git push', 'gh pr merge 1', 'gh pr create', 'glab mr merge 1', 'yad build step EP-x-S01 --repo engine implement done', 'yad checkpoint',
+      'yad auto plan G-x', 'yad auto calibrate', 'yad auto choose G-x autopilot', 'yad auto run G-x', 'yad auto resume G-x', 'yad auto stop --clear',
+      "yad build step EP-x-S01 --repo engine implement done --actor '{\"kind\":\"agent\"}'"]) {
+      const { verdict } = await s.verdict(bash(c, s.engine));
+      assert.equal(verdict.allow, false, c);
+      assert.equal(verdict.stop, undefined, `${c}: a refusal, not a stop`);
+    }
+    assert.equal((await s.verdict(bash('yad auto stop --reason x', s.engine))).verdict.allow, true);
+  } finally { s.done(); }
+});
+
+test('R8: git is an allow-list in a run; branch, config, checkout and switch only read or change branch', () => {
+  for (const ok of ['git status', 'git diff HEAD~1', 'git log --oneline -5', 'git show HEAD', 'git blame cli/x.mjs', 'git grep -n foo', 'git ls-files', 'git ls-tree HEAD',
+    'git cat-file -p HEAD', 'git rev-parse HEAD', 'git merge-base main HEAD', 'git describe', 'git shortlog -sn', 'git add cli/x.mjs', 'git rm cli/y.mjs', 'git mv a b',
+    'git restore cli/x.mjs', 'git stash', 'git stash pop', 'git checkout feat/y', 'git checkout -- cli/x.mjs', 'git switch feat/y', 'git branch', 'git branch --list',
+    'git branch -a', 'git branch -r', 'git branch --show-current', 'git branch -v', 'git config --get user.name', 'git config --list', 'git config -l',
+    'git config --get-regexp alias', 'git -C ../other status', 'git --no-pager log', 'git']) {
+    assert.equal(inRun(ok).allow, true, ok);
+  }
+  for (const no of ['git commit -m x', 'git push origin feat/x', 'git merge feat/y', 'git rebase main', 'git rebase --continue', 'git reset HEAD~1', 'git fetch origin',
+    'git pull', 'git tag v1', 'git cherry-pick abc', 'git revert abc', 'git am x.patch', 'git apply x.patch', 'git worktree add ../w', 'git remote add x y', 'git notes add',
+    'git co feat/y', 'git checkout -b y', 'git checkout -B y', 'git checkout -fb y', 'git checkout --orphan y', 'git checkout --orp y', 'git switch -c y', 'git switch -C y',
+    'git switch --create y', 'git switch --cr y', 'git switch --force-create y', 'git branch y', 'git branch -f release HEAD', 'git branch -D y', 'git branch --list y',
+    'git config user.name x', 'git config --unset user.name', 'git config --get x --add y', 'git config --global core.sshCommand x',
+    'git -c core.fsmonitor=x status', 'git --attr-source status log', 'git --git-dir=../r/.git status', 'git --exec-path=/x status',
+    'git grep -Ox foo', 'git grep --open-files-in-pager=x foo', 'git log --output=/tmp/x', 'git diff --ext-diff', 'git diff --no-index /etc/hosts x',
+    'git-push origin x', '/usr/libexec/git-core/git-push origin x', 'h\u0075b push', '/usr/local/bin/h\u0075b commit -m x', 'GIT push origin x', '/usr/bin/Git commit -m x',
+    "bash -c 'git commit -m x'", 'npm test && git commit -m x', 'env git push origin x', 'command git commit -m x',
+    // Review: what makes git run another program, through a variable; and the other ways to make a branch.
+    'GIT_EXTERNAL_DIFF="git push origin HEAD #" git diff', 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=x git status',
+    'GIT_EDITOR="git push" git add -e', "GIT_CONFIG_PARAMETERS=\"'core.fsmonitor=x'\" git status", 'export GIT_EXTERNAL_DIFF=x; git diff',
+    'set -a; GIT_EXTERNAL_DIFF=x; git diff', 'env GIT_SSH_COMMAND=x git status', 'EDITOR=x git add -e', 'PAGER=x git log',
+    'git stash branch nb', 'git checkout -t origin/x', 'git checkout --track origin/x', 'git switch -t origin/x', 'git switch --guess foo']) {
+    // Refused; a few (a rebase, a reset) are S1 stops first, as before.
+    assert.equal(inRun(no).allow, false, no);
+  }
+  for (const no of ['git commit -m x', 'git push origin feat/x', 'git merge feat/y', 'git fetch origin', 'git checkout -b y', 'git config user.name x', 'git-push origin x', 'GIT push origin x']) refusedOnly(no);
+  assert.match(refusedOnly('git commit -m x').message, /inside an Autopilot run, `git commit` is not the session's to run.*the runner commits/);
+});
+
+test('R9: gh and glab only read in a run, and only -R / --repo may come before the command words', () => {
+  for (const ok of ['gh pr view 5', 'gh issue view 3', 'gh run view 9', 'gh release view v1', 'gh repo view', 'gh pr list', 'gh issue list', 'gh run list', 'gh release list',
+    'gh pr status', 'gh pr checks 5', 'gh pr diff 5', 'gh issue status', 'gh run watch 9', 'gh search issues x', 'gh -R o/r pr view 5', 'gh pr --repo o/r view 5',
+    'gh --repo=o/r pr list', 'gh api repos/o/e/pulls/5', 'gh api -X GET repos/o/e/pulls', 'gh api --paginate repos/o/e/issues',
+    'glab mr view 1', 'glab issue view 1', 'glab ci view', 'glab repo view', 'glab mr list', 'glab issue list', 'glab ci list', 'glab mr diff 1', 'glab ci status',
+    'glab api projects/1/merge_requests']) {
+    assert.equal(inRun(ok).allow, true, ok);
+  }
+  for (const no of ['gh pr create', 'gh pr edit 5 --title x', 'gh pr comment 5 -b x', 'gh pr close 5', 'gh pr ready 5', 'gh pr checkout 5', 'gh issue create', 'gh issue comment 3 -b x',
+    'gh release create v1', 'gh repo clone o/r', 'gh workflow run ci', 'gh run rerun 9', 'gh auth status', 'gh alias set co pr checkout', 'gh co 5', 'gh pr merge --help',
+    'gh pr -A view merge 5', 'gh --hostname x pr view', 'gh api graphql -f query=x', 'gh api graphql', 'gh api -X POST repos/o/e/issues', 'gh api repos/o/e/issues -f title=x',
+    'gh api --input x.json repos/o/e/issues', 'gh api repos/o/e/actions/secrets', 'gh --version',
+    'glab mr create', 'glab mr note 1 -m x', 'glab ci run', 'glab issue create', 'glab api -X POST projects/1/issues', 'glab api graphql']) {
+    assert.equal(inRun(no).allow, false, no);
+  }
+  assert.equal(refusedOnly('gh pr create').stop, undefined);
+  assert.match(refusedOnly('gh pr create').message, /`gh pr create` is not the session's to run/);
+});
+
+test('R10: yad only reads in a run; `auto stop` without --clear and --help pass; --actor on any yad command is refused', () => {
+  for (const ok of ['yad status --json', 'yad guide --json', 'yad build merged', 'yad gate status EP-x', 'yad auto stop', 'yad auto stop --reason "too slow"',
+    'yad build step --help', 'yad checkpoint -h', 'npx -y yadflow@4 status', 'rg -- --actor cli/']) {
+    assert.equal(inRun(ok).allow, true, ok);
+  }
+  for (const no of ['yad build step EP-x-S01 --repo engine implement done', 'yad build trust EP-x-S01', 'yad checkpoint', 'yad commit', 'yad open-pr', 'yad epic new EP-y',
+    'yad auto plan G-x', 'yad auto calibrate', 'yad auto choose G-x', 'yad auto run G-x', 'yad auto resume G-x', 'yad auto stop --clear', 'yad nope', 'yad', 'yad --version',
+    'yad status --actor x', 'yad status --actor=x', 'yad build step --help --actor x', 'yad capture --hook --help', 'yad hook agent-guard --help', 'npx -y yadflow@4 checkpoint', 'node bin/yad.mjs build step x', 'YAD status']) {
+    assert.equal(inRun(no).allow, false, no);
+  }
+  assert.equal(refusedOnly('yad checkpoint').stop, undefined);
+  assert.match(refusedOnly('yad status --actor x').message, /runner alone records who acted/);
+});
+
+test('R8-R10: a stop later on the line wins over a read-only refusal before it; outside a run nothing changes', () => {
+  for (const [line, rule] of [['git commit -m x && git push --force', 'S1'], ['git commit -m x; git reset --hard', 'S1'], ['yad checkpoint && cat .env', 'S4'],
+    ['gh pr create && git push origin release', 'S2'], ['git branch -f release HEAD && git push origin --all', 'S2'], ['yad build step x; yad skip EP-x ui', 'S9']]) {
+    assert.equal(inRun(line).stop?.rule, rule, line);
+  }
+  // The held refusal belongs to its own line: the next line is judged afresh.
+  refusedOnly('git commit -m x');
+  assert.equal(inRun('git status').allow, true);
+  // Outside a run: unchanged.
+  for (const line of ['git commit -m x', 'git push origin feat/x', 'gh pr create', 'yad build step x', 'yad auto plan G-x', 'yad status --actor x', 'git-push origin x']) {
+    assert.equal(G.agentGuardDecision(line).allow, true, line);
+  }
+  // A refused line is never pre-approved.
+  const was = G.setGuardRun(CTX);
+  try { assert.equal(G.agentGuardPreapproval('git commit -m x').preapproved, false); } finally { G.setGuardRun(was); }
+});

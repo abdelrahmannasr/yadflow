@@ -725,8 +725,14 @@ test('TC-49: inside a run, each command rule refuses its command, names its rule
   assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision("bash -c 'git push origin release'")).stop?.rule, 'S2');
   assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision('npm test && git reset --hard')).stop?.rule, 'S1');
   // Ordinary work in a run still passes.
-  for (const ok of ['git push origin feat/x', 'npm test', 'git status', 'cat README.md', 'yad status --json', 'git rebase --continue']) {
+  for (const ok of ['npm test', 'git status', 'cat README.md', 'yad status --json']) {
     assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision(ok)).allow, true, ok);
+  }
+  // EP-autopilot-run-S02 R8: a push and a rebase are the runner's now. Refused, never a stop.
+  for (const no of ['git push origin feat/x', 'git rebase --continue']) {
+    const v = inRunGuard(ENGINE, () => G.agentGuardDecision(no));
+    assert.equal(v.allow, false, no);
+    assert.equal(v.stop, undefined, no);
   }
 });
 
@@ -1032,9 +1038,15 @@ test('review: every named input is refused inside a run, naming its rule', () =>
     assert.equal(v.allow, false, line);
     assert.ok(rules.includes(v.stop?.rule), `${line}: ${v.stop?.rule}`);
   }
-  // Quiet in a run: a merge of release into a feature branch, a commit, an ordinary push.
-  for (const ok of ['git merge release', 'git commit -m x', 'git push origin feat/x', 'wrangler d1 execute db --remote=false', 'gh api repos/o/engine/git/refs/heads/release']) {
+  // Quiet in a run: no stop rule names these.
+  for (const ok of ['wrangler d1 execute db --remote=false', 'gh api repos/o/engine/git/refs/heads/release']) {
     assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision(ok)).allow, true, ok);
+  }
+  // EP-autopilot-run-S02 R8: a merge, a commit and an ordinary push are the runner's now. Refused, never a stop.
+  for (const no of ['git merge release', 'git commit -m x', 'git push origin feat/x']) {
+    const v = inRunGuard(ENGINE, () => G.agentGuardDecision(no));
+    assert.equal(v.allow, false, no);
+    assert.equal(v.stop, undefined, no);
   }
 });
 
@@ -1199,9 +1211,13 @@ test('review 2: every named input is refused inside a run, naming its rule; the 
   assert.equal(S.maskTrigger('KEY=x gh secret list'), 'gh secret list … [masked]');
   assert.equal(S.maskTrigger('/usr/bin/glab variable set X v'), 'glab variable set … [masked]');
   // Not stopped: work in the session's own tree, and a branch called autopilot.
-  for (const ok of ['git checkout feat/autopilot', 'git restore cli/x.mjs', 'git push origin feat/x', 'cd autopilot && cat g-y/run-log.jsonl']) {
+  for (const ok of ['git checkout feat/autopilot', 'git restore cli/x.mjs', 'cd autopilot && cat g-y/run-log.jsonl']) {
     assert.equal(inRunGuard(ENGINE, () => G.agentGuardDecision(ok)).allow, true, ok);
   }
+  // EP-autopilot-run-S02 R8: the push is refused, never a stop.
+  const push = inRunGuard(ENGINE, () => G.agentGuardDecision('git push origin feat/x'));
+  assert.equal(push.allow, false);
+  assert.equal(push.stop, undefined);
 });
 
 test('review 2: TC-52 still holds for these inputs outside a run', () => {

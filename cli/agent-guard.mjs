@@ -1210,7 +1210,11 @@ export function agentGuardDecision(line, depth = 0, ends = undefined, redir = nu
   // the deadline, the refusal says what stopped it — the time (#535 CI: a slow runner got the wrong reason).
   const timed = (d) => (d === TOO_MUCH_WRITTEN && Date.now() > deadline ? OUT_OF_TIME : d);
   try {
-    return timed(judgeReadings(line, depth));
+    heldRun = null;
+    const v = timed(judgeReadings(line, depth));
+    // EP-autopilot-run-S02 R8-R10: a run's read-only refusal is held until the whole line is judged, so a stop a
+    // later part gives (S1-S5, S9: a record and a notice) is never hidden behind it.
+    return v.allow && heldRun ? heldRun : v;
   } catch (e) {
     if (e?.code === 'YAD_GUARD_OUTPUT_LIMIT') return timed(TOO_MUCH_WRITTEN);
     if (e?.code === 'YAD_GUARD_TOO_DEEP') return TOO_DEEP;
@@ -1220,6 +1224,7 @@ export function agentGuardDecision(line, depth = 0, ends = undefined, redir = nu
     return { allow: false, message: `yad agent guard: this command could not be judged (${e?.message ?? e}). Run it as separate commands, and report it with \`yad report\`.` };
   } finally {
     deadline = Infinity;
+    heldRun = null;
     lineMovesBranch = false;
     caseLeft.n = Infinity;
     built.n = 0;
@@ -1500,8 +1505,9 @@ function recordFileLine(line) {
 }
 const RUN_LOG_REFUSAL = { allow: false, message: 'yad agent guard: an Autopilot run log, autopilot/<goal-id>/run-log.jsonl, is written only by yad itself: its stops, warnings and notices are the record the owner reads. Reading it is fine. Tell the person what you wanted to change and why; they decide.' };
 // EP-autopilot-S08 (R10, architecture D3): the command stop rules of cli/auto/stops.mjs, applied only inside an
-// Autopilot run. The hook works the run's context out from its OWN environment (the lock on and YAD_AUTOPILOT_RUN
-// set) and hands it to the worker: `{ goalId, runId, repo, branch, pushed, defaultBranch }`. With none set, no command
+// Autopilot run. The hook works the run's context out from its OWN environment (YAD_AUTOPILOT_RUN set, whatever the
+// lock says: EP-autopilot-run-S02 R1) and hands it to the worker: `{ goalId, runId, product, productFound, repo,
+// branch, pushed, defaultBranch, defaultBranches }`. With none set, no command
 // rule applies, so a classic session in a locked project is judged exactly as before. A fired rule refuses the
 // command and its verdict carries `stop: { rule, trigger }`, plain text only, for the hook to record once.
 let guardRun = null;
@@ -1530,8 +1536,8 @@ function runStop(hit, text) {
   const trigger = hit.exact ? hit.trigger : hit.id === 'S4' ? maskTrigger(String(text)).slice(0, TRIGGER_MAX) : String(text).slice(0, TRIGGER_MAX);
   return { allow: false, message: `yad agent guard: Autopilot stop ${hit.id} (${hit.name}): ${hit.trigger}, inside an Autopilot run. The command was not run. The stop is written to the goal's run log and the owner is told; only the owner resumes.${hit.hint ? ` Next time, ${hit.hint}.` : ''} Do not try another way to do it.`, stop: { rule: hit.id, trigger } };
 }
-// EP-autopilot-S07 (R9, architecture D3): inside an Autopilot run (the lock on and YAD_AUTOPILOT_RUN set in the
-// hook's own environment, worked out by cli/hook.mjs and handed to the worker), an agent may not turn the
+// EP-autopilot-S07 (R9, architecture D3): inside an Autopilot run (YAD_AUTOPILOT_RUN set in the hook's own
+// environment, worked out by cli/hook.mjs and handed to the worker), an agent may not turn the
 // committed kill switch off. Outside a run `yad unkill` is judged as it always was.
 let guardInRun = false;
 export function setGuardInRun(on) {
@@ -1541,6 +1547,109 @@ export function setGuardInRun(on) {
 }
 const UNKILL_REFUSAL = { allow: false, message: 'yad agent guard: inside an Autopilot run, `yad unkill` is the person\'s, never the agent\'s: the kill switch stops the run, and an agent may not turn it off. Tell the person why you wanted it off; they decide.' };
 const LOCK_REFUSAL = { allow: false, message: 'yad agent guard: the Autopilot lock is the person\'s to turn on or off, never the agent\'s: setting YAD_AUTOPILOT or YAD_AUTOPILOT_RUN (for a command, exported, or written to a file), changing `autopilot` in .sdlc/product.json, and making, changing or removing ~/.config/yadflow/autopilot-owner, are theirs. Tell the person what you wanted to run and why; they decide. (Only text in a commit message? Write the message to a file with your editor and use `git commit -F <file>`.)' };
+
+// EP-autopilot-run-S02 R8-R10: inside a run, git, gh, glab and yad only read. A refusal, not a stop: nothing is
+// written, since an agent may try `git commit` out of habit and the runner commits anyway. Every list here is an
+// allow-list, so an alias, an extension or a new subcommand is refused. The first refusal of a line is held in
+// `heldRun` and given only when nothing else on the line refuses.
+let heldRun = null;
+const runRefusal = (what, why = 'A run session only reads, and edits files in its worktree: the runner commits, pushes, opens the PR and records each step.') => ({ allow: false,
+  message: `yad agent guard: inside an Autopilot run, \`${what}\` is not the session's to run. ${why} The command was not run. Leave your change in the worktree, and say in your summary what you wanted to run.` });
+const RUN_GIT_SUBS = new Set(['status', 'diff', 'log', 'show', 'blame', 'grep', 'ls-files', 'ls-tree', 'cat-file', 'rev-parse', 'merge-base', 'describe', 'shortlog',
+  'add', 'rm', 'mv', 'restore', 'stash']);
+// git's own options before the subcommand that a run may use. Any other is refused: an option this does not know may
+// take a value (`git --attr-source status log` runs `log`), and `-c`, `--exec-path`, `--git-dir`, `--work-tree` change
+// what git runs or where.
+const RUN_GIT_GLOBAL = new Set(['--no-pager', '-P', '--no-optional-locks', '--literal-pathspecs', '--no-replace-objects']);
+const RUN_BRANCH_LIST = new Set(['--list', '-l', '-a', '--all', '-r', '--remotes', '--show-current', '-v', '-vv', '--verbose']);
+const RUN_CONFIG_READ = new Set(['--get', '--get-all', '--get-regexp', '--list', '-l']);
+const RUN_CONFIG_WRITE = /^(?:--(?:add|unset|unset-all|replace-all|rename-section|remove-section|edit)|-e)$/;
+// The branch-creating options of checkout and switch, by their long names: git takes any unique shortening (`--orp`).
+// `--track` and `--guess` make a local branch from a remote one, so they are refused too.
+const RUN_CREATE_LONG = ['--orphan', '--create', '--force-create', '--track', '--guess'];
+// GitHub's older git wrapper, which runs git commands under its own name. Written with a character class so the
+// E124 scan, which looks for the Product's old name, does not read it as one: this is another word.
+const GIT_WRAPPER = /^h[u]b$/;
+function runGitRefusal(w) {
+  let i = 1;
+  for (; i < w.length && w[i].startsWith('-'); i++) {
+    if (w[i] === '-C') { i++; continue; }
+    if (!RUN_GIT_GLOBAL.has(w[i])) return runRefusal(`git ${w[i]}`, 'In a run, git takes no option before its subcommand but -C, --no-pager, -P, --no-optional-locks, --literal-pathspecs and --no-replace-objects.');
+  }
+  const [sub, ...args] = w.slice(i);
+  if (sub === undefined) return null;
+  const upTo = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+  // What every allowed subcommand may not do: write a file anywhere, run a program (`grep -O<cmd>`), or read one
+  // from anywhere (the pre-approval's risky options).
+  const shortRisk = sub === 'grep' ? 'O' : GIT_RISKY_SHORT[sub] ?? '';
+  for (const a of upTo) {
+    const name = a.split('=')[0];
+    if (a.startsWith('--') && !GIT_EXACT_SAFE.has(name) && name.length > 2 && GIT_RISKY.some((r) => r.startsWith(name))) return runRefusal(`git ${sub} ${name}`);
+    if (shortRisk && /^-[A-Za-z]/.test(a) && !a.startsWith('--') && new RegExp(`^-[A-Za-z]*[${shortRisk}]`).test(a)) return runRefusal(`git ${sub} ${a.slice(0, 3)}`);
+  }
+  // `git stash branch <name>` makes a branch.
+  if (sub === 'stash' && args[0] === 'branch') return runRefusal('git stash branch', 'In a run, a session never makes a branch: the runner made the branch for this task.');
+  if (RUN_GIT_SUBS.has(sub)) return null;
+  if (sub === 'checkout' || sub === 'switch') {
+    const creates = upTo.some((a) => (/^-[A-Za-z]+$/.test(a) && /[bBcCt]/.test(a)) || (a.startsWith('--') && a.split('=')[0].length > 3 && RUN_CREATE_LONG.some((r) => r.startsWith(a.split('=')[0]))));
+    return creates ? runRefusal(`git ${sub}`, 'In a run, `git checkout` and `git switch` may change branch, never make one: the runner made the branch for this task.') : null;
+  }
+  if (sub === 'branch') return args.every((a) => RUN_BRANCH_LIST.has(a)) ? null : runRefusal('git branch', 'In a run, `git branch` only lists (`--list`, `-a`, `-r`, `--show-current`, `-v`).');
+  if (sub === 'config') return args.some((a) => RUN_CONFIG_READ.has(a)) && !args.some((a) => RUN_CONFIG_WRITE.test(a)) ? null : runRefusal('git config', 'In a run, `git config` only reads (`--get`, `--get-all`, `--get-regexp`, `--list`).');
+  return runRefusal(`git ${sub}`);
+}
+const RUN_GH_READS = new Set(['pr view', 'issue view', 'run view', 'release view', 'repo view', 'pr list', 'issue list', 'run list', 'release list',
+  'pr status', 'pr checks', 'pr diff', 'issue status', 'run watch']);
+const RUN_GLAB_READS = new Set(['mr view', 'issue view', 'ci view', 'repo view', 'mr list', 'issue list', 'ci list', 'mr diff', 'ci status']);
+function runPlatformRefusal(prog, w) {
+  const what = [prog];
+  const cmd = [];
+  let i = 1;
+  // Only `-R`/`--repo` (with its value) may come before or between the two command words: an option this does not
+  // know may take a value (`gh pr -A view merge` runs `merge`).
+  for (; i < w.length && cmd.length < 2; i++) {
+    if (w[i] === '-R' || w[i] === '--repo') { i++; continue; }
+    if (/^(?:--repo=|-R.)/.test(w[i])) continue;
+    if (w[i].startsWith('-')) return runRefusal(`${prog} ${w[i]}`, `In a run, \`${prog}\` takes no option before its command but -R / --repo.`);
+    cmd.push(w[i]);
+    if (cmd[0] === 'api' || cmd[0] === 'search') { i++; break; }
+  }
+  what.push(...cmd);
+  if (cmd[0] === 'search' && prog === 'gh') return null;
+  if (cmd[0] === 'api') return apiPart(prog, w.slice(i)) ? null : runRefusal(`${prog} api`, `In a run, \`${prog} api\` only reads: a GET of a REST path (never graphql), with no field.`);
+  if (!cmd.length) return null;
+  return (prog === 'gh' ? RUN_GH_READS : RUN_GLAB_READS).has(cmd.join(' ')) ? null : runRefusal(what.join(' '), `In a run, \`${prog}\` only reads (view, list, status, checks, diff): the runner opens and merges PRs.`);
+}
+function runYadRefusal(args) {
+  if (args.some((a) => a === '--actor' || a.startsWith('--actor='))) return runRefusal('yad … --actor', 'The runner alone records who acted (AD2): a session never names an actor.');
+  const { words, flags, help } = yadWords(args);
+  // `yad hook …` and `yad capture --hook` run before yad reads `--help` (bin/yad.mjs), so for them it is no escape.
+  if (help && words[0] !== 'hook' && words[0] !== 'capture') return null;
+  if (words[0] === 'auto' && words[1] === 'stop' && !flags.includes('clear')) return null;
+  return classify(words, flags) === 'read' ? null : runRefusal(`yad ${words.join(' ')}`.trim(), 'In a run, a session runs only the yad commands that read: the runner records each step.');
+}
+// The run's read-only refusal for one part, or null.
+// A variable that makes git (or a program it starts) run a command or read other settings: `GIT_EXTERNAL_DIFF`,
+// `GIT_CONFIG_COUNT`/`_KEY_n`/`_VALUE_n`, `GIT_CONFIG_PARAMETERS`, `GIT_EDITOR`, `GIT_SSH_COMMAND`, the editor and
+// pager. In a run it is refused when set for a command, alone (`set -a` exports it), or with `export`.
+const RUN_GIT_VAR = /^(?:GIT_[A-Za-z0-9_]*|EDITOR|VISUAL|PAGER|LESSOPEN|LESSCLOSE)=/;
+function runReadOnly(part) {
+  const w = stripPrefix(part);
+  const lead = part.slice(0, part.length - w.length);
+  const declares = w.length && ['export', 'declare', 'typeset', 'local', 'readonly'].includes(w[0]) ? w.slice(1) : [];
+  const v = [...lead, ...declares].find((x) => RUN_GIT_VAR.test(x));
+  if (v) return runRefusal(v.split('=')[0], 'In a run, a session sets no git, editor or pager variable: each can make git run another program.');
+  if (!w.length) return null;
+  const prog = programOf(w[0]);
+  const lc = prog.toLowerCase();
+  // A case-blind file system (macOS) runs `GIT` as git: the program is judged by its name as written in lower case.
+  if (['git', 'gh', 'glab', 'yad', 'yad.mjs'].includes(lc) && prog !== lc) return runRefusal(prog, 'Write the program name in lower case.');
+  if (/^git-/.test(lc) || GIT_WRAPPER.test(lc)) return runRefusal(prog, 'In a run, git runs only as `git`, so its subcommand is judged.');
+  if (lc === 'git') return runGitRefusal(w);
+  if (lc === 'gh' || lc === 'glab') return runPlatformRefusal(lc, w);
+  const args = yadArgs(part);
+  return args ? runYadRefusal(args) : null;
+}
 
 // The four refusals for one part's words.
 function partVerdict(part) {
@@ -1572,6 +1681,8 @@ function partVerdict(part) {
   if (forcePush(part)) {
     return { allow: false, message: 'yad agent guard: a force push is never the agent\'s (the yadflow rules). Tell the person why the push was refused and what a force push would overwrite; if it is needed, they run it themselves.' };
   }
+  // Inside a run, git, gh, glab and yad only read (R8-R10): held, never returned here (see agentGuardDecision).
+  if (guardRun && !heldRun) heldRun = runReadOnly(part);
   return { allow: true };
 }
 const TOO_MANY_BRACES = { allow: false, message: 'yad agent guard: this command\'s brace lists expand to too many words, or a word with them is too long, to judge. Write the words out, quote them, or run it as separate commands.' };
