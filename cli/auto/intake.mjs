@@ -30,7 +30,8 @@ import { detectPlatform, hostFromGitUrl, plainHost, platformLogin } from '../pla
 import { repoPathFromGitUrl } from '../protection.mjs';
 import { ITEM_TYPES, MAX_ITEMS, PRIORITIES, labelRules, pick, pickType, platformMessage, readMilestoneItems } from '../issues.mjs';
 import { parseRef, readItem } from '../issues-write.mjs';
-import { declaredRepos, epicRoot, FOUNDATION_EPIC, readFrontmatter, storyRetired, workItemType } from '../epic-state.mjs';
+import { buildNextActions, declaredRepos, epicRoot, FOUNDATION_EPIC, isValidEpicId, loadLedger, readFrontmatter, storyRetired, workItemType } from '../epic-state.mjs';
+import { allLinks, epicStage, itemKey } from '../issue-links.mjs';
 import { readRecord, roadmapRows } from '../foundation-publish.mjs';
 
 export const MAX_GOAL_ITEMS = 25;
@@ -163,7 +164,7 @@ function platformItems(ctx, named, form) {
     if (!t.ok) return sourceRefusal(`${said(s.label)}: ${t.why}`);
     const got = itemLabels(t, n.number, ctx.runner);
     if (!got.ok) return sourceRefusal(got.why, got.message);
-    items.push({ ...fromLabels(refOf(s.label, n.number), s.label, got.labels, ctx.rules), order: [s.label, n.number] });
+    items.push({ ...fromLabels(refOf(s.label, n.number), s.label, got.labels, ctx.rules), order: [s.label, n.number], key: itemKey({ host: t.host, repo: t.repo, number: n.number }), ...(n.epic ? { epic: n.epic } : {}) });
   }
   return { ok: true, items };
 }
@@ -179,7 +180,7 @@ function milestoneItems(ctx, g, goal) {
   const got = readMilestoneItems(t, g.milestone, { runner: ctx.runner });
   if (!got.ok && got.tooLarge) return tooLargeUnread(goal);
   if (!got.ok) return sourceRefusal(got.why, got.message);
-  return { ok: true, items: got.items.map((it) => ({ ...fromLabels(refOf(s.label, it.number), s.label, it.labels, ctx.rules), order: [s.label, it.number] })) };
+  return { ok: true, items: got.items.map((it) => ({ ...fromLabels(refOf(s.label, it.number), s.label, it.labels, ctx.rules), order: [s.label, it.number], key: itemKey({ host: t.host, repo: t.repo, number: it.number }) })) };
 }
 
 // `epic:<EP-id>` — the epic's stories that are still to build (not shipped, not retired), read from the
@@ -189,12 +190,33 @@ function milestoneItems(ctx, g, goal) {
 function epicItems(ctx, g, _goal, root) {
   const dir = epicRoot(root, g.epic);
   if (!fs.existsSync(path.join(dir, 'epic.md'))) return sourceRefusal(`this Product has no epic ${g.epic}`);
+  const read = storiesToBuild(ctx, dir, g.epic);
+  if (!read.ok) return read;
+  const epicType = EPIC_TO_ITEM[workItemType(readFrontmatter(path.join(dir, 'epic.md')))] ?? null;
+  const items = [];
+  for (const { fm, id, repos } of read.stories) {
+    const type = ITEM_TYPES.includes(fm.type) ? fm.type : epicType;
+    const p = String(fm.priority ?? '').trim().toUpperCase();
+    const priority = PRIORITIES.includes(p) ? p : null;
+    for (const r of repos) items.push({ ref: laneRef(id, r, repos), repo: r, type, priority, unclear: !type || !priority, order: [id, r] });
+  }
+  if (!items.length) return sourceRefusal(`${g.epic} has no story left to build (none written, or every one shipped or retired)`);
+  return { ok: true, items };
+}
+
+// An `epic:` item's ref: the story id, or `<story-id>@<repo>` when the story names more than one repo.
+const laneRef = (id, repo, repos) => (repos.length > 1 ? `${id}@${repo}` : id);
+
+// An epic's stories still to build (not `status: shipped`, not retired), each `{ f, fm, id, repos }`, or a
+// refusal: a story in a repo that is not connected or in none (YAD-AUTO-REPO, every story checked first), then
+// a story id yadflow cannot use (YAD-AUTO-SOURCE). The one reader of an epic's stories for `epic:` items and
+// for a ready epic's lanes, so the two can never disagree.
+function storiesToBuild(ctx, dir, epic) {
   const storiesDir = path.join(dir, 'stories');
   let files = [];
   try { files = fs.readdirSync(storiesDir).filter((f) => f.endsWith('.md')).sort(); } catch { /* no stories folder: no stories */ }
-  const epicType = EPIC_TO_ITEM[workItemType(readFrontmatter(path.join(dir, 'epic.md')))] ?? null;
-  // The stories still to build. A story whose id cannot be used is kept for the checks below: whether it is
-  // retired is read by its id, so it is never left out on a guess.
+  // A story whose id cannot be used is kept for the checks below: whether it is retired is read by its id, so
+  // it is never left out on a guess.
   const stories = [];
   for (const f of files) {
     const fm = readFrontmatter(path.join(storiesDir, f));
@@ -211,16 +233,8 @@ function epicItems(ctx, g, _goal, root) {
     if (away) return repoRefusal(ref, away);
   }
   const bad = stories.find((st) => !st.safe);
-  if (bad) return sourceRefusal(`the story file ${said(bad.f)} of ${g.epic} has an id yadflow cannot use`);
-  const items = [];
-  for (const { fm, id, repos } of stories) {
-    const type = ITEM_TYPES.includes(fm.type) ? fm.type : epicType;
-    const p = String(fm.priority ?? '').trim().toUpperCase();
-    const priority = PRIORITIES.includes(p) ? p : null;
-    for (const r of repos) items.push({ ref: repos.length > 1 ? `${id}@${r}` : id, repo: r, type, priority, unclear: !type || !priority, order: [id, r] });
-  }
-  if (!items.length) return sourceRefusal(`${g.epic} has no story left to build (none written, or every one shipped or retired)`);
-  return { ok: true, items };
+  if (bad) return sourceRefusal(`the story file ${said(bad.f)} of ${epic} has an id yadflow cannot use`);
+  return { ok: true, stories };
 }
 
 // The connected repo a published roadmap item lives in: the same host and repo path.
@@ -246,11 +260,65 @@ function phaseItems(ctx, g, _goal, root) {
     for (const e of entries) {
       const s = ctx.sources.find((x) => sameRepo(x, e));
       if (!s) return repoRefusal(`${e.repo}#${e.number}`, e.repo);
-      named.push({ label: s.label, number: e.number });
+      named.push({ label: s.label, number: e.number, epic: row.epicId });
     }
   }
   if (unpublished.length) return sourceRefusal(`${unpublished.join(', ')} in that phase ${unpublished.length > 1 ? 'have' : 'has'} no published roadmap item yet (\`yad foundation publish\` opens them)`);
   return platformItems(ctx, named, 'phase');
+}
+
+// ---- the ready epics a goal takes (EP-autopilot-run-S05 R10) ----------------------------------------
+
+// A ready epic is one whose stage is `in-build` (Owner decision 14); a shipped one adds no lanes (Owner
+// decision 12). An item is covered when it takes at least one epic and every epic it takes is ready or shipped
+// (Owner decision 11). Only a covered item puts its ready epics in the answer, each `{ id, refs, stories }`:
+// `refs` the covered items that take it (in the items' order), `stories` one `{ id, repo, ref }` per lane still
+// to build, sorted by story id then repo. A lane is still to build unless its story is shipped or retired, or
+// the epic's build-state marks it shipped or skipped. A ready epic with no lane left adds nothing, as a shipped
+// one: the model refuses an epic with no stories. Only ids, refs and repo names go in: no text anyone typed.
+//
+// `takes` is each item's epics, in the items' order: `[{ ref, epics }]`. `laneOf(id, repo, repos, refs)` is the
+// item that names a lane. A ready epic's story in a repo that is not connected refuses (YAD-AUTO-REPO, Owner
+// decision 19), as `epicItems` does.
+function readyEpics(ctx, root, takes, laneOf) {
+  const stages = new Map();
+  const stageOf = (epic) => {
+    if (!stages.has(epic)) stages.set(epic, isValidEpicId(epic) ? epicStage(root, epic) : null);
+    return stages.get(epic);
+  };
+  const refs = new Map();
+  for (const { ref, epics } of takes) {
+    if (!epics.length || !epics.every((e) => ['in-build', 'shipped'].includes(stageOf(e)))) continue;
+    for (const e of epics) if (stageOf(e) === 'in-build') refs.set(e, [...(refs.get(e) ?? []), ref]);
+  }
+  const out = [];
+  for (const id of [...refs.keys()].sort(cmp)) {
+    const dir = epicRoot(root, id);
+    const read = storiesToBuild(ctx, dir, id);
+    if (!read.ok) return read;
+    let builds = [];
+    try { builds = buildNextActions(loadLedger(dir).buildStates); } catch { /* its stage was read from this ledger */ }
+    const done = (story, repo) => builds.some((b) => b.story === story && b.repos.some((l) => l.repo === repo && (l.shipped || l.status === 'skipped')));
+    const stories = read.stories.flatMap((st) => st.repos.filter((r) => !done(st.id, r)).map((r) => ({ id: st.id, repo: r, ref: laneOf(st.id, r, st.repos, refs.get(id)) })))
+      .sort((a, b) => cmp(a.id, b.id) || cmp(a.repo, b.repo));
+    if (stories.length) out.push({ id, refs: refs.get(id), stories });
+  }
+  return { ok: true, epics: out };
+}
+
+// The epics each item takes. An `epic:` goal: the named epic, for every item, and no link is read. A platform
+// goal: the epics its item is linked to (`yad issues link`), and for a `phase:` item the epic its roadmap record
+// names. When any epic's links cannot be read, no platform item is covered, and the note says so.
+function goalEpics(ctx, g, root, items, byRef) {
+  if (g.form === 'epic') return readyEpics(ctx, root, items.map((i) => ({ ref: i.ref, epics: [g.epic] })), (id, r, repos) => laneRef(id, r, repos));
+  let links;
+  try { links = allLinks(root); } catch { links = { byItem: new Map(), unreadable: ['the Product'] }; }
+  if (links.unreadable.length) return { ok: true, epics: [], note: `the issue links of ${links.unreadable.join(', ')} could not be read, so the plan guesses the stories of every item` };
+  const takes = items.map((i) => {
+    const got = byRef.get(i.ref);
+    return { ref: i.ref, epics: [...new Set([...got.keys.flatMap((k) => links.byItem.get(k) ?? []), ...got.epics])].sort(cmp) };
+  });
+  return readyEpics(ctx, root, takes, (_id, _r, _repos, refs) => refs[0]);
 }
 
 // ---- the goal ---------------------------------------------------------------------------------------
@@ -258,7 +326,8 @@ function phaseItems(ctx, g, _goal, root) {
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byOrder = (a, b) => cmp(a.order[0], b.order[0]) || (typeof a.order[1] === 'number' && typeof b.order[1] === 'number' ? a.order[1] - b.order[1] : cmp(String(a.order[1]), String(b.order[1])));
 
-// The source readers by form. Each answers `{ ok:true, items }` (with `order` keys) or a refusal.
+// The source readers by form. Each answers `{ ok:true, items }` (with `order` keys; a platform item also with
+// its link `key`, and a `phase:` item with its roadmap `epic`) or a refusal.
 const READERS = {
   'gh-milestone': (ctx, g, goal) => milestoneItems(ctx, g, goal),
   'gl-milestone': (ctx, g, goal) => milestoneItems(ctx, g, goal),
@@ -268,8 +337,9 @@ const READERS = {
   items: (ctx, g) => platformItems(ctx, g.refs, 'items'),
 };
 
-// `{ ok:true, source, items, unclear }` or a refusal `{ ok:false, code, message, hint, … }`.
-// `env` and `runner` are for tests; the CLI passes neither.
+// `{ ok:true, source, items, unclear, epics[, note] }` or a refusal `{ ok:false, code, message, hint, … }`.
+// `epics` is the ready epics the goal takes (R10, `readyEpics`); `note`, only when the issue links could not be
+// read, is the line `plan` prints as a warning. `env` and `runner` are for tests; the CLI passes neither.
 export function readGoal(root, goal, { env = process.env, runner = run } = {}) {
   const g = parseGoal(goal);
   if (!g) return refusal(null, `"${said(goal)}" is not a goal yadflow can read`, FORMS_HINT);
@@ -277,10 +347,20 @@ export function readGoal(root, goal, { env = process.env, runner = run } = {}) {
   if (ctx.registryProblem) return sourceRefusal(`the Product's repo list could not be read, so no repo can be checked (${said(ctx.registryProblem)})`);
   const read = READERS[g.form](ctx, g, String(goal).trim(), root);
   if (!read.ok) return read;
+  // What links each ref to an epic, gathered before a ref named twice is folded into one item.
+  const byRef = new Map();
+  for (const i of read.items) {
+    const got = byRef.get(i.ref) ?? { keys: [], epics: [] };
+    if (i.key) got.keys.push(i.key);
+    if (i.epic) got.epics.push(i.epic);
+    byRef.set(i.ref, got);
+  }
   const seen = new Set();
-  const items = read.items.sort(byOrder).filter((i) => !seen.has(i.ref) && seen.add(i.ref)).map(({ order: _order, ...i }) => i);
+  const items = read.items.sort(byOrder).filter((i) => !seen.has(i.ref) && seen.add(i.ref)).map(({ order: _order, key: _key, epic: _epic, ...i }) => i);
+  const taken = goalEpics(ctx, g, root, items, byRef);
+  if (!taken.ok) return taken;
   if (items.length > MAX_GOAL_ITEMS) return tooLarge(items);
-  return { ok: true, source: String(goal).trim(), items, unclear: items.filter((i) => i.unclear).map((i) => i.ref) };
+  return { ok: true, source: String(goal).trim(), items, unclear: items.filter((i) => i.unclear).map((i) => i.ref), epics: taken.epics, ...(taken.note ? { note: taken.note } : {}) };
 }
 
 // ---- who wrote each item (EP-autopilot-run-S05 R3) ---------------------------------------------------

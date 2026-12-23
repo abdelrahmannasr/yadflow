@@ -228,7 +228,7 @@ test('issues: and items: groups — labels give type and priority, sorted by rep
   try {
     const w = world({ gh: { 'acme/app': { issues: { 1: { labels: ['bug', 'priority: P1'] }, 3: { labels: ['type: feature', 'P0'] } } } }, gl: { 'acme/svc': { issues: { 2: { labels: ['tech-debt', 'P3'] } } } } });
     assert.deepEqual(A.readGoal(s.root, 'issues:app#3,app#1,app#3', { env: s.env, runner: w.runner }), {
-      ok: true, source: 'issues:app#3,app#1,app#3', unclear: [],
+      ok: true, source: 'issues:app#3,app#1,app#3', unclear: [], epics: [],
       items: [{ ref: 'app#1', repo: 'app', type: 'bug', priority: 'P1', unclear: false }, { ref: 'app#3', repo: 'app', type: 'feature', priority: 'P0', unclear: false }],
     });
     assert.deepEqual(A.readGoal(s.root, 'items:svc#2', { env: s.env, runner: w.runner }).items, [{ ref: 'svc#2', repo: 'svc', type: 'tech-debt', priority: 'P3', unclear: false }]);
@@ -677,5 +677,191 @@ test('itemAuthors: an epic: item is never the owner\'s and is never read; a goal
     assert.deepEqual(A.itemAuthors(s.root, goalOf('nonsense', ['app#1']), { env: s.env, runner: w.runner }), [{ ref: 'app#1', author: null, mine: false }]);
     assert.deepEqual(A.itemAuthors(s.root, null, { env: s.env, runner: w.runner }), []);
     assert.deepEqual(w.calls, []);
+  } finally { s.done(); }
+});
+
+// ---- EP-autopilot-run-S05 T03: the ready epics a goal takes ------------------------------------------
+
+const L = await import('./issue-links.mjs');
+
+// An epic's stage, as its ledger says: `ready` (ready-for-build) or `shaping` (still in Shape).
+function stage(dir, at) {
+  fs.mkdirSync(path.join(dir, '.sdlc'), { recursive: true });
+  const state = at === 'ready'
+    ? { steps: [{ id: 'stories', type: 'author', status: 'done' }], currentStep: 'ready-for-build' }
+    : { steps: [{ id: 'epic', type: 'author', status: 'in_progress' }], currentStep: 'epic' };
+  fs.writeFileSync(path.join(dir, '.sdlc', 'state.json'), JSON.stringify(state));
+}
+// A story's build-state: each repo `shipped`, `skipped` or `open`.
+function lanes(dir, story, repos) {
+  fs.mkdirSync(path.join(dir, '.sdlc', 'build-state'), { recursive: true });
+  const lane = (v) => (v === 'skipped' ? { status: 'skipped' } : { currentStep: 'spec', steps: [{ id: 'spec', status: v === 'shipped' ? 'done' : 'in_progress' }] });
+  fs.writeFileSync(path.join(dir, '.sdlc', 'build-state', `${story}.json`), JSON.stringify({ story, repos: Object.fromEntries(Object.entries(repos).map(([r, v]) => [r, lane(v)])) }));
+}
+// The GitHub items of acme/app linked to an epic (`yad issues link`).
+function link(root, epic, numbers, { host = 'github.com', repo = 'acme/app' } = {}) {
+  fs.mkdirSync(path.join(root, 'epics', epic, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'epics', epic, '.sdlc', 'issue-links.json'), JSON.stringify({ items: numbers.map((number) => ({ platform: 'github', host, repo, number, url: `https://${host}/${repo}/issues/${number}` })) }));
+}
+// A ready epic of one story in `app`, and a second story in `app` and `svc`.
+function readyEpic(root, epic, { at = 'ready', repos = ['app'] } = {}) {
+  const dir = writeEpic(root, epic, [{ priority: 'P1', repos }, { priority: 'P2', repos: ['app', 'svc'] }]);
+  stage(dir, at);
+  return dir;
+}
+const appIssues = (n) => world({ gh: { 'acme/app': { issues: many(n), milestones: [{ number: 1, title: 'm', issues: range(n) }] } } });
+
+test('epics: an epic: goal that is ready takes its lanes still to build — not a shipped or retired story, nor a lane build-state marks shipped or skipped', () => {
+  const s = product();
+  try {
+    const dir = writeEpic(s.root, 'EP-pay', [
+      { priority: 'P1' },
+      { priority: 'P2', repos: ['app', 'svc'] },
+      { priority: 'P0', status: 'shipped' },
+      { priority: 'P1' },
+      { priority: 'P3', repos: ['app', 'svc'] },
+      { priority: 'P3', repos: ['app', 'svc'] },
+    ]);
+    stage(dir, 'ready');
+    lanes(dir, 'EP-pay-S04', {});
+    fs.writeFileSync(path.join(dir, '.sdlc', 'build-state', 'EP-pay-S04.json'), JSON.stringify({ story: 'EP-pay-S04', retired: { reason: 'not needed', by: 'owner', date: '2026-12-01' } }));
+    lanes(dir, 'EP-pay-S05', { app: 'shipped', svc: 'open' });
+    lanes(dir, 'EP-pay-S06', { app: 'open', svc: 'skipped' });
+    assert.equal(L.epicStage(s.root, 'EP-pay'), 'in-build');
+    const r = A.readGoal(s.root, 'epic:EP-pay', { env: s.env, runner: world().runner });
+    assert.equal(r.ok, true, r.message);
+    assert.deepEqual(r.epics, [{
+      id: 'EP-pay',
+      refs: ['EP-pay-S01', 'EP-pay-S02@app', 'EP-pay-S02@svc', 'EP-pay-S05@app', 'EP-pay-S05@svc', 'EP-pay-S06@app', 'EP-pay-S06@svc'],
+      stories: [
+        { id: 'EP-pay-S01', repo: 'app', ref: 'EP-pay-S01' },
+        { id: 'EP-pay-S02', repo: 'app', ref: 'EP-pay-S02@app' },
+        { id: 'EP-pay-S02', repo: 'svc', ref: 'EP-pay-S02@svc' },
+        { id: 'EP-pay-S05', repo: 'svc', ref: 'EP-pay-S05@svc' },
+        { id: 'EP-pay-S06', repo: 'app', ref: 'EP-pay-S06@app' },
+      ],
+    }]);
+    assert.equal('note' in r, false, 'an epic: goal reads no link');
+    // The items are what they were: the epics are an answer beside them.
+    assert.deepEqual(r.items.map((i) => i.ref), r.epics[0].refs);
+    // Not ready: still in Shape, or no ledger at all.
+    stage(dir, 'shaping');
+    assert.equal(L.epicStage(s.root, 'EP-pay'), 'in-shape');
+    assert.deepEqual(A.readGoal(s.root, 'epic:EP-pay', { env: s.env, runner: world().runner }).epics, []);
+    fs.rmSync(path.join(dir, '.sdlc', 'state.json'));
+    assert.deepEqual(A.readGoal(s.root, 'epic:EP-pay', { env: s.env, runner: world().runner }).epics, []);
+  } finally { s.done(); }
+});
+
+test('epics: issues linked to two ready epics take both, sorted by id; an item linked to both is a ref of each; a milestone reads the same links', () => {
+  const s = product();
+  try {
+    readyEpic(s.root, 'EP-b');
+    readyEpic(s.root, 'EP-a');
+    link(s.root, 'EP-a', [1, 3]);
+    link(s.root, 'EP-b', [2, 3]);
+    const want = [
+      { id: 'EP-a', refs: ['app#1', 'app#3'], stories: [{ id: 'EP-a-S01', repo: 'app', ref: 'app#1' }, { id: 'EP-a-S02', repo: 'app', ref: 'app#1' }, { id: 'EP-a-S02', repo: 'svc', ref: 'app#1' }] },
+      { id: 'EP-b', refs: ['app#2', 'app#3'], stories: [{ id: 'EP-b-S01', repo: 'app', ref: 'app#2' }, { id: 'EP-b-S02', repo: 'app', ref: 'app#2' }, { id: 'EP-b-S02', repo: 'svc', ref: 'app#2' }] },
+    ];
+    const r = A.readGoal(s.root, 'issues:app#3,app#2,app#1,app#4', { env: s.env, runner: appIssues(4).runner });
+    assert.equal(r.ok, true, r.message);
+    assert.deepEqual(r.epics, want);
+    assert.equal('note' in r, false);
+    assert.deepEqual(A.readGoal(s.root, 'gh-milestone:app/m', { env: s.env, runner: appIssues(4).runner }).epics, want);
+    // A link of the same number in another repo is another item.
+    link(s.root, 'EP-b', [2, 3], { repo: 'acme/other' });
+    assert.deepEqual(A.readGoal(s.root, 'issues:app#3,app#2', { env: s.env, runner: appIssues(3).runner }).epics.map((e) => [e.id, e.refs]), [['EP-a', ['app#3']]]);
+  } finally { s.done(); }
+});
+
+test('epics: an item linked to a ready and a not-ready epic is not covered, and puts neither in', () => {
+  const s = product();
+  try {
+    readyEpic(s.root, 'EP-a');
+    readyEpic(s.root, 'EP-n', { at: 'shaping' });
+    assert.equal(L.epicStage(s.root, 'EP-n'), 'in-shape');
+    link(s.root, 'EP-a', [1, 2]);
+    link(s.root, 'EP-n', [1]);
+    const r = A.readGoal(s.root, 'issues:app#1,app#2', { env: s.env, runner: appIssues(2).runner });
+    assert.deepEqual(r.epics.map((e) => [e.id, e.refs, e.stories[0].ref]), [['EP-a', ['app#2'], 'app#2']]);
+    assert.deepEqual(A.readGoal(s.root, 'issues:app#1', { env: s.env, runner: appIssues(1).runner }).epics, []);
+  } finally { s.done(); }
+});
+
+test('epics: an item linked to a shipped epic is covered and adds no lane; a ready epic with no lane left adds nothing; an unlinked item takes nothing', () => {
+  const s = product();
+  try {
+    const shipped = readyEpic(s.root, 'EP-s');
+    lanes(shipped, 'EP-s-S01', { app: 'shipped' });
+    lanes(shipped, 'EP-s-S02', { app: 'shipped', svc: 'shipped' });
+    assert.equal(L.epicStage(s.root, 'EP-s'), 'shipped');
+    readyEpic(s.root, 'EP-a');
+    // Every lane skipped: still in Build (nothing shipped), with nothing left to build.
+    const idle = readyEpic(s.root, 'EP-k');
+    lanes(idle, 'EP-k-S01', { app: 'skipped' });
+    lanes(idle, 'EP-k-S02', { app: 'skipped', svc: 'skipped' });
+    assert.equal(L.epicStage(s.root, 'EP-k'), 'in-build');
+    link(s.root, 'EP-s', [1, 2]);
+    link(s.root, 'EP-a', [2]);
+    link(s.root, 'EP-k', [4]);
+    const r = A.readGoal(s.root, 'issues:app#1,app#2,app#3,app#4', { env: s.env, runner: appIssues(4).runner });
+    assert.deepEqual(r.epics.map((e) => [e.id, e.refs]), [['EP-a', ['app#2']]]);
+    assert.deepEqual(A.readGoal(s.root, 'issues:app#1', { env: s.env, runner: appIssues(1).runner }).epics, []);
+  } finally { s.done(); }
+});
+
+test('epics: a phase: item takes the epic its roadmap record names, with its links', () => {
+  const s = product();
+  try {
+    readyEpic(s.root, 'EP-a');
+    readyEpic(s.root, 'EP-n', { at: 'shaping' });
+    readyEpic(s.root, 'EP-c');
+    writePhase(s.root, 'MVP', ['EP-a', 'EP-n', 'EP-c'], { numbers: [1, 2, 3] });
+    // No link: the record alone. Then a link to a not-ready epic takes app#3 out.
+    const w = () => appIssues(3).runner;
+    assert.deepEqual(A.readGoal(s.root, 'phase:MVP', { env: s.env, runner: w() }).epics.map((e) => [e.id, e.refs]), [['EP-a', ['app#1']], ['EP-c', ['app#3']]]);
+    link(s.root, 'EP-n', [3]);
+    assert.deepEqual(A.readGoal(s.root, 'phase:MVP', { env: s.env, runner: w() }).epics.map((e) => [e.id, e.refs]), [['EP-a', ['app#1']]]);
+  } finally { s.done(); }
+});
+
+test('epics: links that cannot be read cover no platform item, and the note names the epics; an epic: goal is not affected', () => {
+  const s = product();
+  try {
+    readyEpic(s.root, 'EP-a');
+    link(s.root, 'EP-a', [1]);
+    writePhase(s.root, 'MVP', ['EP-a'], { numbers: [1] });
+    for (const e of ['EP-x', 'EP-y']) {
+      fs.mkdirSync(path.join(s.root, 'epics', e, '.sdlc'), { recursive: true });
+      fs.writeFileSync(path.join(s.root, 'epics', e, '.sdlc', 'issue-links.json'), '{ broken');
+    }
+    for (const goal of ['issues:app#1', 'phase:MVP']) {
+      const r = A.readGoal(s.root, goal, { env: s.env, runner: appIssues(1).runner });
+      assert.equal(r.ok, true, goal);
+      assert.deepEqual(r.epics, [], goal);
+      assert.equal(r.note, 'the issue links of EP-x, EP-y could not be read, so the plan guesses the stories of every item', goal);
+    }
+    const e = A.readGoal(s.root, 'epic:EP-a', { env: s.env, runner: world().runner });
+    assert.deepEqual(e.epics.map((x) => x.id), ['EP-a']);
+    assert.equal('note' in e, false);
+  } finally { s.done(); }
+});
+
+test('epics: a ready epic\'s story in a repo that is not connected refuses the plan; a not-ready one does not', () => {
+  const s = product();
+  try {
+    readyEpic(s.root, 'EP-w', { repos: ['app', 'web'] });
+    link(s.root, 'EP-w', [1]);
+    const before = tree(s.root);
+    const r = A.readGoal(s.root, 'issues:app#1', { env: s.env, runner: appIssues(1).runner });
+    assert.equal(r.code, 'YAD-AUTO-REPO');
+    assert.deepEqual([r.ref, r.repo], ['EP-w-S01', 'web']);
+    assert.equal(A.intakeLine(r), '✗ EP-w-S01 is in web, which is not connected. Connect it, or leave the item out.');
+    assert.deepEqual(tree(s.root), before);
+    stage(path.join(s.root, 'epics', 'EP-w'), 'shaping');
+    const ok = A.readGoal(s.root, 'issues:app#1', { env: s.env, runner: appIssues(1).runner });
+    assert.equal(ok.ok, true);
+    assert.deepEqual(ok.epics, []);
   } finally { s.done(); }
 });
