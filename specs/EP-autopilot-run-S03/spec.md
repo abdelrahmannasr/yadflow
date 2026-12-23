@@ -90,6 +90,7 @@ Words used below.
   - A value that is not a whole number, or a planned value of 0, fires (fail closed), as F2 does for S6.
   - A forecast of 0 fires too, as `the forecast <cost|time> cannot be read` (owner's decision, 2026-12-23):
     a firmer plan that forecasts nothing cannot be trusted. Reached still comes first, then cost before time.
+    When the planned value is 0 as well, the trigger names the plan: `the planned <cost|time> cannot be read`.
   - No caller is added. Full Autopilot (the next epic) calls it with `plan-firm.json`.
 - **R4 — S12 judges findings it is handed.**
   - New export `testRule(tests)` → the S12 hit, or null. `tests` is `diffrules`' `tests` answer (R9):

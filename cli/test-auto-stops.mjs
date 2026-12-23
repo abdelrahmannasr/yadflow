@@ -526,11 +526,17 @@ test('TC-18: a stop takes rules S1-S12, a unit, a reason word and choices; every
     assert.deepEqual(plain.choices, choices);
     assert.equal('unit' in plain, false);
     assert.equal('reason' in plain, false);
+    // A null unit or reason counts as not given: neither is written.
+    const nulls = R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-6', rule: 'S2', unit: null, reason: null, ...base }, { now: NOW });
+    assert.equal('unit' in nulls, false);
+    assert.equal('reason' in nulls, false);
+    assert.deepEqual(nulls.choices, choices);
     const before = fs.readFileSync(log(), 'utf8');
     const refused = [
       [{ reason: 'other text' }, /a stop's reason is not one of reviewer-unavailable, usage-unreadable, log-unreadable, session-alive, head-moved/],
       [{ rule: 'S13' }, /a stop needs rule S1-S12/],
       [{ rule: 'S0' }, /a stop needs rule S1-S12/],
+      [{ rule: 'W1' }, /a stop needs rule S1-S12/],
       [{ unit: 'EP-a-S01/engine/deploy' }, /a stop's unit is not a unit id/],
       [{ unit: '' }, /a stop's unit is not a unit id/],
       [{ choices: ['end'] }, /a stop's choices must be resume, skip, end/],
@@ -540,7 +546,7 @@ test('TC-18: a stop takes rules S1-S12, a unit, a reason word and choices; every
       assert.throws(() => R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-5', rule: 'S10', ...base, ...over }, { now: NOW }), re, JSON.stringify(over));
     }
     assert.equal(fs.readFileSync(log(), 'utf8'), before);
-    assert.deepEqual(R.readRunLog(T, 'G-x').map((r) => r.choices), [choices, choices, choices, choices]);
+    assert.deepEqual(R.readRunLog(T, 'G-x').map((r) => r.choices), [choices, choices, choices, choices, choices]);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
