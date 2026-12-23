@@ -2115,3 +2115,25 @@ test('#532: repeated cat stdin copies are charged before they exhaust the deadli
   assert.equal(v.allow, false);
   assert.doesNotMatch(v.message, /took too long/);
 });
+
+// gh and glab find their command words as cobra does: an option before them takes the next word as its value
+// unless written with `=`, so `gh pr -A x merge 5` merges (`-A` is merge's --author-email). And `-h` is help only
+// as an option: `gh pr merge 5 -t -h` merges, with the subject "-h". git's `--attr-source` takes the next word too.
+test('the guard reads an option before gh\'s, glab\'s or git\'s command words both ways, and -h only as an option', () => {
+  for (const line of ['gh pr -A x merge 5', 'gh pr --author-email x merge 5', 'gh pr --zzz x merge 5', 'gh pr --zzz x review 5 --approve', 'gh -Z x pr merge 5',
+    'glab mr -m x merge 1', 'glab mr --zzz x approve 1', 'gh api -p x repos/o/r/pulls/1/merge -X PUT',
+    'gh pr merge 5 -t -h', 'gh pr merge 5 --subject --help', 'glab mr merge 1 -m -h',
+    'git --attr-source x push --force', 'git --attr-source x commit --no-verify -m y',
+    // Review: an option the guard does not know may take `-h` as its value; an `-X` that is another option's value.
+    'gh pr merge 5 -A -h', 'gh pr merge 5 -A --help', 'glab mr merge 1 --squash-message -h', 'gh api -X PUT repos/o/r/pulls/1/merge -p -h', 'glab mr approve 1 -s -h',
+    'gh api repos/o/r/pulls/1/merge --template -X -X PUT', 'gh api repos/o/r/pulls/1/merge -t -X --method PUT',
+    'git --shallow-file x push --force', 'git --shallow-file x commit -n -m y',
+    'git --config-env core.hooksPath=V commit -m x', 'git --config-env=core.hooksPath=V commit -m x', 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/tmp git commit -m x']) {
+    assert.equal(agentGuardDecision(line).allow, false, line);
+  }
+  // Still allowed: help, reads, a value written with `=`, and a word that only looks like a command.
+  for (const line of ['gh pr merge --help', 'gh pr merge -h', 'gh pr view 5', 'gh pr list -A me', 'gh pr list --label merge', 'gh pr merge 5 --disable-auto',
+    'gh --repo=o/r pr view 5', 'git --attr-source=x status', 'git --attr-source x status']) {
+    assert.equal(agentGuardDecision(line).allow, true, line);
+  }
+});
