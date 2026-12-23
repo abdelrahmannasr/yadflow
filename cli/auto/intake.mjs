@@ -76,8 +76,10 @@ const refusal = (code, message, hint, extra = {}) => ({ ok: false, code, message
 // The terminal line of a refusal, as the design writes it.
 export const intakeLine = (r) => `✗ ${r.message}`;
 
-const repoRefusal = (ref, repo) => refusal('YAD-AUTO-REPO',
-  repo ? `${said(ref)} is in ${said(repo)}, which is not connected. Connect it, or leave the item out.` : `${said(ref)} names no repo. Name its repo, or leave the item out.`,
+// `by`: the goal item that takes a ready epic, named after a story of that epic (` (taken by app#1)`).
+const takenBy = (by) => (by ? ` (taken by ${said(by)})` : '');
+const repoRefusal = (ref, repo, by = null) => refusal('YAD-AUTO-REPO',
+  repo ? `${said(ref)}${takenBy(by)} is in ${said(repo)}, which is not connected. Connect it, or leave the item out.` : `${said(ref)}${takenBy(by)} names no repo. Name its repo, or leave the item out.`,
   repo ? 'connect the repo with the yad-connect-repos skill (`yad repo add`), or plan the goal without this item' : 'add the story\'s `repos:` in its frontmatter, or plan the goal without it',
   { ref: said(ref), repo: repo ? said(repo) : null });
 
@@ -210,8 +212,9 @@ const laneRef = (id, repo, repos) => (repos.length > 1 ? `${id}@${repo}` : id);
 // An epic's stories still to build (not `status: shipped`, not retired), each `{ f, fm, id, repos }`, or a
 // refusal: a story in a repo that is not connected or in none (YAD-AUTO-REPO, every story checked first), then
 // a story id yadflow cannot use (YAD-AUTO-SOURCE). The one reader of an epic's stories for `epic:` items and
-// for a ready epic's lanes, so the two can never disagree.
-function storiesToBuild(ctx, dir, epic) {
+// for a ready epic's lanes, so the two can never disagree. `by` is the goal item that takes the epic, named in
+// a refusal of a platform goal (Owner decision 22), so the person sees which item they typed brought it in.
+function storiesToBuild(ctx, dir, epic, by = null) {
   const storiesDir = path.join(dir, 'stories');
   let files = [];
   try { files = fs.readdirSync(storiesDir).filter((f) => f.endsWith('.md')).sort(); } catch { /* no stories folder: no stories */ }
@@ -228,12 +231,12 @@ function storiesToBuild(ctx, dir, epic) {
   // The refusal order of the whole intake: every story's repos first (YAD-AUTO-REPO), then the ids (SOURCE).
   for (const st of stories) {
     const ref = st.safe ? st.id : `the story file ${st.f}`;
-    if (!st.repos.length) return repoRefusal(ref, null);
+    if (!st.repos.length) return repoRefusal(ref, null, by);
     const away = st.repos.find((r) => !sourceOf(ctx, r));
-    if (away) return repoRefusal(ref, away);
+    if (away) return repoRefusal(ref, away, by);
   }
   const bad = stories.find((st) => !st.safe);
-  if (bad) return sourceRefusal(`the story file ${said(bad.f)} of ${epic} has an id yadflow cannot use`);
+  if (bad) return sourceRefusal(`the story file ${said(bad.f)} of ${epic}${takenBy(by)} has an id yadflow cannot use`);
   return { ok: true, stories };
 }
 
@@ -276,25 +279,29 @@ function phaseItems(ctx, g, _goal, root) {
 // to build, sorted by story id then repo. A lane is still to build unless its story is shipped or retired, or
 // the epic's build-state marks it shipped or skipped. A ready epic with no lane left adds nothing, as a shipped
 // one: the model refuses an epic with no stories. Only ids, refs and repo names go in: no text anyone typed.
+// `covered` is every covered item's ref, in the items' order (Owner decision 21): an item in it that is in no
+// epic's `refs` is already built, and adds no work.
 //
 // `takes` is each item's epics, in the items' order: `[{ ref, epics }]`. `laneOf(id, repo, repos, refs)` is the
 // item that names a lane. A ready epic's story in a repo that is not connected refuses (YAD-AUTO-REPO, Owner
 // decision 19), as `epicItems` does.
-function readyEpics(ctx, root, takes, laneOf) {
+function readyEpics(ctx, root, takes, laneOf, { by = false } = {}) {
   const stages = new Map();
   const stageOf = (epic) => {
     if (!stages.has(epic)) stages.set(epic, isValidEpicId(epic) ? epicStage(root, epic) : null);
     return stages.get(epic);
   };
   const refs = new Map();
+  const covered = [];
   for (const { ref, epics } of takes) {
     if (!epics.length || !epics.every((e) => ['in-build', 'shipped'].includes(stageOf(e)))) continue;
+    covered.push(ref);
     for (const e of epics) if (stageOf(e) === 'in-build') refs.set(e, [...(refs.get(e) ?? []), ref]);
   }
   const out = [];
   for (const id of [...refs.keys()].sort(cmp)) {
     const dir = epicRoot(root, id);
-    const read = storiesToBuild(ctx, dir, id);
+    const read = storiesToBuild(ctx, dir, id, by ? refs.get(id)[0] : null);
     if (!read.ok) return read;
     let builds = [];
     try { builds = buildNextActions(loadLedger(dir).buildStates); } catch { /* its stage was read from this ledger */ }
@@ -303,7 +310,7 @@ function readyEpics(ctx, root, takes, laneOf) {
       .sort((a, b) => cmp(a.id, b.id) || cmp(a.repo, b.repo));
     if (stories.length) out.push({ id, refs: refs.get(id), stories });
   }
-  return { ok: true, epics: out };
+  return { ok: true, epics: out, covered };
 }
 
 // The epics each item takes. An `epic:` goal: the named epic, for every item, and no link is read. A platform
@@ -313,12 +320,12 @@ function goalEpics(ctx, g, root, items, byRef) {
   if (g.form === 'epic') return readyEpics(ctx, root, items.map((i) => ({ ref: i.ref, epics: [g.epic] })), (id, r, repos) => laneRef(id, r, repos));
   let links;
   try { links = allLinks(root); } catch { links = { byItem: new Map(), unreadable: ['the Product'] }; }
-  if (links.unreadable.length) return { ok: true, epics: [], note: `the issue links of ${links.unreadable.join(', ')} could not be read, so the plan guesses the stories of every item` };
+  if (links.unreadable.length) return { ok: true, epics: [], covered: [], note: `the issue links of ${links.unreadable.join(', ')} could not be read, so the plan guesses the stories of every item` };
   const takes = items.map((i) => {
     const got = byRef.get(i.ref);
     return { ref: i.ref, epics: [...new Set([...got.keys.flatMap((k) => links.byItem.get(k) ?? []), ...got.epics])].sort(cmp) };
   });
-  return readyEpics(ctx, root, takes, (_id, _r, _repos, refs) => refs[0]);
+  return readyEpics(ctx, root, takes, (_id, _r, _repos, refs) => refs[0], { by: true });
 }
 
 // ---- the goal ---------------------------------------------------------------------------------------
@@ -337,9 +344,10 @@ const READERS = {
   items: (ctx, g) => platformItems(ctx, g.refs, 'items'),
 };
 
-// `{ ok:true, source, items, unclear, epics[, note] }` or a refusal `{ ok:false, code, message, hint, … }`.
-// `epics` is the ready epics the goal takes (R10, `readyEpics`); `note`, only when the issue links could not be
-// read, is the line `plan` prints as a warning. `env` and `runner` are for tests; the CLI passes neither.
+// `{ ok:true, source, items, unclear, epics, covered[, note] }` or a refusal `{ ok:false, code, message, hint, … }`.
+// `epics` is the ready epics the goal takes and `covered` the items they cover (R10, `readyEpics`); `note`, only
+// when the issue links could not be read, is the line `plan` prints as a warning. The epics are read after the
+// size check, so a goal too large is refused before any ledger is read. `env` and `runner` are for tests; the CLI passes neither.
 export function readGoal(root, goal, { env = process.env, runner = run } = {}) {
   const g = parseGoal(goal);
   if (!g) return refusal(null, `"${said(goal)}" is not a goal yadflow can read`, FORMS_HINT);
@@ -357,10 +365,10 @@ export function readGoal(root, goal, { env = process.env, runner = run } = {}) {
   }
   const seen = new Set();
   const items = read.items.sort(byOrder).filter((i) => !seen.has(i.ref) && seen.add(i.ref)).map(({ order: _order, key: _key, epic: _epic, ...i }) => i);
+  if (items.length > MAX_GOAL_ITEMS) return tooLarge(items);
   const taken = goalEpics(ctx, g, root, items, byRef);
   if (!taken.ok) return taken;
-  if (items.length > MAX_GOAL_ITEMS) return tooLarge(items);
-  return { ok: true, source: String(goal).trim(), items, unclear: items.filter((i) => i.unclear).map((i) => i.ref), epics: taken.epics, ...(taken.note ? { note: taken.note } : {}) };
+  return { ok: true, source: String(goal).trim(), items, unclear: items.filter((i) => i.unclear).map((i) => i.ref), epics: taken.epics, covered: taken.covered, ...(taken.note ? { note: taken.note } : {}) };
 }
 
 // ---- who wrote each item (EP-autopilot-run-S05 R3) ---------------------------------------------------
