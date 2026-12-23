@@ -28,7 +28,16 @@ const RISK_TAGS = new Set(['auth', 'payments', 'pii']);
 // The preflight's conditions, in the order a refusal lists them (S8).
 export const PRECONDITIONS = Object.freeze(['checks-required', 'main-protected', 'no-p0', 'not-stopped', 'lock-on']);
 
-const KINDS = Object.freeze(['command', 'path', 'usage', 'precondition']);
+// S10 (EP-autopilot-run-S03 R2, architecture AD4): the checks that the guard hook is really on for a session, in
+// the order a trigger lists them. The checks themselves are built in S06 (`integrity.mjs`); S06 may rename an id
+// only by changing this list and its test.
+export const INTEGRITY_CHECKS = Object.freeze(['hook-configured', 'hooks-enabled', 'guard-unchanged', 'version-tested', 'hook-timeout', 'no-add-ons']);
+// S11 (R3, AD15): a firmer plan's forecast at 2× the chosen plan.
+export const FORECAST_PERMILLE = 2000;
+// S12 (R4): the longest trigger, the run log's TRIGGER_MAX (record.mjs). Kept here, as this table imports nothing.
+export const S12_TRIGGER_MAX = 200;
+
+const KINDS = Object.freeze(['command', 'path', 'usage', 'precondition', 'integrity', 'forecast', 'diff']);
 const isInt = (v) => Number.isSafeInteger(v) && v >= 0;
 const lastPart = (p) => String(p).replace(/["']/g, '').replace(/\/+$/, '').split('/').pop();
 
@@ -336,6 +345,72 @@ function s8(input) {
   return failed.length ? { trigger: failed.join(', '), failed } : null;
 }
 
+// ---- the integrity test (input: { kind: 'integrity', facts: { <check id>: true|false } }) --------------
+
+// S10 fires on each check of the list that is not `true` (a missing one too), and on any other key that is not
+// `true`. Such a key is never written into the trigger: it says `an unknown check`, once.
+function s10(input) {
+  if (input.kind !== 'integrity') return null;
+  const facts = input.facts && typeof input.facts === 'object' && !Array.isArray(input.facts) ? input.facts : {};
+  const failed = INTEGRITY_CHECKS.filter((c) => !Object.hasOwn(facts, c) || facts[c] !== true);
+  const unknown = Object.keys(facts).some((k) => !INTEGRITY_CHECKS.includes(k) && facts[k] !== true);
+  if (!failed.length && !unknown) return null;
+  return { trigger: [...failed, ...(unknown ? ['an unknown check'] : [])].join(', '), failed };
+}
+
+// ---- the forecast test (input: { kind: 'forecast', planned, forecast }) ---------------------------------
+
+// S11, in S6's order: cost reached, then time reached, then a value that cannot be read (fail closed).
+function s11(input) {
+  if (input.kind !== 'forecast') return null;
+  const cost = atLeast(input.forecast?.costMicroUsd, input.planned?.costMicroUsd, FORECAST_PERMILLE);
+  const time = atLeast(input.forecast?.timeMin, input.planned?.timeMin, FORECAST_PERMILLE);
+  if (cost === 'yes') return fired('forecast cost at 2× the plan');
+  if (time === 'yes') return fired('forecast time at 2× the plan');
+  const side = (a) => (a === 'measured' ? 'forecast' : a);
+  return judged(side(cost), 'cost', '') ?? judged(side(time), 'time', '');
+}
+
+// ---- the diff test (input: { kind: 'diff', tests: diffrules' { readable, style, findings } }) -----------
+
+// S12 fires, whatever the style, when the tests answer cannot be read; else on any finding. Each finding carries
+// its own `text` (counts, fixed words and paths, never a line of the diff). A finding with no text is not dropped:
+// it fires as "cannot be read", as does a text with a control character. `findings` is only filled for a known style, so an unknown style answers null here;
+// "unknown" is carried by diffrules' `tests.answer`, never by this null.
+const UNREADABLE_TESTS = 'the diff or its inputs cannot be read';
+const hasControl = (x) => [...x].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+function s12(input) {
+  if (input.kind !== 'diff') return null;
+  const t = input.tests;
+  if (!t || typeof t !== 'object' || Array.isArray(t) || t.readable !== true || !Array.isArray(t.findings)) return fired(UNREADABLE_TESTS);
+  if (!t.findings.length) return null;
+  // Every index, a hole too (`every` and `map` skip holes).
+  const texts = [];
+  for (let i = 0; i < t.findings.length; i++) {
+    const f = t.findings[i];
+    if (!f || typeof f !== 'object' || typeof f.text !== 'string' || !f.text.length || hasControl(f.text)) return fired(UNREADABLE_TESTS);
+    texts.push(f.text);
+  }
+  return fired(testsTrigger(texts));
+}
+// The findings' texts joined with `; `, at most S12_TRIGGER_MAX characters. More than one starts `<n> findings: `.
+// Whole texts are added while they fit with room for `; and <m> more`, so no text is cut in half.
+function testsTrigger(texts) {
+  const n = texts.length;
+  if (n === 1 && texts[0].length <= S12_TRIGGER_MAX) return texts[0];
+  const head = `${n} finding${n === 1 ? '' : 's'}: `;
+  const kept = [];
+  for (const x of texts) {
+    const rest = n - kept.length - 1;
+    const line = head + [...kept, x].join('; ') + (rest ? `; and ${rest} more` : '');
+    if (line.length > S12_TRIGGER_MAX) break;
+    kept.push(x);
+  }
+  // Not even the first text fits: the count alone.
+  if (!kept.length) return `${n} finding${n === 1 ? '' : 's'}, too long to show`;
+  return head + kept.join('; ') + (kept.length < n ? `; and ${n - kept.length} more` : '');
+}
+
 const rule = (id, kinds, name, effect, test) => Object.freeze({ id, kind: kinds[0], kinds: Object.freeze(kinds), name, effect, test });
 
 export const RULES = Object.freeze([
@@ -348,6 +423,9 @@ export const RULES = Object.freeze([
   rule('S7', ['usage'], 'unresolvable halt', 'stop', s7),
   rule('S8', ['precondition'], 'preconditions', 'stop', s8),
   rule('S9', ['command'], 'hotfix or gate skip', 'stop', s9),
+  rule('S10', ['integrity'], 'session integrity', 'stop', s10),
+  rule('S11', ['forecast'], 'forecast at 2×', 'stop', s11),
+  rule('S12', ['diff'], 'tests weakened', 'stop', s12),
   rule('W1', ['usage'], 'cost at the plan', 'warning', w1),
   rule('W2', ['usage'], 'time at the plan', 'warning', w2),
   rule('W3', ['usage'], 'plan window at 80%', 'warning', w3),
@@ -380,6 +458,15 @@ export const pathRules = (input = {}) => evaluate('path', input);
 export const usageRules = (input = {}) => evaluate('usage', input);
 // S8 on the preflight's facts: the fired rule (with `failed`, the conditions not met), or null.
 export const preconditionRule = (facts = {}) => evaluate('precondition', { facts })[0] ?? null;
+// S10 on a session's integrity facts (`{ <check id>: true|false }`): the fired rule (with `failed`), or null.
+export const integrityRule = (facts = {}) => evaluate('integrity', { facts })[0] ?? null;
+// S11 on the chosen plan and a firmer plan's forecast, each `{ costMicroUsd, timeMin }`: the fired rule, or null.
+export const forecastRule = (input) => {
+  const { planned, forecast } = input && typeof input === 'object' ? input : {};
+  return evaluate('forecast', { planned, forecast })[0] ?? null;
+};
+// S12 on diffrules' `tests` answer: the fired rule, or null.
+export const testRule = (tests) => evaluate('diff', { tests })[0] ?? null;
 
 // A unit id: `<story-id>/<repo>/<step>` (contract: Unit ids).
 const UNIT_STEPS = ['spec', 'tasks', 'implement', 'checks', 'pr', 'review', 'merge'];
