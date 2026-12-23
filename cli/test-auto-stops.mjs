@@ -340,6 +340,12 @@ test('TC-22b: S11 at 2× the chosen plan — cost first, then time; a value that
   assert.equal(S.forecastRule().trigger, 'the forecast cost cannot be read');
   // Just below 2×: quiet.
   assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 8_399_999, timeMin: 379 } }), null);
+  // A forecast of 0 fires as not readable (owner's decision); reached still comes first, and cost before time.
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 0, timeMin: 200 } }).trigger, 'the forecast cost cannot be read');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 1, timeMin: 0 } }).trigger, 'the forecast time cannot be read');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 0, timeMin: 0 } }).trigger, 'the forecast cost cannot be read');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 0, timeMin: 380 } }).trigger, 'forecast time at 2× the plan');
+  assert.equal(S.forecastRule({ planned: { costMicroUsd: 0, timeMin: 190 }, forecast: { costMicroUsd: 0, timeMin: 1 } }).trigger, 'the planned cost cannot be read');
   // A negative number, NaN or a string cannot be read; a null or non-object argument fires the same way.
   for (const v of [-1, NaN, '8400000']) {
     assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: v, timeMin: 200 } }).trigger, 'the forecast cost cannot be read', String(v));
