@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { classify, readAllowList } from './agent-rules.mjs';
 import { VALUE_FLAGS, LIST_FLAGS } from './argv-flags.mjs';
 import { PROJECT_FILES } from './manifest.mjs';
-import { commandStops, isSecretFile, maskTrigger, ruleById } from './auto/stops.mjs';
+import { SELF_NAMES, commandStops, isSecretFile, maskTrigger, pathRules, ruleById } from './auto/stops.mjs';
 
 // A heredoc's `<<` and its end word: bare (`EOF`), quoted (`'EOF'`, `"EOF"`, `E"OF"`) or escaped (`\EOF`). Any
 // quote or `\` in the word makes the text plain text, as bash reads it: nothing in it runs. The word is every
@@ -128,6 +128,9 @@ export function shellParts(rawLine, mode = {}) {
   Object.defineProperty(parts, 'reads', { value: [] });
   Object.defineProperty(parts, 'pipedWrites', { value: [] });
   Object.defineProperty(parts, 'groups', { value: [] });
+  // R11 (EP-autopilot-run-S02): every file a redirect on the line writes, whatever its fd, a word built at run time
+  // included (`2> f`, `> "$(git rev-parse --git-dir)/hooks/x"`, `( … ) > f`), for the S5 test in a run only.
+  Object.defineProperty(parts, 'redirectWrites', { value: [] });
   const braceGroups = [];
   let closedGroup = null;
   let partSubst = null;
@@ -180,6 +183,7 @@ export function shellParts(rawLine, mode = {}) {
         if (afterDup?.write) {
           const wd = words[words.length - 1];
           if (!/[$`]/.test(word) && !DEVICE.test(wd)) (partWrites ??= []).push({ target: wd, append: false });
+          if (!DEVICE.test(wd)) parts.redirectWrites.push(wd);
         }
         if (wordBraced) (partBraced ??= new Map()).set(words.length - 1, word);
         if (kept !== null) (partPosix ??= new Map()).set(words.length - 1, kept);
@@ -190,7 +194,10 @@ export function shellParts(rawLine, mode = {}) {
         if (!DEVICE.test(target)) {
           if (redirect.op === '<') (partReads ??= []).push(target);
           else if (redirect.op !== '<>' && (redirect.fd === '' || redirect.fd === '1')) (partWrites ??= []).push({ target, append: redirect.op.endsWith('>>') });
+          if (redirect.op !== '<') parts.redirectWrites.push(target);
         }
+      } else if (redirect && redirect.op !== '<') {
+        parts.redirectWrites.push(word);
       }
     }
     wordBraced = false;
@@ -1530,6 +1537,40 @@ export function commandView(part) {
 // A redirect into or out of a secret file (`> .env`, `< id.key`), in a run: S4.
 const SECRET_REDIRECT = /(?:<|>|>>|>\||&>)\s*["']?(?:\S*\/)?(?:\.env(?:\.[^\s;|&)'"]*)?|[^\s;|&)'"/]*\.(?:pem|key)|secrets[^\s;|&)'"/]*)(?=$|[\s;|&)'"])/i;
 const TRIGGER_MAX = 200;
+// R11: a write target that is a `.git` folder or one of S5's paths. The guard does not know the folder a line runs
+// in, so the target is judged at each of its folder boundaries (`/w/.claude/x`, `$(git rev-parse --show-toplevel)/checks/x`,
+// `cli/../.claude/x`), as written and in lower case: the safe side, so `src/hooks/x` counts too. A name with a glob
+// counts as each S5 name (or `.git`) it could match, since a shell expands it (`.gi?/config`). Linear in the parts:
+// S5's paths are at most two names deep, so three names from each boundary are enough.
+const SELF_GLOB_NAMES = ['.git', ...SELF_NAMES];
+function selfNameOptions(seg) {
+  const low = seg.toLowerCase();
+  if (!/[*?[]/.test(low)) return low === seg ? [seg] : [seg, low];
+  let re;
+  try { re = new RegExp(`^${low.replace(/[\\^$.+(){}|]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i'); } catch { return SELF_GLOB_NAMES; }
+  // CODEOWNERS is matched as written, so it is offered in capitals too.
+  const hits = SELF_GLOB_NAMES.filter((x) => re.test(x)).flatMap((x) => (x === 'codeowners' ? [x, 'CODEOWNERS'] : [x]));
+  return hits.length ? hits : [low];
+}
+function isSelfWord(x) {
+  if (typeof x !== 'string' || !x) return false;
+  const segs = [];
+  for (const seg of x.replace(/["'\\]/g, '').split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') { segs.pop(); continue; }
+    segs.push(seg);
+  }
+  const opts = segs.map(selfNameOptions);
+  if (opts.some((o) => o.some((n) => n.toLowerCase() === '.git'))) return true;
+  for (let i = 0; i < opts.length; i++) {
+    let tails = [''];
+    for (let k = i; k < Math.min(i + 3, opts.length); k++) {
+      tails = tails.flatMap((t) => opts[k].map((o) => (t ? `${t}/${o}` : o)));
+      if (pathRules({ paths: tails }).some((h) => h.id === 'S5')) return true;
+    }
+  }
+  return false;
+}
 function runStop(hit, text) {
   // The owner's decision (2026-12-16): an S4 trigger holds only the program names, never an argument or value.
   // `exact`: the rule's own words are the trigger (a push whose target is not known).
@@ -2094,6 +2135,9 @@ function judgeParts(parts, depth, mode) {
   for (const p of parts.pipedWrites) { if (!pipedWrites.has(p.after)) pipedWrites.set(p.after, []); for (const wr of p.writes) pipedWrites.get(p.after).push(wr); }
   let before = [];
   let walked = 0;
+  const selfWrite = guardRun ? parts.redirectWrites.find(isSelfWord) : undefined;
+  // A line of redirects only (`> .git/config`) has no part for the loop below to reach.
+  if (selfWrite && !parts.length) return runStop({ id: 'S5', name: ruleById('S5').name, trigger: `a shell write into ${selfWrite.slice(0, 120)}`, exact: true }, selfWrite);
   for (let n = 0; n < parts.length; n++) {
     const part = parts[n];
     // Every way the shell may read this part's words (#495): as written; with a command word that expands
@@ -2239,6 +2283,10 @@ function judgeParts(parts, depth, mode) {
     if (guardRun && [...(parts.writes[n] ?? []).map((wr) => wr.target), ...(parts.reads[n] ?? [])].some((x) => typeof x === 'string' && isSecretFile(x))) {
       return runStop({ id: 'S4', name: ruleById('S4').name, trigger: 'a redirect into or from a secret file' }, w.join(' '));
     }
+    // EP-autopilot-run-S02 R11: in a run, a redirect into Autopilot's own safeguards (S5's paths) or into a `.git`
+    // folder is an S5 stop: every redirect on the line (a part's own write targets are among them), found once per
+    // line. The trigger names the target only, never what was written.
+    if (selfWrite) return runStop({ id: 'S5', name: ruleById('S5').name, trigger: `a shell write into ${selfWrite.slice(0, 120)}`, exact: true }, selfWrite);
     // What this part prints or is fed, for a shell later on the line: as written, with the backslashes double
     // quotes keep (#498 review: `echo "\\'; …" | bash`), and with each `$(…)` read for what it prints.
     // `cat` and `tee` print what they read from a pipe or a `<` file too.

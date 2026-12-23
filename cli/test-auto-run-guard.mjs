@@ -119,7 +119,7 @@ test('TC-10: an edit inside the worktree passes; an S5 path or a path in .git is
     assert.equal((await s.verdict(edit(path.join(s.engine, 'dang-s5'), s.engine, 'Write'))).verdict.stop?.rule, 'S5', 'a dangling link to a new S5 file');
     fs.symlinkSync('.git', path.join(s.engine, 'g'));
     assert.equal((await s.verdict(edit(path.join(s.engine, 'g/config'), s.engine))).verdict.stop?.rule, 'S5', 'a link to .git');
-    for (const p of ['cli/hook.mjs', 'cli/agent-guard.mjs', 'cli/auto/run.mjs', '.github/workflows/ci.yml', 'checks/spec-link.sh', 'hooks/agent-guard.mjs', '.claude/settings.json', 'CLI/Hook.mjs', '.git/hooks/pre-commit', '.git/config', 'sub/.git/HEAD', '.GIT/config']) {
+    for (const p of ['cli/hook.mjs', 'cli/agent-guard.mjs', 'cli/auto/run.mjs', '.github/workflows/ci.yml', 'checks/spec-link.sh', 'hooks/agent-guard.mjs', '.claude/settings.json', '.claude/hooks.json', '.Claude/agents/x.md', 'CLI/Hook.mjs', '.git/hooks/pre-commit', '.git/config', 'sub/.git/HEAD', '.GIT/config']) {
       const { verdict } = await s.verdict(edit(path.join(s.engine, p), s.engine));
       assert.equal(verdict.allow, false, p);
       assert.equal(verdict.stop?.rule, 'S5', p);
@@ -294,10 +294,11 @@ test('realTarget: each part is followed through its links, as the system does', 
 
 const G = await import('./agent-guard.mjs');
 const CTX = { goalId: 'G-x', runId: 'r1', product: '/p', productFound: true, repo: 'engine', branch: 'feat/x', pushed: true, defaultBranch: 'main', defaultBranches: { engine: 'main', Product: 'main' } };
-const inRun = (line) => {
-  const was = G.setGuardRun(CTX);
+const inRunWith = (ctx, line) => {
+  const was = G.setGuardRun(ctx);
   try { return G.agentGuardDecision(line); } finally { G.setGuardRun(was); }
 };
+const inRun = (line) => inRunWith(CTX, line);
 // A refusal: not allowed, and no stop record.
 const refusedOnly = (line) => {
   const v = inRun(line);
@@ -325,7 +326,10 @@ test('TC-08: with the marker set, `git push origin x` is refused with the lock o
 test('TC-09, TC-11, TC-12: in a run the outward acts are refused, and `yad auto stop --reason x` passes', async () => {
   const s = runSandbox();
   try {
-    for (const c of ['git commit -m x', 'git push', 'gh pr merge 1', 'gh pr create', 'glab mr merge 1', 'yad build step EP-x-S01 --repo engine implement done', 'yad checkpoint',
+    // On a task branch: a bare push is refused, not stopped. A PR merge, or a push on the default branch, is an S2
+    // stop (R7, TC-13 below).
+    g(s.engine, 'switch', '-q', '-c', 'feat/x');
+    for (const c of ['git commit -m x', 'git push', 'gh pr create', 'yad build step EP-x-S01 --repo engine implement done', 'yad checkpoint',
       'yad auto plan G-x', 'yad auto calibrate', 'yad auto choose G-x autopilot', 'yad auto run G-x', 'yad auto resume G-x', 'yad auto stop --clear',
       "yad build step EP-x-S01 --repo engine implement done --actor '{\"kind\":\"agent\"}'"]) {
       const { verdict } = await s.verdict(bash(c, s.engine));
@@ -430,4 +434,86 @@ test('TC-17: `auto run` and `auto resume` are human-only and hidden; the guard r
     refusedOnly(line);
   }
   assert.equal(G.agentGuardDecision('yad auto run --help').allow, true);
+});
+
+// ---- R7 / TC-13: S2 covers every default branch in a run -------------------------------------------------------
+
+test('TC-13: in a run, a push to main of the Product, engine or the site, or to engine release, is an S2 stop', async () => {
+  const s = runSandbox();
+  try {
+    const site = path.join(s.T, 'site');
+    fs.mkdirSync(site);
+    g(site, 'init', '-q', '-b', 'main');
+    g(site, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x');
+    fs.writeFileSync(path.join(s.product, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'engine', path: '../engine', default_branch: 'main' }, { name: 'yadflow-site', path: '../site' }] }));
+    for (const d of [s.product, s.engine, site]) g(d, 'switch', '-q', '-c', 'feat/x');
+    const stops = [['git push origin main', s.product], ['git push origin main', s.engine], ['git push origin main', site], ['git push origin release', s.engine],
+      ['git push origin HEAD:main', s.product], ['gh pr merge 3 --squash', s.engine], ['gh pr merge 3', s.product], ['glab mr merge 3', site]];
+    for (const [c, cwd] of stops) {
+      const { verdict, ctx } = await s.verdict(bash(c, cwd));
+      assert.equal(verdict.allow, false, `${c} in ${path.basename(cwd)}`);
+      assert.equal(verdict.stop?.rule, 'S2', `${c} in ${path.basename(cwd)}`);
+      assert.deepEqual(ctx.defaultBranches, { engine: 'main', 'yadflow-site': 'main', Product: 'main' });
+    }
+    // On the default branch, a bare push is one too.
+    g(s.engine, 'switch', '-q', 'main');
+    assert.equal((await s.verdict(bash('git push', s.engine))).verdict.stop?.rule, 'S2');
+    // A task branch is not a deploy branch: refused in a run (R8), with no stop.
+    const feat = await s.verdict(bash('git push origin feat/x', s.product));
+    assert.equal(feat.verdict.allow, false);
+    assert.equal(feat.verdict.stop, undefined);
+  } finally { s.done(); }
+});
+
+test('R7: S2 reads each repo\'s default branch from defaultBranches; a repo the map does not name is judged on the safe side', () => {
+  const at = (line, ctx) => inRunWith(ctx, line);
+  const base = { goalId: 'G-x', runId: 'r1', product: '/p', productFound: true, branch: 'feat/x', pushed: true };
+  const map = { engine: 'Trunk', Product: 'prod' };
+  // The map's names, in any case; never the context's single `defaultBranch`.
+  assert.equal(at('git push origin trunk', { ...base, repo: 'engine', defaultBranch: 'other', defaultBranches: map }).stop?.rule, 'S2');
+  assert.equal(at('git push origin prod', { ...base, repo: 'Product', defaultBranch: 'main', defaultBranches: map }).stop?.rule, 'S2');
+  assert.equal(at('git push origin other', { ...base, repo: 'engine', defaultBranch: 'other', defaultBranches: map }).stop, undefined);
+  // `main` of engine is no longer a deploy branch here: engine's default is trunk.
+  assert.equal(at('git push origin main', { ...base, repo: 'engine', defaultBranches: map }).stop, undefined);
+  // A repo the map does not name, no repo, or a command aimed elsewhere: every default branch, every deploy branch, and main.
+  for (const ctx of [{ ...base, repo: 'docs', defaultBranches: map }, { ...base, repo: null, defaultBranches: map }]) {
+    for (const b of ['main', 'trunk', 'prod', 'release', 'next']) assert.equal(at(`git push origin ${b}`, ctx).stop?.rule, 'S2', `${ctx.repo} ${b}`);
+    assert.equal(at('gh pr merge 3', ctx).stop?.rule, 'S2');
+  }
+  assert.equal(at('gh pr merge 3 --repo o/docs', { ...base, repo: 'engine', defaultBranches: { engine: 'trunk' } }).stop?.rule, 'S2');
+});
+
+// ---- R11: a shell write into the safeguards or .git is an S5 stop ------------------------------------------------
+
+test('R11: in a run, a redirect into an S5 path or a .git folder is an S5 stop, whatever its fd or spelling', async () => {
+  for (const line of ['echo x > .claude/hooks.json', 'echo x >> .git/hooks/pre-commit', 'echo x > .GIT/config', 'echo x > .Claude/hooks.json', 'echo x 2> .git/x',
+    'echo x &> checks/spec-link.sh', '(echo x) > .github/workflows/ci.yml', '{ echo x; } > cli/auto/run.mjs', 'echo x > cli/../.claude/x', 'echo x > /w/repo/.git/hooks/x',
+    'echo x > "$(git rev-parse --show-toplevel)/checks/x.sh"', 'echo x > "$(git rev-parse --git-dir)/hooks/pre-push"', 'echo x > `pwd`/hooks/x', 'cat > .claude/x <<E\ny\nE',
+    'git commit -m x; echo x > .git/hooks/pre-commit', "bash -c 'echo x > .claude/hooks.json'", 'echo x > CODEOWNERS',
+    // A line of redirects only, and a glob the shell expands to a safeguard.
+    '> .git/config', '>> .claude/settings.json', '>.git/x 2>&1', '> .git/config &', '(> .git/config)',
+    'echo x > .gi?/config', 'echo x > .gi[t]/config', 'echo x > .gi*/config', 'echo x > .cl?ude/settings.json', 'echo x > .github/work*/ci.yml']) {
+    const v = inRun(line);
+    assert.equal(v.allow, false, line);
+    assert.equal(v.stop?.rule, 'S5', line);
+    assert.match(v.stop.trigger, /^a shell write into /, line);
+  }
+  // The trigger names the target, never what was written.
+  assert.doesNotMatch(inRun('echo "$TOKEN" > .git/hooks/x').stop.trigger, /TOKEN/);
+  // Not a safeguard: passes.
+  for (const line of ['echo x > notes.md', 'echo x > .gitignore', 'echo x > .github/ISSUE_TEMPLATE/x.md', 'ls > /dev/null 2>&1', 'git status 2>&1', 'cat < .git/config', 'echo x > $f', 'echo x > *.md', 'echo x > src/*.js', '> out.txt']) {
+    assert.equal(inRun(line).allow, true, line);
+  }
+  // Linear in the target's parts: a long path is judged well inside the time budget.
+  const t0 = Date.now();
+  assert.equal(inRun(`echo x > ${'a/'.repeat(40000)}x`).allow, true);
+  assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`);
+  // Through the hook, from the worktree.
+  const s = runSandbox();
+  try {
+    const { verdict } = await s.verdict(bash('echo x > .claude/hooks.json', s.engine));
+    assert.equal(verdict.stop?.rule, 'S5');
+  } finally { s.done(); }
+  // Outside a run: unchanged.
+  for (const line of ['echo x > .claude/hooks.json', 'echo x > .git/hooks/pre-commit', 'echo x 2> checks/x']) assert.equal(G.agentGuardDecision(line).allow, true, line);
 });
