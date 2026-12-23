@@ -1024,7 +1024,9 @@ export function yadWords(args) {
 }
 
 // The git subcommand and its arguments, past git's own options (`-C <dir>`, `-c <k=v>`, `--git-dir <dir>`, …).
-const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+// `--attr-source <tree-ish>` (git 2.40) and `--shallow-file <file>` take their value as the next word too:
+// `git --attr-source x push --force`.
+const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source', '--shallow-file']);
 function gitArgs(words) {
   const w = stripPrefix(words);
   if (!w.length || programOf(w[0]) !== 'git') return null;
@@ -1063,8 +1065,13 @@ function hookSkip(words) {
   if (!w.length || programOf(w[0]) !== 'git') return false;
   for (let i = 1; i < w.length && w[i].startsWith('-'); i++) {
     if (w[i] === '-c' && /^core\.hookspath=/i.test(w[i + 1] || '')) return true;
+    // `--config-env core.hooksPath=VAR` sets it from a variable, in either spelling.
+    if (w[i] === '--config-env' && /^core\.hookspath=/i.test(w[i + 1] || '')) return true;
+    if (/^--config-env=core\.hookspath=/i.test(w[i])) return true;
     if (GIT_VALUE_OPTIONS.has(w[i])) i++;
   }
+  // The same setting through git's variables: `GIT_CONFIG_KEY_<n>=core.hooksPath`, `GIT_CONFIG_PARAMETERS`.
+  if (lead.some((x) => /^GIT_CONFIG_KEY_[0-9]+=core\.hookspath$/i.test(x) || /^GIT_CONFIG_PARAMETERS=.*core\.hookspath/i.test(x))) return true;
   const g = gitArgs(words);
   if (!g || g.includes('--help') || g.includes('-h')) return false;
   // Setting it, not reading it: a value follows the key (`git config --unset core.hooksPath` puts it back).
@@ -1107,6 +1114,16 @@ function apiMethod(w) {
   }
   return w.some((x) => /^(-f|-F|--field|--raw-field|--input)$/.test(x) || /^(--(raw-)?field=|-[fF].)/.test(x)) ? 'POST' : 'GET';
 }
+function apiMethods(w) {
+  const out = new Set([apiMethod(w)]);
+  for (let i = 1; i < w.length; i++) {
+    if ((w[i] === '-X' || w[i] === '--method') && i + 1 < w.length) out.add(w[i + 1].toUpperCase());
+    const m = /^(?:-X=?|--method=)(.+)$/.exec(w[i]);
+    if (m) out.add(m[1].toUpperCase());
+  }
+  if (w.some((x) => /^(-f|-F|--field|--raw-field|--input)$/.test(x) || /^(--(raw-)?field=|-[fF].)/.test(x))) out.add('POST');
+  return out;
+}
 function apiApproval(prog, w, rest) {
   if (rest[0] !== 'api') return false;
   const path = rest[1] || '';
@@ -1114,25 +1131,43 @@ function apiApproval(prog, w, rest) {
     return w.some((x) => /\b(mergePullRequest|enablePullRequestAutoMerge|mergeRequestAccept|mergeRequestApprove)\b/.test(x)
       || /\b(addPullRequestReview|submitPullRequestReview)\b[\s\S]*\bAPPROVE\b/.test(x));
   }
-  const method = apiMethod(w);
+  // Every method a reading may give: an `-X` may be another option's value (`--template -X -X PUT`), so each
+  // `-X` / `--method` counts, and so does the POST that fields make.
+  const methods = apiMethods(w);
   if (prog === 'glab') {
-    return (method === 'PUT' && /merge_requests\/\d+\/merge(\?|$)/.test(path))
-      || (method === 'POST' && /merge_requests\/\d+\/approve(\?|$)/.test(path));
+    return (methods.has('PUT') && /merge_requests\/\d+\/merge(\?|$)/.test(path))
+      || (methods.has('POST') && /merge_requests\/\d+\/approve(\?|$)/.test(path));
   }
-  if (method === 'PUT' && /\/pulls\/\d+\/merge(\?|$)/.test(path)) return true;
+  if (methods.has('PUT') && /\/pulls\/\d+\/merge(\?|$)/.test(path)) return true;
   return /\/pulls\/\d+\/reviews(\/\d+\/events)?(\?|$)/.test(path) && w.some((x) => /^(?:--(?:raw-)?field=|-[fF]=?)?event=APPROVE$/i.test(x));
 }
 function platformApproval(words) {
   const w = stripPrefix(words);
-  if (!w.length || w.includes('--help') || w.includes('-h')) return false;
+  if (!w.length) return false;
   const prog = programOf(w[0]);
   if (prog !== 'gh' && prog !== 'glab') return false;
+  // Both tools find their command words the way cobra does: an option before them takes the next word as its
+  // value unless it is written with `=` (`gh pr -A x merge 5` is `gh pr merge 5 --author-email x`). The command
+  // then reads its own options. Each reading is judged; either one that approves or merges is refused.
+  return [false, true].some((greedy) => platformReading(prog, w, greedy));
+}
+function platformReading(prog, w, greedy) {
   const rest = [];
   const options = [];
+  let help = false;
   for (let i = 1; i < w.length; i++) {
-    if (w[i].startsWith('-')) { options.push(w[i]); if (PLATFORM_VALUE_OPTIONS.has(w[i])) i++; continue; }
+    if (w[i].startsWith('-')) {
+      options.push(w[i]);
+      // Only help when it is an option, never an option's value (`gh pr merge 5 -t -h` merges, subject "-h").
+      // A word before it that is an option written without `=` may take it as its value (`-A -h`, `-p -h`): this
+      // does not know every option of every command, so then it is not help.
+      if (w[i] === '--help' || w[i] === '-h') { if (!(w[i - 1].startsWith('-') && !w[i - 1].includes('=') && i > 1)) help = true; continue; }
+      if (PLATFORM_VALUE_OPTIONS.has(w[i]) || (greedy && rest.length < 2 && !w[i].includes('=') && (w[i].startsWith('--') || w[i].length === 2))) i++;
+      continue;
+    }
     rest.push(w[i]);
   }
+  if (help) return false;
   if (apiApproval(prog, w, rest)) return true;
   if (prog === 'gh') {
     if (rest[0] !== 'pr') return false;
