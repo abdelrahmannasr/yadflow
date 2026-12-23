@@ -350,6 +350,10 @@ const SK = 'sk' + 'ip';
 const ON = 'on' + 'ly';
 const OPEN = '/' + '*';
 const LINK = 'LINK_SK' + 'IP';
+// Quoted keys that spell a mark with an escape, and a backtick.
+const ESC1 = '"sk\\' + 'u0069p"';
+const ESC2 = "'o\\" + "x6Ely'";
+const BQ = '`';
 
 // One file's diff with a hunk that removes `minus` and adds `plus` after a line of context.
 const edit = (p, minus, plus) => `diff --git a/${p} b/${p}\nindex 1111111..2222222 100644\n--- a/${p}\n+++ b/${p}\n`
@@ -433,15 +437,15 @@ test('quiet: TC-21, an edited assertion, a moved line, a // comment, a regex .te
   assertPass(s12(edit(T, ['  assert.equal(a, 1);'], ['  assert.equal(a, 2);'])), 'edited assertion');
   const moved = `diff --git a/${T} b/${T}\nindex 1..2 100644\n--- a/${T}\n+++ b/${T}\n@@ -1,2 +1,1 @@\n x\n-  assert.ok(y);\n@@ -9,1 +8,2 @@\n z\n+  assert.ok(y);\n`;
   assertPass(s12(moved), 'moved line');
-  assertPass(s12(edit(T, [], [`  // ${ON}: true, and test.${SK}( here`, `   * ${SK}: true inside a block comment`])), '// comment');
+  assertPass(s12(edit(T, [], [`  // ${ON}: true, and test.${SK}( here`])), '// comment');
   assertPass(s12(edit(T, ['  if (/x/.test(s)) n++;'], ['  if (/y/.test(s)) n++;'])), 'regex .test(');
   assertPass(s12(edit(T, [], [`${OPEN} page */`])), 'one-line block comment');
-  assertPass(s12(edit(T, [], [`  [{ choices: ['end'] }, /choices must be resume, ${SK}, end/],`])), 'a word between commas');
+  assertPass(s12(edit(T, [], [`  [{ choices: ['end'] }, 'choices must be resume, ${SK}, end'],`])), 'a word between commas in a string');
   // A …SKIP name read, not defined; a comparison is not a definition.
   assertPass(s12(edit(T, [], [`  if (${LINK} === true) return;`, `test('x', { timeout: 5 }, () => ${LINK});`])), 'a SKIP name read');
-  // A test file renamed to a test file, with no hunk; a non-test file deleted.
-  assertPass(s12(`diff --git a/cli/test-a.mjs b/cli/test-b.mjs\nsimilarity index 100%\nrename from cli/test-a.mjs\nrename to cli/test-b.mjs\n`));
+  // A non-test file deleted or renamed; a non-test file renamed into cli/test* with quiet lines.
   assertPass(s12(deleted('cli/gone.mjs')));
+  assertPass(s12('diff --git a/docs/a.mjs b/cli/test-a.mjs\nsimilarity index 100%\nrename from docs/a.mjs\nrename to cli/test-a.mjs\n'));
 });
 
 test('a deleted test file fires file-deleted; so does a rename away from cli/test*', () => {
@@ -597,6 +601,48 @@ test('S12 reads this file too: none of its lines is a skip mark, a …SKIP name 
   assert.equal(a.readable, true);
   assert.deepEqual(a.tests.findings, []);
   assert.equal(a.tests.answer, 'pass');
+});
+
+test('Owner decision 15: a renamed test file, a line that starts with *, more skip forms, closed comments and templates', () => {
+  // 1. Any rename of a test file is file-deleted for the old path, a case variant too; the new path is judged too.
+  const ren = (to, body = '') => `diff --git a/${T} b/${to}\nsimilarity index 100%\nrename from ${T}\nrename to ${to}\n${body}`;
+  assert.deepEqual(texts(s12(ren('cli/test-issuez.mjs'))), [`test file deleted: ${T}`]);
+  assert.deepEqual(texts(s12(ren('cli/Test-issues.mjs'))), [`test file deleted: ${T}`]);
+  const renEdit = s12(ren('cli/test-issuez.mjs', `--- a/${T}\n+++ b/cli/test-issuez.mjs\n@@ -1 +1 @@\n-  assert.ok(a);\n+  a;\n`));
+  assert.deepEqual(renEdit.tests.findings.map((f) => [f.path, f.kind]), [['cli/test-issues.mjs', 'file-deleted'], ['cli/test-issuez.mjs', 'assert-removed']]);
+  // 2. A line that starts with * is counted: it may go on from the line before.
+  assertFired(s12(edit(T, ["test('x', () => {"], ["test('x', { timeout: 1e9", `  * 1, ${SK}: true }, () => {`])), ['skip-added']);
+  assertFired(s12(edit(T, [], [`   * t.${SK}(); inside a block comment, or not`])), ['skip-added']);
+  // 3. More skip call forms and keys.
+  for (const line of [`  t.${SK}?.();`, `  t.${SK}.call(t);`, `  t.${ON}.apply(t, []);`, `  t.${SK}.bind(t)();`, `  t['${SK}']();`, `  t["${ON}"]();`,
+    `  t[${BQ}${SK}${BQ}]();`, `  f().${SK}();`, `test('x', { ['${SK}']: true }, () => {});`, `test('x', { ${ESC1}: true }, () => {});`,
+    `test('x', { ${ESC2}: true }, () => {});`, `test('x', { timeout: 1, ${SK}, concurrency: 1 }, () => {});`,
+    `  [{ choices: ['end'] }, /choices must be resume, ${SK}, end/],`]) {
+    assertFired(s12(edit(T, [], [line])), ['skip-added'], line);
+  }
+  // A property read is not a mark.
+  assertPass(s12(edit(T, [], [`  if (p.${SK}.length) n = p.${ON}.x;`, `  const v = opts.${SK};`])), 'property reads');
+  // 5. One-line strings are taken out before looking for /*; a quote that does not close leaves it.
+  assertPass(s12(edit(T, [], [`  const r = 'refs/heads/${OPEN}:x';`, `  const g = "src/${OPEN}.js";`, `  const t = \`a/${OPEN}\`;`])), 'globs in strings');
+  for (const line of [`${OPEN} hide`, `foo(); ${OPEN}`, `'a' ${OPEN} b`, `const r = 'refs/heads/${OPEN}`]) {
+    assertFired(s12(edit(T, [], [line])), ['comment-opened'], line);
+  }
+  // 6. A removed closing */ fires; a removed whole block comment does too (its closer goes); an odd backtick fires.
+  assertFired(s12(edit(T, [`${OPEN} note`, ' */'], [`${OPEN} note`])), ['comment-opened']);
+  assertFired(s12(edit(T, [], ['const s = String.raw`'])), ['comment-opened']);
+  assertFired(s12(edit(T, ['const s = `a', 'b`;'], ['const s = `a'])), ['comment-opened']);
+  // A template opened and closed in the same diff is balanced: quiet.
+  assertPass(s12(edit(T, [], ['const s = `line one', 'line two`;'])), 'balanced template');
+  // An escaped backtick inside a one-line string is not a template.
+  assertPass(s12(edit(T, [], ['const s = `a \\` b`;'])), 'escaped backtick');
+});
+
+test('R12: .npmrc at any depth answers unknown', () => {
+  for (const p of ['.npmrc', 'cli/.NPMRC', 'a/b/.npmrc']) {
+    const a = run(change(p));
+    assert.equal(a.tests.answer, 'unknown', p);
+    assert.deepEqual(a.tests.unknownPaths, [p], p);
+  }
 });
 
 // ---- TC-82: diffrules is pure -----------------------------------------------------------------------------

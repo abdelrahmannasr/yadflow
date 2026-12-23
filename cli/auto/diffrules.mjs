@@ -253,40 +253,55 @@ function readPackage(textOf) {
 // ignores case would run `CLI/Test-x.mjs` the same (fail closed: more files are judged, never fewer).
 const isTestFile = (p) => /^cli\/test[^/]*\.m?js$/.test(p.toLowerCase());
 
-// Which lines count: not a `//` line, and not the inside of a block comment (`*` with no `*/`).
-function counted(line) {
-  const t = line.trim();
-  return !t.startsWith('//') && !(t.startsWith('*') && !t.includes('*/'));
-}
+// Which lines count: every line but a `//` line. A line that starts with `*` is counted too: it may be the inside of
+// a block comment, or code that goes on from the line before (Owner decision 15).
+const counted = (line) => !line.trim().startsWith('//');
 
 // The signals of one line. Every match counts, two on one line too.
 // - A test-case call: `test(`, `describe(`, `suite(`, maybe with `.skip`/`.only`/`.todo`, not just after a name
 //   or a `.` (so `regex.test(` and `t.test(` do not count). `it(` is a helper name in the engine, not a case.
-// - A skip mark: `.skip(`, `.only(`, `.todo(`, `.runOnly(` just after a name; or the key `skip`/`only`/`todo`, bare
-//   or quoted, just after `{` or `,` or at the start of the line, then `:`; or bare as a shorthand key that opens
-//   or closes an object (`{ skip }`, `{ skip, timeout }`, `{ timeout, skip }`). A shorthand between two commas
-//   is not read, as prose such as `resume, skip, end` would then count.
+// - A skip mark (Owner decision 15 widens these):
+//   - a call of `skip`, `only`, `todo` or `runOnly` just after a name, `)` or `]`: `.skip(`, `.skip?.(`,
+//     `.skip.call(` / `.apply(` / `.bind(`, and `['skip'](` with any quote;
+//   - the key `skip`/`only`/`todo`, bare, quoted or in `[…]`, just after `{` or `,` or at the start of the line,
+//     then `:`; and any quoted key that holds a `\` escape (it could spell `skip`);
+//   - `skip`/`only`/`todo` bare as a shorthand key, just after `{` or `,` and before `,` or `}` (`{ a, skip, b }`),
+//     read after one-line strings are taken out, so `'resume, skip, end'` does not count.
+//   A property read such as `p.skip.x` is not a mark.
 // - An assertion call: `assert(` or `assert.<name>(` (a chain too), also after one name and a `.` (`t.assert.ok(`).
 // - A shared skip: a name that ends in `SKIP` given a value (`const LINK_SKIP = …`, or `LINK_SKIP = …`).
 const CASE_CALL = /(?<![\w$.])(?:test|describe|suite)(?:\.(?:skip|only|todo))?\(/g;
-const SKIP_CALL = /(?<=[\w$])\.(?:skip|only|todo|runOnly)\(/g;
-const SKIP_KEY = /(?:^|[{,])\s*(?:skip|only|todo|'(?:skip|only|todo)'|"(?:skip|only|todo)")\s*:/g;
-const SKIP_SHORT = /\{\s*(?:skip|only|todo)\s*(?=[,}])|,\s*(?:skip|only|todo)\s*(?=\})/g;
+const SKIP_CALL = /(?<=[\w$)\]])(?:\.(?:skip|only|todo|runOnly)|\[\s*(['"`])(?:skip|only|todo|runOnly)\1\s*\])(?:\?\.)?(?:\.(?:call|apply|bind))?(?:\?\.)?\(/g;
+const SKIP_KEY = /(?:^|[{,])\s*(?:skip|only|todo)\s*:/g;
+const QUOTED_KEY = /(?:^|[{,])\s*\[?\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1\s*\]?\s*:/g;
+const SKIP_SHORT = /[{,]\s*(?:skip|only|todo)\s*(?=[,}])/g;
 const ASSERT_CALL = /(?<![\w$.])(?:[A-Za-z_$][\w$]*\.)?assert(?:\.[A-Za-z_$][\w$]*)*\(/g;
 const SKIP_NAME = /(?<![\w$])[\w$]*SKIP\s*=(?![=>])/;
 const matches = (re, s) => [...s.matchAll(re)].length;
+const quotedKeys = (t) => [...t.matchAll(QUOTED_KEY)].filter((m) => /^(?:skip|only|todo)$/.test(m[2]) || m[2].includes('\\')).length;
+// A string that opens and closes on the same line (`'…'`, `"…"`, `` `…` ``) is taken out before looking for comment
+// marks, shorthand keys and backticks, so `'refs/heads/*'` opens no comment. A quote that does not close stays.
+const ONE_LINE_STRING = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
+const code = (t) => t.replace(ONE_LINE_STRING, '""');
 // A block comment opened and not closed on the same line: `*/` only after the last `/*` closes it.
-const opensComment = (t) => t.includes('/*') && !t.slice(t.lastIndexOf('/*') + 2).includes('*/');
+const opensComment = (c) => c.includes('/*') && !c.slice(c.lastIndexOf('/*') + 2).includes('*/');
+// A block comment closed that was not opened on the same line: a `*/` with no `/*` before it.
+const closesComment = (c) => c.includes('*/') && !c.slice(0, c.indexOf('*/')).includes('/*');
+// The backticks left once one-line strings and escapes are out: each one opens or closes a template that spans lines.
+const backticks = (c) => (c.replace(/\\./g, '').match(/`/g) ?? []).length;
 
 function signals(lines) {
-  const n = { cases: 0, skips: 0, asserts: 0, opens: 0, names: 0 };
+  const n = { cases: 0, skips: 0, asserts: 0, opens: 0, closes: 0, ticks: 0, names: 0 };
   for (const line of lines) {
     if (!counted(line)) continue;
     const t = line.trim();
+    const c = code(t);
     n.cases += matches(CASE_CALL, t);
-    n.skips += matches(SKIP_CALL, t) + matches(SKIP_KEY, t) + matches(SKIP_SHORT, t);
+    n.skips += matches(SKIP_CALL, t) + matches(SKIP_KEY, t) + quotedKeys(t) + matches(SKIP_SHORT, c);
     n.asserts += matches(ASSERT_CALL, t);
-    n.opens += opensComment(t) ? 1 : 0;
+    n.opens += opensComment(c) ? 1 : 0;
+    n.closes += closesComment(c) ? 1 : 0;
+    n.ticks += backticks(c);
     n.names += SKIP_NAME.test(t) ? 1 : 0;
   }
   return n;
@@ -305,23 +320,27 @@ const TEXTS = {
 const finding = (kind, path, count) => ({ kind, path, count, text: TEXTS[kind](path, count) });
 
 // R10, one file record (records are never merged, so a removal cannot be netted against another record's lines).
-// - A test file deleted, or renamed (not copied) to a path that is not a test file: `file-deleted` alone, as the
-//   whole file has gone from the run.
+// - A test file deleted, or renamed (not copied) to any other path, a test file or a case variant too:
+//   `file-deleted` on the old path. The scripts name each file exactly, and node skips a missing one with no error
+//   (Owner decision 15). A rename to a test file is then also judged on its new path.
 // - A test file shown as binary: `case-removed` with count 1 (its tests cannot be read).
 // - Otherwise each signal is counted net, added minus removed, on the new path.
+// - `comment-opened` also fires when the removed lines close more block comments than the added lines do, and when
+//   the added or the removed lines leave an odd number of backticks (a template opened or closed across lines).
 function fileFindings(f) {
   const oldTest = f.oldPath !== null && isTestFile(f.oldPath);
   const newTest = f.newPath !== null && isTestFile(f.newPath);
-  if (oldTest && !newTest && !f.copied) return [finding('file-deleted', f.oldPath, 1)];
-  if (!newTest) return [];
-  if (f.binary) return [finding('case-removed', f.newPath, 1)];
+  const out = [];
+  if (oldTest && f.oldPath !== f.newPath && !f.copied) out.push(finding('file-deleted', f.oldPath, 1));
+  if (!newTest) return out;
+  if (f.binary) return [...out, finding('case-removed', f.newPath, 1)];
   const gone = signals(f.removedLines);
   const come = signals(f.addedLines);
-  const out = [];
   if (gone.cases > come.cases) out.push(finding('case-removed', f.newPath, gone.cases - come.cases));
   if (come.skips > gone.skips) out.push(finding('skip-added', f.newPath, come.skips - gone.skips));
   if (gone.names + come.names > 0) out.push(finding('skip-changed', f.newPath, gone.names + come.names));
-  if (come.opens > gone.opens) out.push(finding('comment-opened', f.newPath, come.opens - gone.opens));
+  const hidden = Math.max(0, come.opens - gone.opens) + Math.max(0, gone.closes - come.closes) + (come.ticks % 2) + (gone.ticks % 2);
+  if (hidden) out.push(finding('comment-opened', f.newPath, hidden));
   if (gone.asserts > come.asserts) out.push(finding('assert-removed', f.newPath, gone.asserts - come.asserts));
   return out;
 }
@@ -409,7 +428,7 @@ function scriptFindings(basePkg, headPkg) {
 const TEST_FOLDERS = new Set(['test', 'tests', '__tests__', 'e2e']);
 const TEST_NAMES = [/^test_.*\.py$/, /_test\.py$/, /_test\.go$/, /\.test\./, /\.spec\./, /^conftest\.py$/, /^pytest\.ini$/,
   /^tox\.ini$/, /^jest\.config\./, /^vitest\.config\./, /^karma\.conf\./, /^playwright\.config\./, /^\.nycrc/, /^\.c8rc/,
-  /^\.mocharc/, /^\.coveragerc$/, /^codecov\.yml$/];
+  /^\.mocharc/, /^\.coveragerc$/, /^codecov\.yml$/, /^\.npmrc$/];
 function unjudged(p) {
   if (isTestFile(p)) return false;
   const lp = p.toLowerCase();
