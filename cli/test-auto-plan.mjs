@@ -219,6 +219,11 @@ test('inputs: the goal\'s repo is the one with the most items, ties by name; kMa
   const two = I.buildInputs({ goal: { source: 'x', items: [{ ref: 'site#1', repo: 'site', type: 'bug' }, { ref: 'engine#1', repo: 'engine', type: 'bug' }] }, calibration: fixture('calibration.json') });
   assert.equal(two.resources.kMax.value, 9);
   assert.match(two.durations.taskWork.source, /build_task_prs\.engine\./);
+  // A Product item (intake's label `Product`) and a lane in the Product count the Product once.
+  const own = I.buildInputs({ goal: { source: 'x', items: [{ ref: '#4', repo: 'Product', type: 'bug' }, { ref: 'engine#1', repo: 'engine', type: 'bug' }],
+    epics: [{ id: 'EP-a', refs: ['engine#1'], stories: [{ id: 'EP-a-S01', repo: 'Product', ref: 'engine#1' }] }] }, calibration: fixture('calibration.json') });
+  assert.equal(own.resources.kMax.value, 6);
+  assert.match(own.resources.kMax.source, /2 repos touched \(engine, product\)/);
 });
 
 // EP-autopilot-run-S05 R10 (T04)

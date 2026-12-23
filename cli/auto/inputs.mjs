@@ -173,7 +173,9 @@ export function buildInputs({ goal, calibration = null, limits = null, proposals
   // The ready epics and the covered items (EP-autopilot-run-S05 R10): only ids, refs and repo names go in.
   const epics = (goal.epics ?? []).map(({ id, refs, stories }) => ({ id, refs: [...refs], stories: stories.map(({ id: sid, repo: r, ref }) => ({ id: sid, repo: r, ref })) }));
   const covered = [...(goal.covered ?? [])];
-  const repos = new Set(['product', ...items.map((i) => i.repo), ...epics.flatMap((e) => e.stories.map((s) => s.repo))].filter(Boolean));
+  // Intake names the Product repo `Product` (its source label); it is the one `product` here, so it counts once.
+  const repoName = (r) => (r === 'Product' ? 'product' : r);
+  const repos = new Set(['product', ...items.map((i) => i.repo), ...epics.flatMap((e) => e.stories.map((s) => s.repo))].filter(Boolean).map(repoName));
   const lanes = PROVISIONAL['resources.lanesPerRepo'];
   const task = (measure, status, extra) => (repo
     ? quantile(cal, ['build_task_prs', repo, measure], status, extra)
