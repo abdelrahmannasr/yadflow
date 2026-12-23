@@ -88,6 +88,9 @@ Words used below.
     read`, or `the planned <cost|time> cannot be read`. (`atLeast` names the first side `measured`; S11 writes
     `forecast` in its place.)
   - A value that is not a whole number, or a planned value of 0, fires (fail closed), as F2 does for S6.
+  - A forecast of 0 fires too, as `the forecast <cost|time> cannot be read` (owner's decision, 2026-12-23):
+    a firmer plan that forecasts nothing cannot be trusted. Reached still comes first, then cost before time.
+    When the planned value is 0 as well, the trigger names the plan: `the planned <cost|time> cannot be read`.
   - No caller is added. Full Autopilot (the next epic) calls it with `plan-firm.json`.
 - **R4 — S12 judges findings it is handed.**
   - New export `testRule(tests)` → the S12 hit, or null. `tests` is `diffrules`' `tests` answer (R9):
@@ -407,11 +410,12 @@ says; `noticeText` for S12 starts `Autopilot stopped (stop-2): S12 tests weakene
 **Files:**
 - `cli/auto/record.mjs`
 - `cli/test-auto-stops.mjs`
+- `cli/auto/stops.mjs` (R3's forecast of 0, added after T01 shipped)
 
 **Done when:** R5–R7 hold, with a test (TC-18): stops with rule S10, S11 and S12, a `unit`, `reason:
 "head-moved"` and `choices` are written with `choices: ["resume", "skip", "end"]`; one with `reason: "other text"`,
 one with rule `S13`, one with a bad unit and one with `choices: ["end"]` are refused and write nothing; a stop
-with no `choices` is written with them. The TC-56 test is updated as the Plan says; the whole suite passes.
+with no `choices` is written with them. The TC-56 test is updated as the Plan says. A forecast cost or time of 0 fires S11 (R3, TC-22b); the whole suite passes.
 
 ## T03 — `diffrules.mjs` reads a diff and runs the path rules
 **Files:**

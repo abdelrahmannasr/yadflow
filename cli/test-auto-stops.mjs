@@ -340,6 +340,12 @@ test('TC-22b: S11 at 2× the chosen plan — cost first, then time; a value that
   assert.equal(S.forecastRule().trigger, 'the forecast cost cannot be read');
   // Just below 2×: quiet.
   assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 8_399_999, timeMin: 379 } }), null);
+  // A forecast of 0 fires as not readable (owner's decision); reached still comes first, and cost before time.
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 0, timeMin: 200 } }).trigger, 'the forecast cost cannot be read');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 1, timeMin: 0 } }).trigger, 'the forecast time cannot be read');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 0, timeMin: 0 } }).trigger, 'the forecast cost cannot be read');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 0, timeMin: 380 } }).trigger, 'forecast time at 2× the plan');
+  assert.equal(S.forecastRule({ planned: { costMicroUsd: 0, timeMin: 190 }, forecast: { costMicroUsd: 0, timeMin: 1 } }).trigger, 'the planned cost cannot be read');
   // A negative number, NaN or a string cannot be read; a null or non-object argument fires the same way.
   for (const v of [-1, NaN, '8400000']) {
     assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: v, timeMin: 200 } }).trigger, 'the forecast cost cannot be read', String(v));
@@ -483,6 +489,10 @@ test('TC-56: no summary record is written in this epic; a bad record or goal id 
       { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: -1, timeSoFar: 0 },
       { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0, run: '../x' },
       { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0, step: 7 },
+      { type: 'stop', id: 'stop-1', rule: 'S13', trigger: 'x', costSoFar: 0, timeSoFar: 0 },
+      { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0, unit: 'not-a-unit' },
+      { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0, reason: 'other text' },
+      { type: 'stop', id: 'stop-1', rule: 'S1', trigger: 'x', costSoFar: 0, timeSoFar: 0, choices: ['end'] },
       { type: 'notice', channel: 'slack', ref: 'stop-1' },
       { type: 'notice', channel: 'log', ref: 'some issue title' },
       null, [],
@@ -492,6 +502,51 @@ test('TC-56: no summary record is written in this epic; a bad record or goal id 
     assert.equal(fs.existsSync(path.join(T, 'autopilot')), false);
     assert.equal(R.runIdOk('r-1.a_b'), true);
     assert.equal(R.runIdOk('a/b'), false);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// EP-autopilot-run-S03 T02 (R5-R7).
+test('TC-18: a stop takes rules S1-S12, a unit, a reason word and choices; every stop is written with the choices', () => {
+  const T = tmp();
+  const log = () => path.join(T, 'autopilot', 'G-x', 'run-log.jsonl');
+  try {
+    const base = { trigger: 'x', costSoFar: 0, timeSoFar: 0 };
+    const unit = 'EP-a-S01/engine/implement';
+    const choices = ['resume', 'skip', 'end'];
+    assert.deepEqual(R.STOP_CHOICES, choices);
+    assert.deepEqual(R.STOP_REASONS, ['reviewer-unavailable', 'usage-unreadable', 'log-unreadable', 'session-alive', 'head-moved']);
+    ['S10', 'S11', 'S12'].forEach((rule, i) => {
+      const id = `stop-${i + 1}`;
+      const rec = R.appendRunLog(T, 'G-x', { type: 'stop', id, rule, run: 'r1', unit, step: 'implement', reason: 'head-moved', choices, ...base, extra: 'dropped' }, { now: NOW });
+      assert.deepEqual(rec, { t: '2026-12-16T09:00:00.000Z', goalId: 'G-x', type: 'stop', id, rule, run: 'r1', unit, step: 'implement', reason: 'head-moved', trigger: 'x', costSoFar: 0, timeSoFar: 0, choices });
+      assert.deepEqual(Object.keys(rec), ['t', 'goalId', 'type', 'id', 'rule', 'run', 'unit', 'step', 'reason', 'trigger', 'costSoFar', 'timeSoFar', 'choices']);
+    });
+    // No choices given: written with them. No unit or reason: neither is written.
+    const plain = R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-4', rule: 'S1', ...base }, { now: NOW });
+    assert.deepEqual(plain.choices, choices);
+    assert.equal('unit' in plain, false);
+    assert.equal('reason' in plain, false);
+    // A null unit or reason counts as not given: neither is written.
+    const nulls = R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-6', rule: 'S2', unit: null, reason: null, ...base }, { now: NOW });
+    assert.equal('unit' in nulls, false);
+    assert.equal('reason' in nulls, false);
+    assert.deepEqual(nulls.choices, choices);
+    const before = fs.readFileSync(log(), 'utf8');
+    const refused = [
+      [{ reason: 'other text' }, /a stop's reason is not one of reviewer-unavailable, usage-unreadable, log-unreadable, session-alive, head-moved/],
+      [{ rule: 'S13' }, /a stop needs rule S1-S12/],
+      [{ rule: 'S0' }, /a stop needs rule S1-S12/],
+      [{ rule: 'W1' }, /a stop needs rule S1-S12/],
+      [{ unit: 'EP-a-S01/engine/deploy' }, /a stop's unit is not a unit id/],
+      [{ unit: '' }, /a stop's unit is not a unit id/],
+      [{ choices: ['end'] }, /a stop's choices must be resume, skip, end/],
+      [{ choices: ['end', 'skip', 'resume'] }, /a stop's choices must be resume, skip, end/],
+    ];
+    for (const [over, re] of refused) {
+      assert.throws(() => R.appendRunLog(T, 'G-x', { type: 'stop', id: 'stop-5', rule: 'S10', ...base, ...over }, { now: NOW }), re, JSON.stringify(over));
+    }
+    assert.equal(fs.readFileSync(log(), 'utf8'), before);
+    assert.deepEqual(R.readRunLog(T, 'G-x').map((r) => r.choices), [choices, choices, choices, choices, choices]);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
@@ -999,7 +1054,7 @@ test('TC-49: a stopped command appends a stop record (id, rule, trigger, costSoF
     assert.equal(r.record.id, 'stop-1');
     const log = R.readRunLog(product, 'G-x');
     const stop = log.find((x) => x.type === 'stop');
-    assert.deepEqual(Object.keys(stop).sort(), ['costSoFar', 'goalId', 'id', 'rule', 'run', 't', 'timeSoFar', 'trigger', 'type']);
+    assert.deepEqual(Object.keys(stop).sort(), ['choices', 'costSoFar', 'goalId', 'id', 'rule', 'run', 't', 'timeSoFar', 'trigger', 'type']);
     assert.deepEqual([stop.id, stop.rule, stop.trigger, stop.costSoFar, stop.timeSoFar, stop.run], ['stop-1', 'S2', 'git push origin release', 0, 0, 'r1']);
     assert.equal(log.filter((x) => x.type === 'notice').length, process.platform === 'darwin' ? 3 : 2);
     assert.equal(lines.length, 1);

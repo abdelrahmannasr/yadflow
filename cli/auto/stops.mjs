@@ -367,8 +367,9 @@ function s11(input) {
   const time = atLeast(input.forecast?.timeMin, input.planned?.timeMin, FORECAST_PERMILLE);
   if (cost === 'yes') return fired('forecast cost at 2× the plan');
   if (time === 'yes') return fired('forecast time at 2× the plan');
-  const side = (a) => (a === 'measured' ? 'forecast' : a);
-  return judged(side(cost), 'cost', '') ?? judged(side(time), 'time', '');
+  // A forecast of 0 cannot be trusted: it fires as not readable (fail closed), as a planned 0 does.
+  const side = (a, v) => (a === 'measured' || (a === 'no' && v === 0) ? 'forecast' : a);
+  return judged(side(cost, input.forecast?.costMicroUsd), 'cost', '') ?? judged(side(time, input.forecast?.timeMin), 'time', '');
 }
 
 // ---- the diff test (input: { kind: 'diff', tests: diffrules' { readable, style, findings } }) -----------

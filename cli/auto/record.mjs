@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readPlainBytes, readPlainFile, refuseLinkedWrite, removeFile, writeFileAtomic } from '../lib.mjs';
-import { maskTrigger } from './stops.mjs';
+import { maskTrigger, unitIdOk } from './stops.mjs';
 import { stopFilePath } from './lock.mjs';
 import { stableStringify, sha256 } from './model.mjs';
 
@@ -127,6 +127,11 @@ export const TRIGGER_MAX = 200;
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const runIdOk = (id) => typeof id === 'string' && RUN_ID.test(id);
 const wholeOrNa = (v) => (Number.isSafeInteger(v) && v >= 0) || v === 'not available';
+// EP-autopilot-run-S03 (R6, R7) — a stop's fixed reason words (contract: Events, the `stop` record), and the owner's
+// three choices, written on every stop record whether the caller gave them or not.
+export const STOP_REASONS = Object.freeze(['reviewer-unavailable', 'usage-unreadable', 'log-unreadable', 'session-alive', 'head-moved']);
+export const STOP_CHOICES = Object.freeze(['resume', 'skip', 'end']);
+const given = (v) => v !== undefined && v !== null;
 
 // The record as it is written, or a reason it is refused (a string).
 function runLogRecord(rec) {
@@ -139,17 +144,21 @@ function runLogRecord(rec) {
   }
   if (rec.type === 'stop') {
     if (!/^stop-[1-9][0-9]*$/.test(rec.id)) return 'a stop needs an id stop-<n>';
-    if (!/^S[1-9]$/.test(rec.rule)) return 'a stop needs rule S1-S9';
+    if (!/^S(?:[1-9]|1[0-2])$/.test(rec.rule)) return 'a stop needs rule S1-S12';
     if (typeof rec.trigger !== 'string' && !(Array.isArray(rec.trigger) && rec.trigger.every((p) => typeof p === 'string'))) return 'a stop needs a trigger (the command or the paths)';
     if (!wholeOrNa(rec.costSoFar) || !wholeOrNa(rec.timeSoFar)) return 'a stop needs whole-number costSoFar and timeSoFar';
     if (rec.run !== undefined && rec.run !== null && !runIdOk(rec.run)) return 'a stop\'s run is not a run id';
     if (rec.step !== undefined && rec.step !== null && typeof rec.step !== 'string') return 'a stop\'s step is not text';
+    if (given(rec.unit) && !unitIdOk(rec.unit)) return 'a stop\'s unit is not a unit id';
+    if (given(rec.reason) && !STOP_REASONS.includes(rec.reason)) return `a stop's reason is not one of ${STOP_REASONS.join(', ')}`;
+    if (given(rec.choices) && !(Array.isArray(rec.choices) && rec.choices.length === STOP_CHOICES.length && STOP_CHOICES.every((c, i) => rec.choices[i] === c))) return 'a stop\'s choices must be resume, skip, end';
     // The owner's decision (2026-12-16): an S4 trigger holds only program names, never an argument, value or path.
     const trigger = rec.rule === 'S4'
       ? (typeof rec.trigger === 'string' ? maskTrigger(rec.trigger) : `${rec.trigger.length} path(s) … [masked]`).slice(0, TRIGGER_MAX)
       : typeof rec.trigger === 'string' ? rec.trigger.slice(0, TRIGGER_MAX) : rec.trigger.slice(0, 50).map((p) => p.slice(0, TRIGGER_MAX));
-    return { type: 'stop', id: rec.id, rule: rec.rule, ...(rec.run ? { run: rec.run } : {}), ...(rec.step ? { step: rec.step.slice(0, 64) } : {}),
-      trigger, costSoFar: rec.costSoFar, timeSoFar: rec.timeSoFar };
+    return { type: 'stop', id: rec.id, rule: rec.rule, ...(rec.run ? { run: rec.run } : {}), ...(given(rec.unit) ? { unit: rec.unit } : {}),
+      ...(rec.step ? { step: rec.step.slice(0, 64) } : {}), ...(given(rec.reason) ? { reason: rec.reason } : {}),
+      trigger, costSoFar: rec.costSoFar, timeSoFar: rec.timeSoFar, choices: [...STOP_CHOICES] };
   }
   if (!NOTICE_CHANNELS.includes(rec.channel)) return `a notice needs a channel (${NOTICE_CHANNELS.join(', ')})`;
   if (typeof rec.ref !== 'string' || !/^(?:stop-[1-9][0-9]*|W[1-3])$/.test(rec.ref)) return 'a notice needs a ref (a stop id or a warning rule)';
