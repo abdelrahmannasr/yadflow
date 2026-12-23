@@ -19,8 +19,9 @@ const no = (stderr, stdout = '') => ({ ok: false, code: 1, stdout, stderr });
 // A fake platform. `gh` and `gl` map a repo path to `{ issues: { <n>: { labels, title, body, state } },
 // milestones: [...] }`; a GitHub milestone is `{ number, title, issues: [n…] }`, a GitLab one `{ id, iid,
 // title, issues: [n…] }`. `ghPage` is the fake's GitHub page size. `fail(cmd, args)` may answer any call
-// instead (a failure). Every call is kept in `calls`.
-function world({ gh = {}, gl = {}, ghPage = 100, fail = () => null } = {}) {
+// instead (a failure). Every call is kept in `calls`. An issue's `author` is the login that opened it; `ghLogin` and
+// `glLogin` are the logged-in user's (none: the `user` call fails).
+function world({ gh = {}, gl = {}, ghPage = 100, fail = () => null, ghLogin = null, glLogin = null } = {}) {
   const calls = [];
   const runner = (cmd, args = []) => {
     calls.push([cmd, ...args]);
@@ -49,11 +50,16 @@ function world({ gh = {}, gl = {}, ghPage = 100, fail = () => null } = {}) {
       return okJ({ data: { repository: { milestone: { issues: { pageInfo: { hasNextPage: start + ghPage < open.length, endCursor: String(start + ghPage) }, nodes } } } } });
     }
     const at = rest[0];
+    if (at === 'user') {
+      const login = cmd === 'gh' ? ghLogin : glLogin;
+      if (!login) return no(`${cmd}: Requires authentication (HTTP 401)`);
+      return cmd === 'gh' ? { ok: true, code: 0, stdout: `${login}\n`, stderr: '' } : okJ({ username: login });
+    }
     let m = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(at);
     if (cmd === 'gh' && m) {
       const it = gh[m[1]]?.issues?.[m[2]];
       if (!it) return no('gh: Not Found (HTTP 404)', '{"message":"Not Found"}');
-      return okJ({ number: Number(m[2]), title: it.title ?? '', body: it.body ?? '', state: it.state ?? 'open', html_url: `https://github.com/${m[1]}/issues/${m[2]}`, labels: it.labels.map((name) => ({ name })), assignees: [] });
+      return okJ({ number: Number(m[2]), title: it.title ?? '', body: it.body ?? '', state: it.state ?? 'open', html_url: `https://github.com/${m[1]}/issues/${m[2]}`, labels: it.labels.map((name) => ({ name })), assignees: [], ...(it.author ? { user: { login: it.author } } : {}) });
     }
     m = /^projects\/([^/]+)\/(.*)$/.exec(at);
     if (cmd === 'glab' && m) {
@@ -64,7 +70,7 @@ function world({ gh = {}, gl = {}, ghPage = 100, fail = () => null } = {}) {
       if (k) {
         const it = repo.issues[k[1]];
         if (!it) return no('glab: 404 Not Found (HTTP 404)', '{"message":"404 Not found"}');
-        return okJ({ iid: Number(k[1]), title: it.title ?? '', description: it.body ?? '', state: it.state === 'closed' ? 'closed' : 'opened', web_url: `https://gitlab.com/x/-/issues/${k[1]}`, labels: it.labels, assignees: [], confidential: !!it.confidential });
+        return okJ({ iid: Number(k[1]), title: it.title ?? '', description: it.body ?? '', state: it.state === 'closed' ? 'closed' : 'opened', web_url: `https://gitlab.com/x/-/issues/${k[1]}`, labels: it.labels, assignees: [], confidential: !!it.confidential, ...(it.author ? { author: { username: it.author } } : {}) });
       }
       k = /^milestones\?(iids\[\]|title)=(.*)$/.exec(sub);
       if (k) {
@@ -541,5 +547,135 @@ test('phase: refusals — no roadmap, no such phase (a parked one too), an unpub
     writePhase(s.root, 'MVP', ['EP-a'], { repo: 'acme/product', numbers: [4] });
     const own = A.readGoal(s.root, 'phase:MVP', { env: s.env, runner: world({ gh: { 'acme/product': { issues: { 4: { labels: ['feature', 'P1'] } } } } }).runner });
     assert.deepEqual(own.items, [{ ref: '#4', repo: 'Product', type: 'feature', priority: 'P1', unclear: false }]);
+  } finally { s.done(); }
+});
+
+// ---- EP-autopilot-run-S05 T02: who wrote each goal item ---------------------------------------------
+
+// The calls that read an item, and the calls that read the logged-in user.
+const itemCalls = (calls) => calls.filter((c) => /\/issues\/\d+$/.test(c[4] ?? ''));
+const userCalls = (calls) => calls.filter((c) => c[4] === 'user');
+const goalOf = (source, refs) => ({ source, items: refs.map((ref) => ({ ref, repo: 'app', type: 'bug', priority: 'P1' })) });
+
+// TC-27, TC-28 (unit half)
+test('itemAuthors: the owner\'s item is mine, another login\'s is not; the owner\'s login is read once per platform and host, case ignored', () => {
+  const s = product();
+  try {
+    const w = world({
+      gh: { 'acme/app': { issues: { 1: { labels: ['bug'], author: 'Ann' }, 2: { labels: ['bug'], author: 'bob' }, 3: { labels: ['bug'], author: 'ann' }, 4: { labels: ['bug'], author: 'ann[bot]' } } } },
+      gl: { 'acme/svc': { issues: { 5: { labels: ['bug'], author: 'ANN' }, 6: { labels: ['bug'], author: 'carol' } } } },
+      ghLogin: 'ann', glLogin: 'Ann',
+    });
+    const r = A.itemAuthors(s.root, goalOf('phase:MVP', ['app#1', 'app#2', 'app#3', 'app#4', 'svc#5', 'svc#6']), { env: s.env, runner: w.runner });
+    assert.deepEqual(r, [
+      { ref: 'app#1', author: 'Ann', mine: true },
+      { ref: 'app#2', author: 'bob', mine: false },
+      { ref: 'app#3', author: 'ann', mine: true },
+      { ref: 'app#4', author: 'ann[bot]', mine: false }, // a bot is never the owner, its suffix is not stripped
+      { ref: 'svc#5', author: 'ANN', mine: true },
+      { ref: 'svc#6', author: 'carol', mine: false },
+    ]);
+    assert.equal(itemCalls(w.calls).length, 6);
+    assert.deepEqual(userCalls(w.calls).map((c) => [c[0], c[3]]), [['gh', 'github.com'], ['glab', 'gitlab.com']]);
+    // The items' order is kept, whatever it is.
+    assert.deepEqual(A.itemAuthors(s.root, goalOf('issues:app#2,app#1', ['app#2', 'app#1']), { env: s.env, runner: w.runner }).map((x) => x.ref), ['app#2', 'app#1']);
+  } finally { s.done(); }
+});
+
+test('itemAuthors: a Product item (#4) is read from the Product repo, as readGoal reads it', () => {
+  const s = product();
+  try {
+    const w = world({ gh: { 'acme/product': { issues: { 4: { labels: ['feature'], author: 'ann' } } }, 'acme/app': { issues: { 1: { labels: ['bug'], author: 'bob' } } } }, ghLogin: 'ann' });
+    assert.deepEqual(A.itemAuthors(s.root, goalOf('issues:#4,app#1', ['#4', 'app#1']), { env: s.env, runner: w.runner }), [
+      { ref: '#4', author: 'ann', mine: true },
+      { ref: 'app#1', author: 'bob', mine: false },
+    ]);
+    assert.equal(userCalls(w.calls).length, 1);
+  } finally { s.done(); }
+});
+
+test('itemAuthors: an author the platform does not return, or one that is not a login, is null and not mine', () => {
+  const s = product();
+  try {
+    const w = world({ gh: { 'acme/app': { issues: { 1: { labels: ['bug'] }, 2: { labels: ['bug'], author: 'ann; rm -rf /' } } } }, ghLogin: 'ann' });
+    assert.deepEqual(A.itemAuthors(s.root, goalOf('issues:app#1,app#2', ['app#1', 'app#2']), { env: s.env, runner: w.runner }), [
+      { ref: 'app#1', author: null, mine: false },
+      { ref: 'app#2', author: null, mine: false },
+    ]);
+  } finally { s.done(); }
+});
+
+test('itemAuthors: a failed read is that item\'s author null, never a refusal — a 404, a pull request, a target, the repo list', () => {
+  const s = product();
+  try {
+    const w = world({ gh: { 'acme/app': { issues: { 1: { labels: ['bug'], author: 'ann' } } } }, ghLogin: 'ann',
+      fail: (cmd, args) => (args[3] === 'repos/acme/app/issues/7' ? okJ({ number: 7, pull_request: {}, user: { login: 'ann' } }) : null) });
+    const goal = goalOf('issues:app#1,app#2,app#7,web#1', ['app#1', 'app#2', 'app#7', 'web#1']);
+    assert.deepEqual(A.itemAuthors(s.root, goal, { env: s.env, runner: w.runner }), [
+      { ref: 'app#1', author: 'ann', mine: true },
+      { ref: 'app#2', author: null, mine: false }, // a 404
+      { ref: 'app#7', author: null, mine: false }, // a pull request is not an item
+      { ref: 'web#1', author: null, mine: false }, // a repo that is not connected
+    ]);
+    // No login to the platform: the target cannot be made.
+    const off = (cmd, args) => (args[0] === 'auth' ? no('not logged in') : w.runner(cmd, args));
+    assert.deepEqual(A.itemAuthors(s.root, goalOf('issues:app#1', ['app#1']), { env: s.env, runner: off }), [{ ref: 'app#1', author: null, mine: false }]);
+    // A repo list that cannot be read.
+    fs.writeFileSync(path.join(s.root, '.sdlc', 'repos.json'), '{ broken');
+    assert.deepEqual(A.itemAuthors(s.root, goalOf('issues:app#1', ['app#1']), { env: s.env, runner: w.runner }), [{ ref: 'app#1', author: null, mine: false }]);
+  } finally { s.done(); }
+});
+
+test('itemAuthors: a logged-out owner owns nothing — no login, a failed login call, or YAD_PLATFORM_LOGIN=0', () => {
+  const s = product();
+  try {
+    const issues = { 1: { labels: ['bug'], author: 'ann' } };
+    const goal = goalOf('issues:app#1', ['app#1']);
+    const want = [{ ref: 'app#1', author: 'ann', mine: false }];
+    const out = world({ gh: { 'acme/app': { issues } } });
+    assert.deepEqual(A.itemAuthors(s.root, goal, { env: s.env, runner: out.runner }), want);
+    assert.equal(userCalls(out.calls).length, 1);
+    const zero = world({ gh: { 'acme/app': { issues } }, ghLogin: 'ann' });
+    assert.deepEqual(A.itemAuthors(s.root, goal, { env: { ...s.env, YAD_PLATFORM_LOGIN: '0' }, runner: zero.runner }), want);
+    assert.equal(userCalls(zero.calls).length, 0);
+  } finally { s.done(); }
+});
+
+test('itemAuthors: a skipped ref is not read, a ref that fails parseRef is not read, and its ref is printable', () => {
+  const s = product();
+  try {
+    const w = world({ gh: { 'acme/app': { issues: { 1: { labels: ['bug'], author: 'ann' }, 2: { labels: ['bug'], author: 'ann' } } } }, ghLogin: 'ann' });
+    const r = A.itemAuthors(s.root, goalOf('issues:app#1,app#2', ['app#1', 'app#2']), { env: s.env, runner: w.runner, skip: ['app#2'] });
+    assert.deepEqual(r, [{ ref: 'app#1', author: 'ann', mine: true }, { ref: 'app#2', author: null, mine: false }]);
+    assert.deepEqual(itemCalls(w.calls).map((c) => c[4]), ['repos/acme/app/issues/1']);
+    // Refs that do not check out: no `#`, a bare number, number 0, letters, a control character, no ref at all.
+    const bad = world({ gh: { 'acme/app': { issues: { 1: { labels: ['bug'], author: 'ann' } } } }, ghLogin: 'ann' });
+    const goal = { source: 'issues:app#1', items: [{ ref: 'app' }, { ref: '12' }, { ref: 'app#0' }, { ref: 'app#x' }, { ref: 'app#1\u001b[2J' }, {}] };
+    const rows = A.itemAuthors(s.root, goal, { env: s.env, runner: bad.runner });
+    assert.equal(rows.length, 6);
+    for (const row of rows) { assert.equal(row.author, null); assert.equal(row.mine, false); assert.equal(row.ref.includes('\u001b'), false); }
+    assert.deepEqual(rows.map((x) => x.ref), ['app', '12', 'app#0', 'app#x', 'app#1 [2J', '']);
+    assert.deepEqual(itemCalls(bad.calls), []);
+    assert.deepEqual(userCalls(bad.calls), []);
+  } finally { s.done(); }
+});
+
+test('itemAuthors: an epic: item is never the owner\'s and is never read; a goal that cannot be read owns nothing', () => {
+  const s = product();
+  try {
+    writeEpic(s.root, 'EP-pay', [{ priority: 'P1' }, { priority: 'P2', repos: ['app', 'svc'] }]);
+    const w = world({ ghLogin: 'ann', glLogin: 'ann' });
+    const goal = goalOf('epic:EP-pay', ['EP-pay-S01', 'EP-pay-S02@app', 'EP-pay-S02@svc']);
+    assert.deepEqual(A.itemAuthors(s.root, goal, { env: s.env, runner: w.runner }), [
+      { ref: 'EP-pay-S01', author: null, mine: false },
+      { ref: 'EP-pay-S02@app', author: null, mine: false },
+      { ref: 'EP-pay-S02@svc', author: null, mine: false },
+    ]);
+    // An epic: goal whose ref looks like a platform item is still not read.
+    assert.deepEqual(A.itemAuthors(s.root, goalOf('epic:EP-pay', ['app#1']), { env: s.env, runner: w.runner }), [{ ref: 'app#1', author: null, mine: false }]);
+    // A source that is no goal form, and no goal at all.
+    assert.deepEqual(A.itemAuthors(s.root, goalOf('nonsense', ['app#1']), { env: s.env, runner: w.runner }), [{ ref: 'app#1', author: null, mine: false }]);
+    assert.deepEqual(A.itemAuthors(s.root, null, { env: s.env, runner: w.runner }), []);
+    assert.deepEqual(w.calls, []);
   } finally { s.done(); }
 });

@@ -510,6 +510,14 @@ command. The whole suite passes.
 TC-29, a `--confirm` not in the goal, a confirmed item that is not read, a quoted `'#12'` in the hint, and the
 `status` line with `scope` and `run: null`. The tests in the Plan table for T07 are updated. The whole suite passes.
 
+**Notes from the T02 review (2026-12-23):**
+- Match `itemAuthors` rows to the goal's items by position, never by `row.ref`: that ref is printed through
+  `forTerminal`, so it can differ from the item's own ref.
+- Check `--confirm` values and build `skip` from the items' own refs, after R4's "is this ref an item of the goal?"
+  check, never from the text the person typed.
+- In the `--confirm` hint, quote every ref that does not match a safe pattern, not only a ref that starts with `#`:
+  a platform label is any text not ending in `#`, so a tampered `inputs.json` could put shell characters in it.
+
 ## T08 — model v2: three tracks, and the estimate mark
 **Files:**
 - `cli/auto/model.mjs`
