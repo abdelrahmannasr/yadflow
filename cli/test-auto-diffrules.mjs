@@ -177,8 +177,9 @@ test('quoted paths: the escapes git writes are read; a path with a space keeps i
   assert.deepEqual(run(nl).paths, ['a\nb']);
   const half = 'diff --git a/plain "b/new\\tname"\nsimilarity index 100%\nrename from plain\nrename to "new\\tname"\n';
   assert.deepEqual(run(half).paths, ['new\tname', 'plain']);
+  // Two names with no rename to explain them cannot be read.
   const halfMode = 'diff --git a/x "b/x\\ty"\nold mode 100644\nnew mode 100755\n';
-  assert.deepEqual(run(halfMode).paths, ['x', 'x\ty']);
+  assertUnreadable(run(halfMode), 'halves that differ');
   const sp = 'diff --git a/my file.md b/my file.md\nindex 1..2 100644\n--- a/my file.md\t\n+++ b/my file.md\t\n@@ -1 +1 @@\n-a\n+b\n';
   assert.deepEqual(run(sp).paths, ['my file.md']);
   const spMode = 'diff --git a/my file.md b/my file.md\nold mode 100644\nnew mode 100755\n';
@@ -255,6 +256,83 @@ test('the answer has the R9 shape; paths are sorted, each once', () => {
   assert.deepEqual(Object.keys(a.tests), ['readable', 'style', 'answer', 'findings', 'unknownPaths']);
   assert.deepEqual(a.paths, ['a.md', 'b.md', 'c.md']);
   for (const h of run(change('.env') + change('checks/x')).hits) assert.deepEqual(Object.keys(h).slice(0, 4), ['id', 'rule', 'effect', 'trigger']);
+});
+
+test('every name a header states must agree; a name that would be dropped makes the diff unreadable', () => {
+  const hunk = '@@ -1 +1 @@\n-a\n+b\n';
+  const cases = {
+    'diff --git names .env, --- / +++ name ok.txt': `diff --git a/.env b/.env\nindex 1..2 100644\n--- a/ok.txt\n+++ b/ok.txt\n${hunk}`,
+    'diff --git names stops.mjs, the rename names x': 'diff --git a/cli/auto/stops.mjs b/ok\nsimilarity index 100%\nrename from x\nrename to ok\n',
+    'two rename from lines': 'diff --git a/.env b/ok\nsimilarity index 100%\nrename from .env\nrename from x\nrename to ok\n',
+    'two rename to lines': 'diff --git a/x b/ok\nsimilarity index 100%\nrename from x\nrename to .env\nrename to ok\n',
+    'a rename from with a copy to': 'diff --git a/x b/ok\nsimilarity index 100%\nrename from x\ncopy to ok\n',
+    'a rename from with no rename to': 'diff --git a/x b/x\nsimilarity index 100%\nrename from x\n',
+    'a rename and a --- that disagree': `diff --git a/.env b/ok\nsimilarity index 90%\nrename from .env\nrename to ok\n--- a/z\n+++ b/ok\n${hunk}`,
+    'deleted file mode with +++ b/.env': `diff --git a/ok b/ok\ndeleted file mode 100644\n--- a/ok\n+++ b/.env\n${hunk}`,
+    'new file mode with a rename': 'diff --git a/.env b/ok\nnew file mode 100644\nrename from .env\nrename to ok\n',
+    'new file mode with --- a/x': `diff --git a/x b/x\nnew file mode 100644\n--- a/x\n+++ b/x\n${hunk}`,
+    'deleted file mode with a rename': 'diff --git a/x b/y\ndeleted file mode 100644\nrename from x\nrename to y\n',
+    'halves that cannot be split and do not match the names': `diff --git a/.env b/ok\n--- a/ok\n+++ b/ok\n${hunk}`,
+    'a binary file whose halves differ, with no rename': 'diff --git a/.env b/x\nindex 1..2\nBinary files a/.env and b/x differ\n',
+  };
+  for (const [name, diff] of Object.entries(cases)) assertUnreadable(run(diff), name);
+  // A rename whose names all agree is readable, also when the halves hold spaces and cannot be split.
+  const ren = 'diff --git a/x y b/z\nsimilarity index 90%\nrename from x y\nrename to z\n--- a/x y\t\n+++ b/z\n@@ -1 +1 @@\n-a\n+b\n';
+  assert.deepEqual(run(ren).paths, ['x y', 'z']);
+  assertUnreadable(run(ren.replace('b/z\nsim', 'b/q\nsim')), 'the header names q');
+});
+
+test('a carriage return in a header line cannot be read; one in a content line is content', () => {
+  const cases = {
+    'diff --git': 'diff --git a/.env b/.env\r\nold mode 100644\nnew mode 100755\n',
+    'a mode line': 'diff --git a/.env b/.env\nold mode 100644\r\nnew mode 100755\n',
+    'rename lines': 'diff --git a/.env b/ok\nsimilarity index 100%\r\nrename from .env\r\nrename to ok\r\n',
+    '--- and +++': 'diff --git a/.env b/.env\n--- a/.env\r\n+++ b/.env\r\n@@ -1 +1 @@\n-a\n+b\n',
+    'only +++': 'diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\r\n@@ -1 +1 @@\n-a\n+b\n',
+    'the hunk header': 'diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\r\n-a\n+b\n',
+  };
+  for (const [name, diff] of Object.entries(cases)) assertUnreadable(run(diff), name);
+  const content = run('diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-a\r\n+b\r\n');
+  assert.equal(content.readable, true);
+  assert.deepEqual(ids(content), ['S4']);
+});
+
+test('diffRules never throws: a tag that is not a string, a getter that throws, an input that throws', () => {
+  const d = change('x');
+  const getter = (key) => Object.defineProperty({}, key, { enumerable: true, get() { throw new Error('boom'); } });
+  const inputs = [
+    { diff: d, repo: 'engine', tags: { x: [Object.create(null)] } },
+    { diff: d, repo: 'engine', tags: { x: [Symbol('a')] } },
+    { diff: d, repo: 'engine', tags: { x: [7] } },
+    { diff: d, repo: 'engine', tags: getter('x') },
+    Object.assign(getter('diff'), { repo: 'engine', tags: {} }),
+    Object.defineProperty({ diff: d, tags: {} }, 'repo', { enumerable: true, get() { throw new Error('boom'); } }),
+    new Proxy({}, { get() { throw new Error('boom'); }, getPrototypeOf() { return Object.prototype; } }),
+  ];
+  for (const input of inputs) {
+    let a;
+    assert.doesNotThrow(() => { a = diffRules(input); });
+    assertUnreadable(a);
+  }
+  // The style survives an error after it was read.
+  assert.equal(diffRules({ diff: d, repo: 'engine', tags: { x: [7] } }).tests.style, 'node-test');
+});
+
+test('S4 reads tag keys in lower case too: a tag on cli/Login.mjs covers cli/login.mjs', () => {
+  assert.deepEqual(ids(run(change('cli/login.mjs'), { tags: { 'cli/Login.mjs': ['auth'] } })), ['S4']);
+  // Lists that meet on one lower-case key are merged, not overwritten.
+  assert.deepEqual(ids(run(change('cli/a.mjs'), { tags: { 'cli/A.mjs': ['ui'], 'cli/a.mjs': ['pii'] } })), ['S4']);
+  assert.deepEqual(ids(run(change('cli/a.mjs'), { tags: { 'cli/a.mjs': ['pii'], 'cli/A.mjs': ['ui'] } })), ['S4']);
+  assert.deepEqual(ids(run(change('cli/login.mjs'), { tags: { 'cli/Login.mjs': ['ui'] } })), []);
+});
+
+test('the settings files S5 watches are the names productConfigPath reads (cli/manifest.mjs)', async () => {
+  const { PROJECT_FILES } = await import('./manifest.mjs');
+  for (const p of [PROJECT_FILES.productConfig, PROJECT_FILES.productConfigLegacy]) {
+    const a = run(change(p));
+    assert.deepEqual(ids(a), ['S5'], p);
+    assert.equal(a.hits[0].trigger, 'the Autopilot flag changed', p);
+  }
 });
 
 // ---- TC-82: diffrules is pure -----------------------------------------------------------------------------
