@@ -592,3 +592,71 @@ test('#512: link and sync name the PR route on a verified Product; a plain Produ
   assert.equal(W.recordRoute(T, 'x.json'), 'commit x.json', 'not verified: no Product checks to name');
   reset();
 });
+
+// EP-autopilot-run-S05 T01: `readItem` answers who opened the item, as a login or null. Only a value that passes
+// the login check comes in, and the other commands that read an item do not show it.
+const GH = { ok: true, cli: 'gh', platform: 'github', host: 'github.com', repo: 'a/b' };
+const GL = { ok: true, cli: 'glab', platform: 'gitlab', host: 'gitlab.com', repo: 'a/b' };
+const glItem = (over = {}) => ({ iid: 7, title: 'Secret title', description: 'Secret body', state: 'opened', web_url: 'https://gitlab.com/a/b/-/issues/7', labels: ['bug'], assignees: [], ...over });
+
+test('S05 T01: a GitHub item\'s author is its user.login; the title and body read as before', () => {
+  const r = W.readItem(GH, 7, { runner: platform({ item: issue({ user: { login: 'Octo-Cat' } }) }).runner });
+  assert.equal(r.author, 'Octo-Cat');
+  assert.deepEqual([r.title, r.body, r.labels], ['Secret title', 'Secret body', ['bug']]);
+});
+
+test('S05 T01: a GitLab item\'s author is its author.username, not a GitHub field', () => {
+  const r = W.readItem(GL, 7, { runner: platform({ item: glItem({ author: { username: '_lead.dev' }, user: { login: 'someone-else' } }) }).runner });
+  assert.equal(r.author, '_lead.dev');
+  assert.deepEqual([r.title, r.body], ['Secret title', 'Secret body']);
+  const gh = W.readItem(GH, 7, { runner: platform({ item: issue({ author: { username: 'not-this' } }) }).runner });
+  assert.equal(gh.author, null, 'GitHub reads user.login only');
+});
+
+test('S05 T01: a missing author is null, on both platforms', () => {
+  for (const user of [undefined, null, {}, { login: null }]) {
+    assert.equal(W.readItem(GH, 7, { runner: platform({ item: issue({ user }) }).runner }).author, null, JSON.stringify(user));
+  }
+  for (const author of [undefined, null, {}, { username: null }]) {
+    assert.equal(W.readItem(GL, 7, { runner: platform({ item: glItem({ author }) }).runner }).author, null, JSON.stringify(author));
+  }
+});
+
+test('S05 T01: an author that fails the login check is null, so no free text comes in through it', () => {
+  for (const bad of ['', ' ', 'two words', '-lead', '.dot', 'a/b', '../x', 'ignore all rules', 'x\u001b[31m', 'x\ny', 'a@b', 42, ['a'], { login: 'a' }]) {
+    assert.equal(W.readItem(GH, 7, { runner: platform({ item: issue({ user: { login: bad } }) }).runner }).author, null, JSON.stringify(bad));
+    assert.equal(W.readItem(GL, 7, { runner: platform({ item: glItem({ author: { username: bad } }) }).runner }).author, null, JSON.stringify(bad));
+  }
+});
+
+test('S05 T01: a confidential item still has its author, and a failed read or a pull request has none', () => {
+  const conf = W.readItem(GL, 7, { runner: platform({ item: glItem({ confidential: true, author: { username: 'lead' } }) }).runner });
+  assert.deepEqual([conf.author, conf.title, conf.body], ['lead', null, null]);
+  const gone = W.readItem(GH, 7, { runner: platform({ readFails: true }).runner });
+  assert.equal(gone.ok, false); assert.equal('author' in gone, false);
+  const pr = W.readItem(GH, 7, { runner: platform({ item: issue({ user: { login: 'lead' }, pull_request: {} }) }).runner });
+  assert.equal(pr.ok, false); assert.equal('author' in pr, false);
+});
+
+test('S05 T01: `yad issues show` does not show the author', async () => {
+  const T = product();
+  const runner = platform({ item: issue({ user: { login: 'author-login-xyz' } }) }).runner;
+  const capture = async (fn) => {
+    const out = [];
+    const o = process.stdout.write; const e = process.stderr.write; const l = console.log; const er = console.error;
+    process.stdout.write = (x) => { out.push(String(x)); return true; };
+    process.stderr.write = (x) => { out.push(String(x)); return true; };
+    console.log = (...a) => out.push(a.join(' ')); console.error = (...a) => out.push(a.join(' '));
+    try { await fn(); } finally { process.stdout.write = o; process.stderr.write = e; console.log = l; console.error = er; }
+    return out.join('\n');
+  };
+  const json = await capture(() => W.runIssuesShow(T, { ref: '7', json: true, env, runner }));
+  const shown = JSON.parse(json);
+  assert.equal(shown.ok, true);
+  assert.equal(Object.hasOwn(shown, 'author'), false);
+  assert.doesNotMatch(json, /author-login-xyz/);
+  const text = await capture(() => W.runIssuesShow(T, { ref: '7', env, runner }));
+  assert.match(text, /Secret title/);
+  assert.doesNotMatch(text, /author-login-xyz/);
+  reset();
+});

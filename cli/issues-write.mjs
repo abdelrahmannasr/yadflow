@@ -9,7 +9,7 @@ import path from 'node:path';
 import { run, readJSON, readPlainJSON, forTerminal, c, log, fail, hand, info, ok as said, warn, emitJSON, writeFileAtomic } from './lib.mjs';
 import { epicFiles, isVerifiedLedger, productConfigPath } from './manifest.mjs';
 import { epicIds, epicRoot, isGenesisType, isValidEpicId, PRODUCT_EPICS, WORK_ITEM_TYPES } from './epic-state.mjs';
-import { addItemLabels, closeItem, commentOnItem, removeItemLabels } from './platform.mjs';
+import { addItemLabels, closeItem, commentOnItem, LOGIN_RE, removeItemLabels } from './platform.mjs';
 import { productIdentity } from './members.mjs';
 import { prTarget } from './pr-list.mjs';
 import { repoSources } from './standup.mjs';
@@ -25,6 +25,9 @@ const clean = (v) => forTerminal(String(v ?? '')).replace(/\s+/g, ' ').trim();
 const cleanBody = (v) => String(v ?? '').split(/\r?\n/).map((l) => forTerminal(l)).join('\n');
 const httpUrl = (v) => { try { const u = new URL(v); return ['http:', 'https:'].includes(u.protocol) ? u.href : null; } catch { return null; } };
 const NO_FIELD = /doesn't exist on type|Field '[^']+' doesn't exist/i;
+// The login that opened the item (GitHub `user.login`, GitLab `author.username`), or null. Only a value that passes
+// the login check comes in, so no free text reaches a caller through it.
+const authorOf = (n, gh) => { const v = gh ? n.user?.login : n.author?.username; return typeof v === 'string' && LOGIN_RE.test(v) ? v : null; };
 
 const ITEM_TO_EPIC = { bug: 'defect', feature: 'feature', enhancement: 'change', security: 'defect', 'tech-debt': 'change', suggestion: 'change' };
 const EPIC_TO_ITEM = { defect: 'bug', hotfix: 'bug', feature: 'feature', change: 'enhancement' };
@@ -72,7 +75,8 @@ function readParent(t, number, runner) {
   return { parent: p?.iid ? { repo: p.namespace?.fullPath ?? t.repo, number: Number(p.iid) } : null };
 }
 
-// One item, in one shape, or `{ ok:false, why }`. A pull request is not an item.
+// One item, in one shape, or `{ ok:false, why }`. A pull request is not an item. `author` is a login, or null; a
+// command that shows an item builds its answer field by field, so the author shows only where it is asked for.
 export function readItem(t, number, { runner = run } = {}) {
   const gh = t.platform === 'github';
   const at = gh ? `repos/${t.repo}/issues/${number}` : `projects/${encodeURIComponent(t.repo)}/issues/${number}`;
@@ -85,7 +89,7 @@ export function readItem(t, number, { runner = run } = {}) {
   // A confidential item's labels and text drive nothing: not the type, not the parent, not a message.
   const labels = confidential ? [] : (Array.isArray(n.labels) ? n.labels : []).map((l) => clean(typeof l === 'string' ? l : l?.name)).filter(Boolean);
   const logins = (Array.isArray(n.assignees) ? n.assignees : []).map((a) => clean(gh ? a?.login : a?.username)).filter(Boolean);
-  return { ok: true, number, confidential, labels, logins, rawText: confidential ? '' : `${n.title ?? ''}\n${(gh ? n.body : n.description) ?? ''}`,
+  return { ok: true, number, confidential, labels, logins, author: authorOf(n, gh), rawText: confidential ? '' : `${n.title ?? ''}\n${(gh ? n.body : n.description) ?? ''}`,
     title: confidential ? null : clean(n.title), body: confidential ? null : cleanBody(gh ? n.body : n.description),
     url: httpUrl(gh ? n.html_url : n.web_url), state: (n.state === 'closed') ? 'closed' : 'open', kind: !gh && ['issue', 'task', 'incident', 'test_case'].includes(n.issue_type) ? n.issue_type : 'issue' };
 }
