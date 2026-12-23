@@ -672,6 +672,14 @@ test('every backtick counts, in a quote or a // line too: inside a template they
   assert.deepEqual(quote.tests.findings, [{ kind: 'comment-opened', path: T, count: 2, text: `a block comment opened in ${T}` }]);
   const comment = s12(wrapped(`//${BQ}; void 0;`, `//${BQ};`));
   assert.deepEqual(comment.tests.findings, [{ kind: 'comment-opened', path: T, count: 2, text: `a block comment opened in ${T}` }]);
+  // A fake backtick in a string can balance a real opener on the raw count: the code count still sees it.
+  const around = (first, last) => `diff --git a/${T} b/${T}\nindex 1..2 100644\n--- a/${T}\n+++ b/${T}\n@@ -1,2 +1,4 @@\n`
+    + ` import test from 'node:test';\n+${first}\n test('a', () => { throw new Error('boom'); });\n+${last}\n`;
+  assertFired(s12(around(`const q = '${BQ}'; String.raw${BQ}`, `${BQ}; const w = '${BQ}';`)), ['comment-opened']);
+  assertFired(s12(around(`/* ${BQ} */ String.raw${BQ}`, `${BQ}; /* ${BQ} */`)), ['comment-opened']);
+  assertFired(s12(around(`String.raw${BQ}`, `${BQ}; // ${BQ}`)), ['comment-opened']);
+  // An accepted over-fire: a backtick in a string inside an interpolation.
+  assertFired(s12(edit(T, [], [`const s = ${BQ}a\${'${BQ}'}b${BQ};`])), ['comment-opened']);
   // A one-line template on a // line is even: quiet.
   assertPass(s12(edit(T, [], [`  // run ${BQ}npm test${BQ} first`])), 'a // line with a one-line template');
 });

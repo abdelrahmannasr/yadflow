@@ -297,20 +297,29 @@ const closesComment = (c) => c.includes('*/') && !c.slice(0, c.indexOf('*/')).in
 // The backticks of a line once escapes are out. Quotes and `//` are not read here: inside a template they are text.
 const backticks = (c) => (c.replace(/\\./g, '').match(/`/g) ?? []).length;
 
+// The backticks of a line read as code: one-line strings and comments taken out. Paired with the raw count, which
+// reads quotes and comments as text (as they are inside a template): a block odd either way fires.
+const codeTicks = (t) => backticks(code(t).replace(/\/\*.*?\*\/|\/\/.*$/g, ''));
+
 // The signals of one block's lines. With `added`, the lines are walked in order, and a line with an odd number of
-// backticks flips "inside a template". A line inside a template, or one that flips it, gives no credit for test
-// cases or assertions (they may be text, not code); its skip marks still count. This only takes credit away.
+// backticks flips "inside a template", once for the raw count and once for the code count. A line inside a
+// template by either count, or one that flips either, gives no credit for test cases or assertions (they may be
+// text, not code); its skip marks still count. This only takes credit away.
 function signals(lines, { added = false } = {}) {
-  const n = { cases: 0, skips: 0, asserts: 0, opens: 0, closes: 0, ticks: 0, names: 0 };
-  let inside = false;
+  const n = { cases: 0, skips: 0, asserts: 0, opens: 0, closes: 0, ticks: 0, codeTicks: 0, names: 0 };
+  let inRaw = false;
+  let inCode = false;
   for (const line of lines) {
     const t = line.trim();
-    // Inside a template, a `//` line or a quote is text, not a comment or a string: count every backtick, on every
-    // line, before the `//` lines are left out and before one-line strings are taken out.
+    // Inside a template, a `//` line or a quote is text, not a comment or a string: the raw count reads every
+    // backtick, on every line, before the `//` lines are left out. The code count reads the line as code.
     const ticks = backticks(t);
-    const credit = !added || (!inside && ticks % 2 === 0);
-    if (ticks % 2) inside = !inside;
+    const cticks = codeTicks(t);
+    const credit = !added || (!inRaw && !inCode && ticks % 2 === 0 && cticks % 2 === 0);
+    if (ticks % 2) inRaw = !inRaw;
+    if (cticks % 2) inCode = !inCode;
     n.ticks += ticks;
+    n.codeTicks += cticks;
     if (!counted(line)) continue;
     const c = code(t);
     n.cases += credit ? matches(CASE_CALL, t) : 0;
@@ -359,7 +368,7 @@ function fileFindings(f) {
   const per = f.blocks.map((b) => ({ gone: signals(b.removed), come: signals(b.added, { added: true }) }));
   const gone = sum(per.map((b) => b.gone));
   const come = sum(per.map((b) => b.come));
-  const breaks = per.filter((b) => b.gone.ticks % 2 !== b.come.ticks % 2).length;
+  const breaks = per.filter((b) => b.gone.ticks % 2 !== b.come.ticks % 2 || b.gone.codeTicks % 2 !== b.come.codeTicks % 2).length;
   if (gone.cases > come.cases) out.push(finding('case-removed', f.newPath, gone.cases - come.cases));
   if (come.skips > gone.skips) out.push(finding('skip-added', f.newPath, come.skips - gone.skips));
   if (gone.names + come.names > 0) out.push(finding('skip-changed', f.newPath, gone.names + come.names));
