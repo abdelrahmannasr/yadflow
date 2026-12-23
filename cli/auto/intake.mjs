@@ -26,7 +26,7 @@ import { productConfigPath } from '../manifest.mjs';
 import { productIdentity } from '../members.mjs';
 import { repoSources } from '../standup.mjs';
 import { prTarget } from '../pr-list.mjs';
-import { detectPlatform, hostFromGitUrl, plainHost } from '../platform.mjs';
+import { detectPlatform, hostFromGitUrl, plainHost, platformLogin } from '../platform.mjs';
 import { repoPathFromGitUrl } from '../protection.mjs';
 import { ITEM_TYPES, MAX_ITEMS, PRIORITIES, labelRules, pick, pickType, platformMessage, readMilestoneItems } from '../issues.mjs';
 import { parseRef, readItem } from '../issues-write.mjs';
@@ -281,4 +281,49 @@ export function readGoal(root, goal, { env = process.env, runner = run } = {}) {
   const items = read.items.sort(byOrder).filter((i) => !seen.has(i.ref) && seen.add(i.ref)).map(({ order: _order, ...i }) => i);
   if (items.length > MAX_GOAL_ITEMS) return tooLarge(items);
   return { ok: true, source: String(goal).trim(), items, unclear: items.filter((i) => i.unclear).map((i) => i.ref) };
+}
+
+// ---- who wrote each item (EP-autopilot-run-S05 R3) ---------------------------------------------------
+
+// `[{ ref, author, mine }]`, one row per item of `goal` (the plan's `inputs.goal`: `source`, `items`), in the items'
+// order. `author` is the login that opened the item, or null; `mine` is true only for the owner's item: an author
+// and an owner's login that are both known and equal, ignoring case. The owner's login is the platform login of
+// the person running this, on the item's own platform and host, read once per platform and host.
+// Never a refusal: a ref that does not check out, a ref in `skip`, an `epic:` item (Owner decision 4: a story
+// file proves nothing, so its ref is never used and never read) and any read that fails give `author: null, mine: false` for that item alone. Only the
+// author's login is kept from an item: no title, body or label is read into the answer. `env` and `runner` are for
+// tests; the CLI passes neither.
+export function itemAuthors(root, goal, { env = process.env, runner = run, skip = [] } = {}) {
+  const items = Array.isArray(goal?.items) ? goal.items : [];
+  const form = parseGoal(goal?.source)?.form ?? null;
+  const skipped = new Set(skip ?? []);
+  const logins = new Map();
+  let ctx = null;
+  const ownerOf = (t) => {
+    const key = `${t.platform}\0${t.host ?? ''}`;
+    if (!logins.has(key)) logins.set(key, platformLogin(root, t.platform, { host: t.host, runner, env }));
+    return logins.get(key);
+  };
+  const authorOf = (ref) => {
+    const named = ref.includes('#') ? parseRef(ref) : null;
+    if (!named || named.number < 1) return null;
+    ctx ??= context(root, env, runner);
+    if (ctx.registryProblem) return null;
+    const s = sourceOf(ctx, named.label);
+    if (!s) return null;
+    const t = targetOf(ctx, s);
+    if (!t.ok) return null;
+    const r = readItem(t, named.number, { runner });
+    return r.ok && r.author ? { author: r.author, t } : null;
+  };
+  return items.map((item) => {
+    const raw = String(item?.ref ?? '');
+    const ref = forTerminal(raw);
+    const none = { ref, author: null, mine: false };
+    if (!form || form === 'epic' || skipped.has(raw)) return none;
+    const got = authorOf(raw);
+    if (!got) return none;
+    const owner = ownerOf(got.t);
+    return { ref, author: got.author, mine: !!owner && owner.toLowerCase() === got.author.toLowerCase() };
+  });
 }
