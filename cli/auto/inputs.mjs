@@ -21,6 +21,7 @@ const CAL = 'autopilot/calibration.json';
 const APPROVED = 'owner-approved provisional value, 2026-12-12';
 const PROPOSAL = 'the EP-autopilot analysis\'s proposal, written as provisional until it can be measured';
 const READ_ON = '2026-12-12';
+const LEDGER = 'the Product\'s ledger';
 
 // The provisional values: the 8 the owner approved, and the two proposals (contract: `provisional`).
 const prov = (value, note, source = APPROVED) => ({ value, status: 'provisional', source, note });
@@ -152,7 +153,8 @@ export function checkProposals(proposals, items) {
 export const unknownAccepts = (proposals, accept) => [...new Set(accept || [])].filter((r) => !proposals.some((p) => p.ref === r)).sort();
 
 // ---- the inputs -----------------------------------------------------------------------------------------------
-// `goal`: S03's answer (`source`, `items`). `calibration`: the committed calibration, or null. `limits`: S04's
+// `goal`: S03's answer (`source`, `items`, and EP-autopilot-run-S05's `epics` and `covered`; a missing one reads as
+// none). `calibration`: the committed calibration, or null. `limits`: S04's
 // `planLimits` answer, or null. `proposals`: the planner's overrides; `accept`: the refs the owner accepted.
 export function buildInputs({ goal, calibration = null, limits = null, proposals = [], accept = [] }) {
   const cal = calibration && typeof calibration === 'object' ? calibration : null;
@@ -166,7 +168,10 @@ export function buildInputs({ goal, calibration = null, limits = null, proposals
   });
   const repo = goalRepo(items);
   const route = breakdown({ goal: { items } }).route;
-  const repos = new Set(['product', ...items.map((i) => i.repo).filter(Boolean)]);
+  // The ready epics and the covered items (EP-autopilot-run-S05 R10): only ids, refs and repo names go in.
+  const epics = (goal.epics ?? []).map(({ id, refs, stories }) => ({ id, refs: [...refs], stories: stories.map(({ id: sid, repo: r, ref }) => ({ id: sid, repo: r, ref })) }));
+  const covered = [...(goal.covered ?? [])];
+  const repos = new Set(['product', ...items.map((i) => i.repo), ...epics.flatMap((e) => e.stories.map((s) => s.repo))].filter(Boolean));
   const lanes = PROVISIONAL['resources.lanesPerRepo'];
   const task = (measure, status, extra) => (repo
     ? quantile(cal, ['build_task_prs', repo, measure], status, extra)
@@ -174,7 +179,12 @@ export function buildInputs({ goal, calibration = null, limits = null, proposals
   return {
     formulaVersion: FORMULA_VERSION,
     calibrationVersion: cal && cal.calibrationVersion !== undefined ? cal.calibrationVersion : NA,
-    goal: { source: goal.source, items },
+    goal: {
+      source: goal.source,
+      items,
+      epics: { value: epics, status: 'measured', source: LEDGER },
+      covered: { value: covered, status: 'measured', source: LEDGER },
+    },
     overrides,
     sizing: sizing(cal),
     durations: {

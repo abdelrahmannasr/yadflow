@@ -221,6 +221,36 @@ test('inputs: the goal\'s repo is the one with the most items, ties by name; kMa
   assert.match(two.durations.taskWork.source, /build_task_prs\.engine\./);
 });
 
+// EP-autopilot-run-S05 R10 (T04)
+test('inputs: goal.epics and goal.covered are measured inputs from the Product\'s ledger, always present; kMax counts the lanes\' repos', () => {
+  const ledger = (value) => ({ value, status: 'measured', source: 'the Product\'s ledger' });
+  // readGoal's answer with no ready epic, and an older answer with neither field: both read as none.
+  for (const goal of [{ source: NINE, items: nineItems(), epics: [], covered: [] }, { source: NINE, items: nineItems() }]) {
+    const inputs = I.buildInputs({ goal, calibration: fixture('calibration.json') });
+    assert.deepEqual(inputs.goal.epics, ledger([]));
+    assert.deepEqual(inputs.goal.covered, ledger([]));
+    assert.equal(inputs.resources.kMax.value, 6, 'the Product and engine');
+  }
+  // Two ready epics, one with a lane in a repo no item names; engine#735 is covered by a shipped epic only.
+  const epics = [
+    { id: 'EP-a', refs: ['engine#730'], stories: [{ id: 'EP-a-S01', repo: 'engine', ref: 'engine#730' }, { id: 'EP-a-S02', repo: 'site', ref: 'engine#730', title: 'typed text' }] },
+    { id: 'EP-b', refs: ['engine#772'], stories: [{ id: 'EP-b-S01', repo: 'engine', ref: 'engine#772' }], note: 'typed text' },
+  ];
+  const covered = ['engine#730', 'engine#735', 'engine#772'];
+  const inputs = I.buildInputs({ goal: { source: NINE, items: nineItems(), epics, covered }, calibration: fixture('calibration.json') });
+  assert.deepEqual(inputs.goal.epics, ledger([
+    { id: 'EP-a', refs: ['engine#730'], stories: [{ id: 'EP-a-S01', repo: 'engine', ref: 'engine#730' }, { id: 'EP-a-S02', repo: 'site', ref: 'engine#730' }] },
+    { id: 'EP-b', refs: ['engine#772'], stories: [{ id: 'EP-b-S01', repo: 'engine', ref: 'engine#772' }] },
+  ]), 'only ids, refs and repo names go in');
+  assert.deepEqual(inputs.goal.covered, ledger(covered));
+  assert.equal(inputs.resources.kMax.value, 9, 'the Product, engine and site');
+  assert.match(inputs.resources.kMax.source, /3 repos touched \(engine, product, site\)/);
+  // A copy: changing the answer afterwards does not change the inputs.
+  epics[0].stories.pop(); covered.pop();
+  assert.equal(inputs.goal.epics.value[0].stories.length, 2);
+  assert.equal(inputs.goal.covered.value.length, 3);
+});
+
 // TC-32 (the mechanism; the CLI half is below)
 test('TC-32 (EP-autopilot-S05 criterion 4, the mechanism): a proposed override is recorded with accepted, and applied only when its ref is accepted', () => {
   const proposals = [{ ref: 'engine#788', field: 'type', value: 'feature', reason: 'looks like a contract change' }];
