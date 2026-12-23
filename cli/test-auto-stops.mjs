@@ -33,11 +33,12 @@ const view = (line, { forcePush = false } = {}) => {
 
 // ---- T02: the rule table ---------------------------------------------------------------------------------
 
-test('TC-48: the table holds S1-S9, W1-W3, Σ1-Σ2, each with its fixed id, a kind and a test function; no other ids', () => {
-  assert.deepEqual(S.RULE_IDS, ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'W1', 'W2', 'W3', 'Σ1', 'Σ2']);
+const KIND_LIST = ['command', 'path', 'usage', 'precondition', 'integrity', 'forecast', 'diff'];
+test('TC-48: the table holds S1-S12, W1-W3, Σ1-Σ2, each with its fixed id, a kind and a test function; no other ids', () => {
+  assert.deepEqual(S.RULE_IDS, ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12', 'W1', 'W2', 'W3', 'Σ1', 'Σ2']);
   assert.ok(Object.isFrozen(S.RULES));
   for (const r of S.RULES) {
-    assert.ok(['command', 'path', 'usage', 'precondition'].includes(r.kind), r.id);
+    assert.ok(KIND_LIST.includes(r.kind), r.id);
     assert.equal(r.kind, r.kinds[0]);
     assert.equal(typeof r.test, 'function', r.id);
     assert.equal(typeof r.name, 'string');
@@ -47,12 +48,17 @@ test('TC-48: the table holds S1-S9, W1-W3, Σ1-Σ2, each with its fixed id, a ki
   }
   const kindOf = Object.fromEntries(S.RULES.map((r) => [r.id, r.kinds.join('+')]));
   assert.deepEqual(kindOf, { S1: 'command', S2: 'command', S3: 'command', S4: 'command+path', S5: 'path', S6: 'usage', S7: 'usage',
-    S8: 'precondition', S9: 'command', W1: 'usage', W2: 'usage', W3: 'usage', 'Σ1': 'path', 'Σ2': 'path' });
-  assert.deepEqual(S.CHECK_IDS, ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'W1', 'W2', 'W3']);
+    S8: 'precondition', S9: 'command', S10: 'integrity', S11: 'forecast', S12: 'diff', W1: 'usage', W2: 'usage', W3: 'usage', 'Σ1': 'path', 'Σ2': 'path' });
+  assert.deepEqual(S.CHECK_IDS, ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12', 'W1', 'W2', 'W3']);
   assert.equal(S.ruleById('S6').name, 'hard ceiling');
-  assert.equal(S.ruleById('S10'), null);
+  assert.deepEqual(['S10', 'S11', 'S12'].map((id) => S.ruleById(id).name), ['session integrity', 'forecast at 2×', 'tests weakened']);
+  assert.equal(S.ruleById('S13'), null);
   // A rule answers null for a kind it does not judge.
-  for (const r of S.RULES) for (const k of ['command', 'path', 'usage', 'precondition']) if (!r.kinds.includes(k)) assert.equal(r.test({ kind: k }), null, `${r.id} ${k}`);
+  for (const r of S.RULES) for (const k of KIND_LIST) if (!r.kinds.includes(k)) assert.equal(r.test({ kind: k }), null, `${r.id} ${k}`);
+  // The other evaluators run none of the new rules.
+  assert.deepEqual(ids(S.pathRules({ paths: ['cli/x.mjs'], tags: {} })), []);
+  assert.deepEqual(ids(S.usageRules({ measured: { costMicroUsd: 1, timeMin: 1 }, planned: { costMicroUsd: 100, timeMin: 100 } })), []);
+  assert.equal(S.preconditionRule(Object.fromEntries(S.PRECONDITIONS.map((c) => [c, true]))), null);
 });
 
 test('TC-48: the table is pure — it imports nothing and reads no clock or randomness', () => {
@@ -279,6 +285,125 @@ test('S8: the precondition rule fires on each failed condition, in the table\'s 
     assert.deepEqual(r.failed, [c]);
   }
   assert.deepEqual(S.preconditionRule({}).failed, S.PRECONDITIONS);
+});
+
+// ---- EP-autopilot-run-S03 T01: S10, S11 and S12 ---------------------------------------------------------
+
+const ALL_CHECKS_TRUE = () => Object.fromEntries(S.INTEGRITY_CHECKS.map((c) => [c, true]));
+
+test('S10: the six integrity checks, in AD4\'s order; quiet when all six are true', () => {
+  assert.deepEqual(S.INTEGRITY_CHECKS, ['hook-configured', 'hooks-enabled', 'guard-unchanged', 'version-tested', 'hook-timeout', 'no-add-ons']);
+  assert.ok(Object.isFrozen(S.INTEGRITY_CHECKS));
+  assert.equal(S.integrityRule(ALL_CHECKS_TRUE()), null);
+  assert.equal(S.integrityRule({ ...ALL_CHECKS_TRUE(), 'extra-check': true }), null, 'another key that is true is quiet');
+});
+
+test('S10: fires on a failed check, a missing one and an extra key that is false, never naming the key', () => {
+  const one = S.integrityRule({ ...ALL_CHECKS_TRUE(), 'hooks-enabled': false });
+  assert.equal(one.id, 'S10');
+  assert.equal(one.effect, 'stop');
+  assert.equal(one.trigger, 'hooks-enabled');
+  assert.deepEqual(one.failed, ['hooks-enabled']);
+  const facts = ALL_CHECKS_TRUE();
+  delete facts['version-tested'];
+  const missing = S.integrityRule(facts);
+  assert.equal(missing.trigger, 'version-tested');
+  assert.deepEqual(missing.failed, ['version-tested']);
+  const extra = S.integrityRule({ ...ALL_CHECKS_TRUE(), 'rm -rf ~': false });
+  assert.equal(extra.trigger, 'an unknown check');
+  assert.deepEqual(extra.failed, []);
+  assert.doesNotMatch(extra.trigger, /rm/);
+  // Failed ids in the list's order, then `an unknown check` once; a value that is not `true` fails.
+  const mixed = S.integrityRule({ 'no-add-ons': 'yes', 'hook-configured': false, 'hooks-enabled': true, 'guard-unchanged': true, 'version-tested': true, 'hook-timeout': 1, a: false, b: null });
+  assert.equal(mixed.trigger, 'hook-configured, hook-timeout, no-add-ons, an unknown check');
+  assert.deepEqual(mixed.failed, ['hook-configured', 'hook-timeout', 'no-add-ons']);
+  // No facts, or facts that are not an object: every check failed (fail closed).
+  for (const bad of [undefined, null, 'true', [true]]) assert.deepEqual(S.integrityRule(bad).failed, S.INTEGRITY_CHECKS, String(bad));
+});
+
+test('TC-22b: S11 at 2× the chosen plan — cost first, then time; a value that cannot be read fires', () => {
+  assert.equal(S.FORECAST_PERMILLE, 2000);
+  const planned = { costMicroUsd: 4_200_000, timeMin: 190 };
+  const cost = S.forecastRule({ planned, forecast: { costMicroUsd: 8_400_000, timeMin: 200 } });
+  assert.equal(cost.id, 'S11');
+  assert.equal(cost.effect, 'stop');
+  assert.equal(cost.trigger, 'forecast cost at 2× the plan');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 8_300_000, timeMin: 200 } }), null, 'quiet at 8.3 $');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 8_300_000, timeMin: 380 } }).trigger, 'forecast time at 2× the plan');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: null, timeMin: 200 } }).trigger, 'the forecast cost cannot be read');
+  // Reached comes before not readable; cost before time.
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 8_400_000, timeMin: 380 } }).trigger, 'forecast cost at 2× the plan');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: null, timeMin: 380 } }).trigger, 'forecast time at 2× the plan');
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 1, timeMin: 1.5 } }).trigger, 'the forecast time cannot be read');
+  assert.equal(S.forecastRule({ planned: { costMicroUsd: 0, timeMin: 190 }, forecast: { costMicroUsd: 1, timeMin: 1 } }).trigger, 'the planned cost cannot be read');
+  assert.equal(S.forecastRule({ planned: { costMicroUsd: 4_200_000 }, forecast: { costMicroUsd: 1, timeMin: 1 } }).trigger, 'the planned time cannot be read');
+  assert.equal(S.forecastRule().trigger, 'the forecast cost cannot be read');
+  // Just below 2×: quiet.
+  assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: 8_399_999, timeMin: 379 } }), null);
+  // A negative number, NaN or a string cannot be read; a null or non-object argument fires the same way.
+  for (const v of [-1, NaN, '8400000']) {
+    assert.equal(S.forecastRule({ planned, forecast: { costMicroUsd: v, timeMin: 200 } }).trigger, 'the forecast cost cannot be read', String(v));
+    assert.equal(S.forecastRule({ planned: { costMicroUsd: v, timeMin: 190 }, forecast: { costMicroUsd: 1, timeMin: 1 } }).trigger, 'the planned cost cannot be read', String(v));
+  }
+  for (const bad of [null, 'x', 7]) assert.equal(S.forecastRule(bad).trigger, 'the forecast cost cannot be read', String(bad));
+});
+
+const finding = (text, kind = 'case-removed', p = 'cli/test-x.mjs') => ({ kind, path: p, count: 1, text });
+const testsAnswer = (findings, more = {}) => ({ readable: true, style: 'node-test', findings, ...more });
+
+test('S12: fires with the findings\' texts; quiet with no findings; null for a style that is not known', () => {
+  const one = S.testRule(testsAnswer([finding('2 test cases removed in cli/test-issues.mjs')]));
+  assert.equal(one.id, 'S12');
+  assert.equal(one.effect, 'stop');
+  assert.equal(one.trigger, '2 test cases removed in cli/test-issues.mjs');
+  const two = S.testRule(testsAnswer([finding('1 assertion removed in cli/test-a.mjs', 'assert-removed'), finding('test file deleted: cli/test-b.mjs', 'file-deleted')]));
+  assert.equal(two.trigger, '2 findings: 1 assertion removed in cli/test-a.mjs; test file deleted: cli/test-b.mjs');
+  assert.equal(S.testRule(testsAnswer([])), null);
+  assert.equal(S.testRule(testsAnswer([], { style: null })), null);
+});
+
+test('S12: an answer that cannot be read fires, whatever the style', () => {
+  // A list with a hole at index 1.
+  const holed = [finding('1 test case removed in cli/test-x.mjs'), null, finding('1 assertion removed in cli/test-y.mjs')];
+  delete holed[1];
+  assert.ok(!(1 in holed));
+  for (const bad of [undefined, null, 'pass', [], { style: 'node-test', findings: [] }, testsAnswer([], { readable: false }),
+    testsAnswer([], { readable: false, style: null }), testsAnswer([], { readable: 'true' }), testsAnswer(null), testsAnswer('none'),
+    testsAnswer([{ kind: 'case-removed', path: 'cli/test-x.mjs', count: 1 }]), testsAnswer([null]), testsAnswer([finding('')]),
+    testsAnswer(holed),
+    testsAnswer([finding('1 test case removed in cli/test-\nx.mjs')]), testsAnswer([finding('1 test case removed in cli/test-\u001bx.mjs')]),
+    testsAnswer([finding('1 test case removed in cli/test-\u007fx.mjs')])]) {
+    const hit = S.testRule(bad);
+    assert.equal(hit?.id, 'S12', JSON.stringify(bad));
+    assert.equal(hit.trigger, 'the diff or its inputs cannot be read');
+  }
+});
+
+test('S12: with 20 findings the trigger counts them, keeps whole texts only, and ends "; and <n> more" within 200 characters', () => {
+  const texts = Array.from({ length: 20 }, (_, i) => `1 test case removed in cli/test-file-number-${String(i).padStart(2, '0')}.mjs`);
+  const { trigger } = S.testRule(testsAnswer(texts.map((t) => finding(t))));
+  assert.ok(trigger.length <= 200, `${trigger.length}`);
+  assert.ok(trigger.startsWith('20 findings: '), trigger);
+  const m = /; and ([0-9]+) more$/.exec(trigger);
+  assert.ok(m, trigger);
+  const shown = trigger.slice('20 findings: '.length, m.index).split('; ');
+  assert.deepEqual(shown, texts.slice(0, shown.length), 'each shown text is whole, in order');
+  assert.ok(shown.length >= 1);
+  assert.equal(Number(m[1]), 20 - shown.length);
+  // The next text would not have fit.
+  const next = `20 findings: ${[...shown, texts[shown.length]].join('; ')}; and ${20 - shown.length - 1} more`;
+  assert.ok(next.length > 200);
+  // A single text longer than 200 characters is never cut: the count alone.
+  const long = S.testRule(testsAnswer([finding(`test file deleted: cli/test-${'x'.repeat(220)}.mjs`)])).trigger;
+  assert.equal(long, '1 finding, too long to show');
+  // The cap is the run log's.
+  assert.equal(S.S12_TRIGGER_MAX, R.TRIGGER_MAX);
+});
+
+test('S12: its notice names the rule', () => {
+  assert.ok(N.noticeText({ goalId: 'G-x', ref: 'stop-2', rule: 'S12', numbers: {} }).startsWith('Autopilot stopped (stop-2): S12 tests weakened'));
+  assert.ok(N.noticeText({ goalId: 'G-x', ref: 'stop-1', rule: 'S10', numbers: {} }).startsWith('Autopilot stopped (stop-1): S10 session integrity'));
+  assert.ok(N.noticeText({ goalId: 'G-x', ref: 'stop-3', rule: 'S11', numbers: {} }).startsWith('Autopilot stopped (stop-3): S11 forecast at 2×'));
 });
 
 test('isSecretFile: the secret file names, and not their look-alikes', () => {
