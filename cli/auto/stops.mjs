@@ -18,7 +18,10 @@ export const DEPLOY_BRANCHES = Object.freeze({ engine: Object.freeze(['release',
 
 // S5: the files that change Autopilot's own safeguards.
 const SELF_FILES = new Set(['cli/agent-guard.mjs', 'cli/agent-guard-worker.mjs', 'cli/agent-rules.mjs', 'cli/hook.mjs', 'cli/auto.mjs', '.claude/settings.json', '.claude/settings.local.json']);
-const SELF_DIRS = ['.github/workflows/', 'checks/', 'hooks/', 'cli/auto/'];
+const SELF_DIRS = ['.github/workflows/', 'checks/', 'hooks/', 'cli/auto/', '.claude/'];
+// Each folder or file name in S5's paths, in lower case: the guard matches a glob in a shell write target against them
+// (EP-autopilot-run-S02 R11).
+export const SELF_NAMES = Object.freeze([...new Set([...SELF_FILES, ...SELF_DIRS, 'CODEOWNERS'].flatMap((p) => p.toLowerCase().split('/').filter(Boolean)))]);
 // S4: the risk tags that mean security, privacy or money.
 const RISK_TAGS = new Set(['auth', 'payments', 'pii']);
 
@@ -144,10 +147,19 @@ function s2(input) {
   if (view.git && view.git[0] === 'push' && view.git.slice(1).some((x) => /[$`]/.test(x))) return { trigger: 'push target unknown', hint: 'write the branch name out', exact: true };
   const elsewhere = (prog === 'git' && w.slice(1).some((x) => x === '-C' || x.startsWith('--git-dir') || x.startsWith('--work-tree')))
     || ((prog === 'gh' || prog === 'glab') && w.some((x) => x === '-R' || x === '--repo' || x.startsWith('--repo=')));
-  const known = !elsewhere && typeof ctx.repo === 'string' && ctx.repo;
-  const deploy = known ? (DEPLOY_BRANCHES[ctx.repo] ?? []) : [...new Set(Object.values(DEPLOY_BRANCHES).flat())];
+  // EP-autopilot-run-S02 R7: in a run, every default branch is a deploy branch too. `defaultBranches` (from the
+  // hook) maps each registered repo, and `Product`, to its default branch. A repo it does not name is judged on the
+  // safe side: every deploy and default branch, and `main`. With no map at all, each repo's deploy list is the
+  // constant one, as before.
+  const defaults = ctx.defaultBranches && typeof ctx.defaultBranches === 'object' ? ctx.defaultBranches : null;
+  const named = (b) => (typeof b === 'string' && b ? [b.toLowerCase()] : []);
+  const known = !elsewhere && typeof ctx.repo === 'string' && ctx.repo && (!defaults || Object.hasOwn(defaults, ctx.repo)) ? ctx.repo : null;
+  const repoDefault = known ? (defaults ? (named(defaults[known])[0] ?? 'main') : 'main') : 'main';
+  const deploy = known
+    ? [...new Set([...(DEPLOY_BRANCHES[known] ?? []), ...(defaults ? [repoDefault] : [])])]
+    : [...new Set([...Object.values(DEPLOY_BRANCHES).flat(), ...(defaults ? Object.values(defaults).flatMap(named) : []), 'main'])];
   if (!deploy.length) return null;
-  const where = known ? ctx.repo : 'a deploy repo';
+  const where = known ?? 'a deploy repo';
   const isDeploy = (b) => typeof b === 'string' && deploy.includes(b.toLowerCase());
   // The branch the command runs on. `branchUnknown`: the line also switches branches or changes a setting
   // (`git switch release && git push`), so it may be any deploy branch.
@@ -170,8 +182,9 @@ function s2(input) {
   }
   if (g && (g[0] === 'merge' || g[0] === 'pull') && onDeploy && !g.includes('--abort')) return fired(`a merge into ${where} ${ctx.branchUnknown === true ? 'a deploy branch' : ctx.branch}`);
   const pr = (prog === 'gh' && w[1] === 'pr') || (prog === 'glab' && w[1] === 'mr');
-  const merges = (b) => deploy.includes(b ?? 'main');
-  if (pr && w[2] === 'merge' && merges(ctx.defaultBranch)) return fired(`a merge into ${where} ${ctx.defaultBranch ?? 'main'}`);
+  // A PR merges into the repo's default branch.
+  const mergesDeploy = deploy.includes(repoDefault);
+  if (pr && w[2] === 'merge' && mergesDeploy) return fired(`a merge into ${where} ${repoDefault}`);
   if (pr && ['merge', 'create', 'edit', 'update'].includes(w[2])) {
     const base = flagValue(w, prog === 'gh' ? ['--base', '-B'] : ['--target-branch', '-b']);
     if (isDeploy(base)) return fired(`a merge request into ${where} ${base}`);
@@ -182,7 +195,7 @@ function s2(input) {
       const base = fieldValue(api.fields, 'base');
       if (base === null || isDeploy(base)) return fired(`a merge through the API, in ${where}`);
     }
-    if (/\/pulls\/[0-9]+\/merge$/.test(api.path) && api.method !== 'GET' && merges(ctx.defaultBranch)) return fired(`a merge through the API, in ${where}`);
+    if (/\/pulls\/[0-9]+\/merge$/.test(api.path) && api.method !== 'GET' && mergesDeploy) return fired(`a merge through the API, in ${where}`);
     const ref = /(?:^|\/)git\/refs\/heads\/(.+)$/.exec(api.path);
     if (ref && api.method !== 'GET' && isDeploy(ref[1])) return fired(`a deploy branch moved through the API, in ${where}`);
   }
