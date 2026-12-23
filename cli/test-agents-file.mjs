@@ -885,7 +885,7 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   // timed. The other runs are timed, but a shared CI machine has passed 5 s on work that takes 0.5 s here, past
   // the guard's own 5 s cut-off. So each timed line is judged with no deadline (`uncut`): the verdict is exact,
   // never a refusal for running out of time, and a slow line cannot pass by being refused at the cut-off. Each gets
-  // `SLOW`, the cut-off plus 1.5 s; a reading that has turned quadratic takes minutes on such a line, so it still
+  // `SLOW`, three times the cut-off; a reading that has turned quadratic takes minutes on such a line, so it still
   // shows. Nested tails keep 6 s; that case runs into the cut-off inside
   // the brace expansion by design. The lines read in full, with their output read too (#535), take about 1.2 s
   // here, and a CI runner has been about four times slower: near the cut-off, which would refuse them. They are
@@ -893,7 +893,9 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   // that has turned quadratic takes minutes on such a line, so it still shows.
   const within = (ms) => (process.env.NODE_V8_COVERAGE ? Infinity : ms);
   const { MAX_JUDGED, JUDGE_BUDGET_MS } = await import('./agent-guard.mjs');
-  const SLOW = JUDGE_BUDGET_MS + 1500;
+  // Three times the cut-off (#846 CI: Node 18 took 6.65 s on `bash -c "$(echo x)";` at half the cap, past the
+  // cut-off plus 1.5 s). A reading that has turned quadratic takes minutes on these lines, so it still shows.
+  const SLOW = JUDGE_BUDGET_MS * 3;
   const { uncut, done } = await budgetedGuard();
   t.after(done);
   const line = `${'cat <<X\n'.repeat(60000)}gh pr merge 5`;
@@ -987,7 +989,7 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
   // 5 s cut-off would turn any of them into "took too long" on a slow enough runner: the coverage leg runs the
   // near-limit `case` line in about 1.8 s on a laptop, and a CI runner has been about four times slower. So
   // `exact` runs the real guard with no deadline (`uncut`), so the verdict checked never depends on the runner's
-  // speed, and the long lines are timed against `SLOW` (the 5 s cut-off plus 1.5 s): a CI runner has passed the
+  // speed, and the long lines are timed against `SLOW` (three times the 5 s cut-off): a CI runner has passed the
   // cut-off on lines that take 0.5 s here, and a reading that has turned quadratic still shows.
   const exact = (l) => uncut(l);
   // Review round 1: nested process substitutions are refused past their bound, not read in quadratic time.
@@ -1025,10 +1027,12 @@ test('#492: a line of many heredocs that never end is judged in bounded time; on
 
 test('#518: a long line the bash and zsh readings are added for is judged in bounded time', async (t) => {
   // Judged with no deadline (`uncut`), as in #492: a CI runner has taken 4.8 s on the heredoc line here, so near
-  // the guard's own 5 s cut-off. `SLOW` (the cut-off plus 1.5 s) still shows a reading that has turned quadratic.
+  // the guard's own 5 s cut-off. `SLOW` (three times the cut-off) still shows a reading that has turned quadratic.
   const within = (ms) => (process.env.NODE_V8_COVERAGE ? Infinity : ms);
   const { JUDGE_BUDGET_MS } = await import('./agent-guard.mjs');
-  const SLOW = JUDGE_BUDGET_MS + 1500;
+  // Three times the cut-off (#846 CI: Node 18 took 6.65 s on `bash -c "$(echo x)";` at half the cap, past the
+  // cut-off plus 1.5 s). A reading that has turned quadratic takes minutes on these lines, so it still shows.
+  const SLOW = JUDGE_BUDGET_MS * 3;
   const { uncut, done } = await budgetedGuard();
   t.after(done);
   for (const line of [`${'npm run lint >&- ; '.repeat(40000)}gh pr view 1`, `${'echo x >! f; '.repeat(40000)}bash f`, `cat > f <<'E'\n${'npm run lint\n'.repeat(45000)}E\nbash f >&-`]) {
