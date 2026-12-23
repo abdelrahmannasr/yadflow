@@ -2,14 +2,16 @@
 // model, `inputs.json`; architecture flow 1, steps 3 and 4).
 //
 // Every value input is `{ value, status, source }`:
-//   measured        a figure of the committed calibration (autopilot/calibration.json), p10/p50/p90 → a/m/b;
+//   measured        a figure of the committed calibration (autopilot/calibration.json), p10/p50/p90 → a/m/b; or
+//                   `goal.epics` and `goal.covered`, read from the Product's ledger (EP-autopilot-run-S05 R10);
 //   measured-proxy  measured, but from a nearby measure, which the source names (D12);
 //   derived         worked out from other inputs or the sizing table, which the source names;
 //   provisional     the values the owner approved on 2026-12-12, and two proposals written as provisional;
 //   published       the price table and the normal table;
 //   not-available   a figure the calibration does not have. Never a guess: the model then says "not available"
 //                   in every field it feeds (S02 R6).
-// The structure the model reads unwrapped (`goal`, `policies`, `classicPolicy`) stays as it is. No clock value is
+// The structure the model reads unwrapped (`goal`'s `source` and `items`, `policies`, `classicPolicy`) stays as it
+// is; `goal` also holds `epics` and `covered` in the value form above. No clock value is
 // written here: the same goal, calibration and readings give the same inputs, so the same sha256.
 import os from 'node:os';
 import { NA, breakdown, FORMULA_VERSION } from './model.mjs';

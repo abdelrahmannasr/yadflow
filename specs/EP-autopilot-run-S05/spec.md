@@ -497,6 +497,7 @@ build-state marks shipped, and a lane in a repo that is not connected. The whole
 **Files:**
 - `cli/auto/inputs.mjs`
 - `cli/test-auto-plan.mjs`
+- `cli/auto/view/page.mjs` and `cli/test-auto-report.mjs`: so the page's inputs list leaves `goal` out (found in T04).
 
 **Done when:** `buildInputs` writes `goal.epics` and `goal.covered` as `{value, status: "measured", source}` (each
 always present) and counts the lanes' repos in `kMax`, with a test. The plan of a goal with no ready epic is unchanged (the golden tests pass
