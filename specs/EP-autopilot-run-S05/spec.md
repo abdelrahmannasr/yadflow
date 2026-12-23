@@ -432,7 +432,7 @@ Golden files:
   `track`.
 - `cli/fixtures/autopilot/inputs.json` does not change. It is the worked example's frozen input, so it keeps its
   `formulaVersion: "autopilot-model/1"` while the golden `plan.json` says `/2`. The model reads neither that field
-  nor a missing `goal.epics` (read as none). A comment beside the golden test says so. The CLI tests compare the
+  nor a missing `goal.epics` (read as none) or `goal.covered` (read as `[]`). A comment beside the golden test says so. The CLI tests compare the
   plan, not the inputs, with the golden file (`goldenFor`, `test-auto-plan.mjs:129`).
 - The field-by-field test against `worked-plan.json` maps its `autopilot` track to `autopilot-full` (ids
   `autopilot/…` → `autopilot-full/…`).
@@ -576,7 +576,15 @@ Shape activity, holds only the ready lanes, has no `estimate`, and its activity 
 goal with no ready epic, where `autopilot-build` carries `estimate: true` (TC-31, model half). A mixed goal, where
 Build holds only the ready lanes and `classic` and `autopilot-full` plan every item. A two-repo story's `@<repo>`
 ids. A malformed `goal.epics`. An item in `goal.covered` and in no epic's `refs` adds no work: "not covered" means
-"not in `covered`", not "in no epic's `refs`". The whole suite passes.
+"not in `covered`", not "in no epic's `refs`". A malformed `goal.covered` (not a list, a ref that is not a string,
+or a ref not in `goal.items`) throws, as a malformed `goal.epics` does. The whole suite passes.
+
+**Notes from the T03 review (2026-12-23):**
+- A missing `goal.covered` reads as `[]`, as a missing `goal.epics` reads as none: every item is then uncovered,
+  which keeps v1's numbers for the frozen `inputs.json`.
+- **Open owner question, to settle before T10 is built:** a goal where every item is covered and no epic is ready
+  (every item is linked to a shipped epic) gives the model no stories at all. The spec does not yet say whether
+  `yad auto plan` refuses it ("nothing left to build") or the model plans zero work.
 
 ## T11 — per-activity budgets
 **Files:**
