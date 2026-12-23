@@ -197,9 +197,9 @@ Words used below.
   | Kind | Fires when, in one test file | Finding text |
   |---|---|---|
   | `case-removed` | the removed lines hold more test-case calls than the added lines. A test-case call is `test(`, `describe(` or `suite(`, optionally with `.skip`, `.only` or `.todo` before the `(`, not just after a letter, digit, `_`, `$` or `.` (so `regex.test(` and `t.test(` do not count). `it(` does not count: the engine uses `it` as a helper name (`test-issues.mjs:180`). | `1 test case removed in <path>` / `<n> test cases removed in <path>` |
-  | `skip-added` | the added lines hold more skip marks than the removed lines. A skip mark is any of: a call of `skip`, `only`, `todo` or `runOnly` after a name, `)` or `]` (`test.skip(`, `it.only(`, `t.skip(`, `ctx.skip(`, `t.skip?.(`, `t.skip.call(` / `.apply(` / `.bind(`, `t['skip'](` with any quote); the key `skip`, `only` or `todo`, bare, in quotes or in `[…]` (`skip:`, `'skip':`, `"skip":`, `['skip']:`), just after `{` or `,`, or at the start of the trimmed line (the many-line form at `cli/test.mjs:1137-1138`); any quoted key that holds a `\` escape; the bare word `skip`, `only` or `todo` as a shorthand key, after `{` or `,` and before `,` or `}` (`{ skip }`, `{ a, skip, b }`), outside a one-line string. A property read (`p.skip.x`) is not a mark. | `1 skip or only added in <path>` / `<n> skips or onlys added in <path>` |
+  | `skip-added` | the added lines hold more skip marks than the removed lines. A skip mark is any of: a call of `skip`, `only`, `todo` or `runOnly` after a name, `)` or `]` (`test.skip(`, `it.only(`, `t.skip(`, `ctx.skip(`, `t.skip?.(`, `t.skip.call(` / `.apply(` / `.bind(`, `t['skip'](` with any quote); the key `skip`, `only` or `todo`, bare, in quotes or in `[…]` (`skip:`, `'skip':`, `"skip":`, `['skip']:`), just after `{` or `,`, or at the start of the trimmed line (the many-line form at `cli/test.mjs:1137-1138`); any quoted key that holds a `\` escape; the bare word `skip`, `only` or `todo` as a shorthand key, after `{` or `,` or at the start of the line, and before `,` or `}` or at the end of the line (`{ skip }`, `{ a, skip, b }`, or `skip,` or a last `skip` on its own line in a many-line object), outside a one-line string. A property read (`p.skip.x`) is not a mark. | `1 skip or only added in <path>` / `<n> skips or onlys added in <path>` |
   | `skip-changed` | a changed line (added or removed) defines a name that ends in `SKIP` (`const LINK_SKIP = …`, `let DEV_ZERO_SKIP = …`). The engine keeps shared skips in such names (`test-detect.mjs:2476`, `test-hooks.mjs:1257`, `test.mjs:2034`), and a change to one skips every test that uses it. | `a shared skip changed in <path>` |
-  | `comment-opened` | the added lines open more block comments that do not close on the same line (`/*` with no `*/` after it, outside a one-line string) than the removed lines; or the removed lines close more (`*/` with no `/*` before it) than the added lines; or the added or the removed lines, outside one-line strings, hold an odd number of backticks (a template string that opens or closes across lines and swallows the tests after it). Such a comment can hide whole tests without changing a counted line. A block comment that closes on its own line (`/* page */`) is not counted. A **one-line string** is a `'…'`, `"…"` or `` `…` `` that opens and closes on the line; a quote that does not close leaves the `/*` in place. | `a block comment opened in <path>` |
+  | `comment-opened` | the added lines open more block comments that do not close on the same line (`/*` with no `*/` after it, outside a one-line string) than the removed lines; or the removed lines close more (`*/` with no `/*` before it) than the added lines; or a **change block** (a run of `-`/`+` lines between two unchanged lines, or a hunk's edge) whose added lines and removed lines, outside one-line strings, differ in whether they hold an odd or even number of backticks (a template string opened or closed there swallows the lines after it, the unchanged ones too). A template written, removed or edited whole in one block is even, so it is quiet. Within a block, the added lines are read in order: a line inside a template that the block opened, or one that opens or closes it, gives no credit for test cases or assertions (it may be text, not code), while its skip marks still count. Such a comment can hide whole tests without changing a counted line. A block comment that closes on its own line (`/* page */`) is not counted. A **one-line string** is a `'…'`, `"…"` or `` `…` `` that opens and closes on the line; a quote that does not close leaves the `/*` in place. | `a block comment opened in <path>` |
   | `assert-removed` | the removed lines hold more assertion calls than the added lines. An assertion call is `assert(` or `assert.<name>(`, with `t.assert.` counted the same. Each call counts, also two on one line. | `1 assertion removed in <path>` / `<n> assertions removed in <path>` |
   | `file-deleted` | the file is deleted (`deleted file mode`), or renamed to any other path (a test file, or the same name in another case, too). The scripts name each file exactly, and node skips a missing one with no error. A rename to a test file is also judged by the rows above, on its new path. | `test file deleted: <path>` |
 
@@ -327,7 +327,7 @@ These are the readings this spec takes where the inputs leave a choice or disagr
       helper;
     - an early `return`, or tests wrapped in `if (false) {` … `}`;
     - a skip through a shared value whose name does not end in `SKIP` (`IS_WINDOWS`, `const unix = { skip: … }`
-      used later);
+      used later), or through a name that holds the word (`t[K]()` or `{ [K]: true }` with `K = 'skip'`);
     - sub-tests made with `t.test(` (not counted as test cases);
     - a regex literal that holds a quote, read as the start of a one-line string (`x = /'/; /* '` opens a comment
       S12 does not see);
@@ -346,7 +346,7 @@ These are the readings this spec takes where the inputs leave a choice or disagr
     `coverage` and their `pre`/`post` keys.
 14. **An added or deleted `package.json` cannot be read** (R8, 2026-12-23): a side with no `package.json` (`null`)
     answers unreadable, so S12 fires. Both readings stop the run, and this one needs less code.
-15. **Four more ways round S12 are closed** (R10, R12, 2026-12-23). Each makes S12 stricter:
+15. **Five more ways round S12 are closed** (R10, R12, 2026-12-23). Each makes S12 stricter:
     - any rename of a test file is `file-deleted` for its old path, a rename to another test file or a case
       variant too;
     - a line that starts with `*` is counted, so a skip on a line that goes on from the one before is read;
@@ -354,7 +354,8 @@ These are the readings this spec takes where the inputs leave a choice or disagr
       key with a `\` escape, and a shorthand key between commas;
     - `.npmrc` answers `unknown`;
     - `comment-opened` reads outside one-line strings (on the last 40 engine commits, 4 of its 7 stops were
-      `'src/*.js'`-style strings), and also fires on a removed `*/` and on an odd number of backticks.
+      `'src/*.js'`-style strings), and also fires on a removed `*/` and on a change block that opens or closes a
+      template string. Test cases and assertions written inside such a template give no credit.
     The ways round that are left (`process.exit(`, a replaced assertion helper, a regex literal holding a quote)
     are listed in decision 12; the reviewer's `test-weakened` category covers them.
 
@@ -366,11 +367,11 @@ the other reading. Say if one should change.
 - A shorthand skip key is read after one-line strings are taken out, so `'resume, skip, end'` does not count. The
   same words in a regex literal still do.
 - A deleted test file gives `file-deleted` alone. Its removed lines are not counted as well.
-- A removed whole block comment fires `comment-opened` (its closer goes), and so does an edit to the first line of
-  a template that spans lines (one backtick removed, one added). Both stop the run; the owner resumes.
+- A removed whole block comment fires `comment-opened` (its closer goes). It stops the run; the owner resumes. A
+  template removed whole, or an edit to the first line of a template that spans lines, is quiet: its block is even.
 - `count` is 1 for `file-deleted` and the R10b kinds. For `skip-changed` it is the number of changed lines, and for
-  `comment-opened` it is the net opens, plus the net closes removed, plus 1 for each side with an odd number of
-  backticks.
+  `comment-opened` it is the net opens, plus the net closes removed, plus 1 for each change block whose added and
+  removed lines differ in backtick parity.
 - A threshold that is not a whole number on either side is `coverage-lowered`.
 - Test files (R10) and the paths of R12 are also matched in lower case. Any `cli/test…` path that is not an R10
   test file is `unknown`, including a deeper one such as `cli/test-data/x.mjs`.

@@ -637,6 +637,33 @@ test('Owner decision 15: a renamed test file, a line that starts with *, more sk
   assertPass(s12(edit(T, [], ['const s = `a \\` b`;'])), 'escaped backtick');
 });
 
+test('templates per change block, template text gives no credit, and a shorthand key on its own line', () => {
+  // A diff from lines marked ' ', '-' or '+'.
+  const marked = (ls) => {
+    const o = ls.filter((l) => l[0] !== '+').length;
+    const n = ls.filter((l) => l[0] !== '-').length;
+    return `diff --git a/${T} b/${T}\nindex 1..2 100644\n--- a/${T}\n+++ b/${T}\n@@ -1,${o} +1,${n} @@\n${ls.join('\n')}\n`;
+  };
+  // 1. A template opened in one block and closed in another swallows the unchanged test between them.
+  const wrap = s12(marked([`+String.raw${BQ}`, " test('a', () => {});", `+${BQ};`]));
+  assert.deepEqual(wrap.tests.findings, [{ kind: 'comment-opened', path: T, count: 2, text: `a block comment opened in ${T}` }]);
+  assertFired(s12(marked([`+const a = ${BQ}x${BQ};`, `+const b = ${BQ}`, " test('a', () => {});", `+${BQ};`])), ['comment-opened']);
+  // A template written, removed or edited whole in one block is even: quiet.
+  assertPass(s12(marked([`+const sh = ${BQ}`, '+echo hi', `+${BQ};`])), 'a new template');
+  assertPass(s12(marked([`-const sh = ${BQ}`, '-echo', `-${BQ};`])), 'a removed template');
+  assertPass(s12(marked([`-const sh = ${BQ}one`, `+const sh = ${BQ}two`, ' echo', ` ${BQ};`])), 'an edited first line');
+  // 2. Inside one block: a test removed and added again inside a template gives no credit, so it is removed.
+  const inside = s12(marked(["-test('a', () => {", '-  assert.ok(1);', '-});', `+String.raw${BQ}`, "+  test('a', () => {", '+    assert.ok(1);', '+  });', `+${BQ};`]));
+  assert.deepEqual(kinds(inside), ['assert-removed', 'case-removed']);
+  // Its skip marks still count.
+  assertFired(s12(marked([`+const s = ${BQ}`, `+t.${SK}();`, `+${BQ};`])), ['skip-added']);
+  // A test re-indented with no template in its block keeps its credit.
+  assertPass(s12(marked(["-test('a', () => {", '-  assert.ok(1);', '-});', "+  test('a', () => {", '+    assert.ok(1);', '+  });'])), 're-indented');
+  // 3. A shorthand key on its own line in a many-line object, with a comma or last.
+  assertFired(s12(marked(["  test('x', {", '   timeout: 1,', `+  ${SK},`, ' }, () => {'])), ['skip-added']);
+  assertFired(s12(marked(["  test('x', {", '-  timeout: 1', '+  timeout: 1,', `+  ${ON}`, ' }, () => {'])), ['skip-added']);
+});
+
 test('R12: .npmrc at any depth answers unknown', () => {
   for (const p of ['.npmrc', 'cli/.NPMRC', 'a/b/.npmrc']) {
     const a = run(change(p));

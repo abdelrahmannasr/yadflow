@@ -110,7 +110,8 @@ const HEADER_WORDS = ['index ', 'old mode ', 'new mode ', 'deleted file mode ', 
 const NAME_WORDS = { 'rename from ': 'from', 'rename to ': 'to', 'copy from ': 'from', 'copy to ': 'to' };
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/;
 
-// The diff text → [{ oldPath, newPath, added, deleted, binary, removedLines, addedLines }], one per file. Throws
+// The diff text → [{ oldPath, newPath, added, deleted, binary, removedLines, addedLines, blocks }], one per file.
+// A block is one run of `-`/`+` lines between two unchanged lines (or a hunk's edge): `{ removed, added }`. Throws
 // Unreadable on any form of R11.
 function readDiff(diff) {
   const lines = diff.split('\n');
@@ -122,7 +123,7 @@ function readDiff(diff) {
     if (!head.startsWith('diff --git ') || head.includes('\r')) fail();
     i += 1;
     const file = { halves: headerPaths(head.slice('diff --git '.length)), from: null, to: null, minus: undefined, plus: undefined,
-      header: head.slice('diff --git '.length), named: null, added: false, deleted: false, binary: false, removedLines: [], addedLines: [] };
+      header: head.slice('diff --git '.length), named: null, added: false, deleted: false, binary: false, removedLines: [], addedLines: [], blocks: [] };
     // The header: everything before the first hunk, a `Binary files` line, or the next file.
     while (i < lines.length && !lines[i].startsWith('diff --git ') && !lines[i].startsWith('@@')) {
       const line = lines[i];
@@ -165,13 +166,18 @@ function readDiff(diff) {
       let newLeft = m[4] === undefined ? 1 : Number(m[4]);
       i += 1;
       hunks += 1;
+      let block = null;
+      const blockOf = () => {
+        if (!block) { block = { removed: [], added: [] }; file.blocks.push(block); }
+        return block;
+      };
       while (oldLeft > 0 || newLeft > 0) {
         if (i >= lines.length) fail();
         const line = lines[i];
         const sign = line[0];
-        if (sign === ' ' && oldLeft > 0 && newLeft > 0) { oldLeft -= 1; newLeft -= 1; }
-        else if (sign === '-' && oldLeft > 0) { oldLeft -= 1; file.removedLines.push(line.slice(1)); }
-        else if (sign === '+' && newLeft > 0) { newLeft -= 1; file.addedLines.push(line.slice(1)); }
+        if (sign === ' ' && oldLeft > 0 && newLeft > 0) { oldLeft -= 1; newLeft -= 1; block = null; }
+        else if (sign === '-' && oldLeft > 0) { oldLeft -= 1; file.removedLines.push(line.slice(1)); blockOf().removed.push(line.slice(1)); }
+        else if (sign === '+' && newLeft > 0) { newLeft -= 1; file.addedLines.push(line.slice(1)); blockOf().added.push(line.slice(1)); }
         else if (sign !== '\\') fail();
         i += 1;
       }
@@ -212,7 +218,7 @@ function resolve(file) {
   if (oldName === null || newName === null) fail();
   if (!file.halves && file.header !== `a/${oldName} b/${newName}`) fail();
   return { oldPath: added ? null : oldName, newPath: deleted ? null : newName, added, deleted, binary: file.binary,
-    copied: file.named === 'copy', removedLines: file.removedLines, addedLines: file.addedLines };
+    copied: file.named === 'copy', removedLines: file.removedLines, addedLines: file.addedLines, blocks: file.blocks };
 }
 
 // ---- the inputs -------------------------------------------------------------------------------------------
@@ -265,7 +271,8 @@ const counted = (line) => !line.trim().startsWith('//');
 //     `.skip.call(` / `.apply(` / `.bind(`, and `['skip'](` with any quote;
 //   - the key `skip`/`only`/`todo`, bare, quoted or in `[…]`, just after `{` or `,` or at the start of the line,
 //     then `:`; and any quoted key that holds a `\` escape (it could spell `skip`);
-//   - `skip`/`only`/`todo` bare as a shorthand key, just after `{` or `,` and before `,` or `}` (`{ a, skip, b }`),
+//   - `skip`/`only`/`todo` bare as a shorthand key, just after `{` or `,` or at the start of the line, and before
+//     `,` or `}` or at the end of the line (`{ a, skip, b }`, or `skip,` on its own line in a many-line object),
 //     read after one-line strings are taken out, so `'resume, skip, end'` does not count.
 //   A property read such as `p.skip.x` is not a mark.
 // - An assertion call: `assert(` or `assert.<name>(` (a chain too), also after one name and a `.` (`t.assert.ok(`).
@@ -274,7 +281,7 @@ const CASE_CALL = /(?<![\w$.])(?:test|describe|suite)(?:\.(?:skip|only|todo))?\(
 const SKIP_CALL = /(?<=[\w$)\]])(?:\.(?:skip|only|todo|runOnly)|\[\s*(['"`])(?:skip|only|todo|runOnly)\1\s*\])(?:\?\.)?(?:\.(?:call|apply|bind))?(?:\?\.)?\(/g;
 const SKIP_KEY = /(?:^|[{,])\s*(?:skip|only|todo)\s*:/g;
 const QUOTED_KEY = /(?:^|[{,])\s*\[?\s*(['"`])((?:(?!\1)[^\\]|\\.)*)\1\s*\]?\s*:/g;
-const SKIP_SHORT = /[{,]\s*(?:skip|only|todo)\s*(?=[,}])/g;
+const SKIP_SHORT = /(?:^|[{,])\s*(?:skip|only|todo)\s*(?=[,}]|$)/g;
 const ASSERT_CALL = /(?<![\w$.])(?:[A-Za-z_$][\w$]*\.)?assert(?:\.[A-Za-z_$][\w$]*)*\(/g;
 const SKIP_NAME = /(?<![\w$])[\w$]*SKIP\s*=(?![=>])/;
 const matches = (re, s) => [...s.matchAll(re)].length;
@@ -290,18 +297,25 @@ const closesComment = (c) => c.includes('*/') && !c.slice(0, c.indexOf('*/')).in
 // The backticks left once one-line strings and escapes are out: each one opens or closes a template that spans lines.
 const backticks = (c) => (c.replace(/\\./g, '').match(/`/g) ?? []).length;
 
-function signals(lines) {
+// The signals of one block's lines. With `added`, the lines are walked in order, and a line with an odd number of
+// backticks flips "inside a template". A line inside a template, or one that flips it, gives no credit for test
+// cases or assertions (they may be text, not code); its skip marks still count. This only takes credit away.
+function signals(lines, { added = false } = {}) {
   const n = { cases: 0, skips: 0, asserts: 0, opens: 0, closes: 0, ticks: 0, names: 0 };
+  let inside = false;
   for (const line of lines) {
     if (!counted(line)) continue;
     const t = line.trim();
     const c = code(t);
-    n.cases += matches(CASE_CALL, t);
+    const ticks = backticks(c);
+    const credit = !added || (!inside && ticks % 2 === 0);
+    if (ticks % 2) inside = !inside;
+    n.cases += credit ? matches(CASE_CALL, t) : 0;
     n.skips += matches(SKIP_CALL, t) + matches(SKIP_KEY, t) + quotedKeys(t) + matches(SKIP_SHORT, c);
-    n.asserts += matches(ASSERT_CALL, t);
+    n.asserts += credit ? matches(ASSERT_CALL, t) : 0;
     n.opens += opensComment(c) ? 1 : 0;
     n.closes += closesComment(c) ? 1 : 0;
-    n.ticks += backticks(c);
+    n.ticks += ticks;
     n.names += SKIP_NAME.test(t) ? 1 : 0;
   }
   return n;
@@ -325,8 +339,9 @@ const finding = (kind, path, count) => ({ kind, path, count, text: TEXTS[kind](p
 //   (Owner decision 15). A rename to a test file is then also judged on its new path.
 // - A test file shown as binary: `case-removed` with count 1 (its tests cannot be read).
 // - Otherwise each signal is counted net, added minus removed, on the new path.
-// - `comment-opened` also fires when the removed lines close more block comments than the added lines do, and when
-//   the added or the removed lines leave an odd number of backticks (a template opened or closed across lines).
+// - `comment-opened` also fires when the removed lines close more block comments than the added lines do, and once
+//   for each block whose added and removed lines differ in the parity of their backticks: a template opened or
+//   closed there swallows the lines after it. A template written, removed or edited whole in one block is even.
 function fileFindings(f) {
   const oldTest = f.oldPath !== null && isTestFile(f.oldPath);
   const newTest = f.newPath !== null && isTestFile(f.newPath);
@@ -334,12 +349,19 @@ function fileFindings(f) {
   if (oldTest && f.oldPath !== f.newPath && !f.copied) out.push(finding('file-deleted', f.oldPath, 1));
   if (!newTest) return out;
   if (f.binary) return [...out, finding('case-removed', f.newPath, 1)];
-  const gone = signals(f.removedLines);
-  const come = signals(f.addedLines);
+  // Summed over the blocks, from a fresh zero each time.
+  const sum = (list) => list.reduce((a, b) => {
+    for (const k of Object.keys(a)) a[k] += b[k];
+    return a;
+  }, signals([]));
+  const per = f.blocks.map((b) => ({ gone: signals(b.removed), come: signals(b.added, { added: true }) }));
+  const gone = sum(per.map((b) => b.gone));
+  const come = sum(per.map((b) => b.come));
+  const breaks = per.filter((b) => b.gone.ticks % 2 !== b.come.ticks % 2).length;
   if (gone.cases > come.cases) out.push(finding('case-removed', f.newPath, gone.cases - come.cases));
   if (come.skips > gone.skips) out.push(finding('skip-added', f.newPath, come.skips - gone.skips));
   if (gone.names + come.names > 0) out.push(finding('skip-changed', f.newPath, gone.names + come.names));
-  const hidden = Math.max(0, come.opens - gone.opens) + Math.max(0, gone.closes - come.closes) + (come.ticks % 2) + (gone.ticks % 2);
+  const hidden = Math.max(0, come.opens - gone.opens) + Math.max(0, gone.closes - come.closes) + breaks;
   if (hidden) out.push(finding('comment-opened', f.newPath, hidden));
   if (gone.asserts > come.asserts) out.push(finding('assert-removed', f.newPath, gone.asserts - come.asserts));
   return out;
