@@ -167,10 +167,13 @@ test('yad auto: its codes are not in the public catalog (docs/CLI.md, yad doctor
 
 const rules = await import('./agent-rules.mjs');
 const guide = await import('./agent-guide.mjs');
+// The classes that come before their commands (EP-autopilot-run-S02 R12): the commands come in S07.
+const RUN_ONLY = ['run', 'resume'];
 
 test('yad auto: every action has a hidden class; choose and stop --clear are the person\'s', () => {
   const keys = Object.keys(rules.COMMAND_CLASS).filter((k) => k === 'auto' || k.startsWith('auto '));
-  assert.deepEqual(keys.sort(), AUTO_ACTIONS.map((a) => `auto ${a}`).sort());
+  // EP-autopilot-run-S02 R12: `run` and `resume` have their class before their command (S07), and no other key.
+  assert.deepEqual(keys.sort(), [...AUTO_ACTIONS, ...RUN_ONLY].map((a) => `auto ${a}`).sort());
   for (const k of keys) assert.equal(rules.COMMAND_CLASS[k].hidden, true, k);
   assert.equal(rules.classify(['auto', 'choose']), 'human-only');
   assert.equal(rules.classify(['auto', 'stop'], ['clear']), 'human-only');
@@ -190,12 +193,12 @@ test('yad auto: no list for people or agents names it — the human-only list, A
   };
   for (const [name, text] of Object.entries(texts)) {
     assert.ok(text.length > 0, name);
-    assert.doesNotMatch(text, /\byad auto\b|\bauto (plan|choose|status|calibrate|stop)\b|autopilot/i, name);
+    assert.doesNotMatch(text, /\byad auto\b|\bauto (plan|choose|status|calibrate|stop|run|resume)\b|autopilot/i, name);
   }
   // The allow list is the one the last release wrote: nothing new to ship.
   assert.deepEqual(rules.readAllowList(), rules.SHIPPED_ALLOW_LISTS.at(-1));
   assert.ok(rules.visibleCommands().every(([, e]) => !e.hidden));
-  assert.equal(rules.visibleCommands().length, Object.keys(rules.COMMAND_CLASS).length - AUTO_ACTIONS.length);
+  assert.equal(rules.visibleCommands().length, Object.keys(rules.COMMAND_CLASS).length - AUTO_ACTIONS.length - RUN_ONLY.length);
 });
 
 // ---- T03: the CLI and the help (TC-02 through the CLI, TC-06) -------------------------------------------

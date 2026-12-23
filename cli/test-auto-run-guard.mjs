@@ -414,3 +414,20 @@ test('R8-R10: a stop later on the line wins over a read-only refusal before it; 
   const was = G.setGuardRun(CTX);
   try { assert.equal(G.agentGuardPreapproval('git commit -m x').preapproved, false); } finally { G.setGuardRun(was); }
 });
+
+// ---- R12 / TC-17: `auto run` and `auto resume` are the person's -------------------------------------------------
+
+test('TC-17: `auto run` and `auto resume` are human-only and hidden; the guard refuses them, in a run and outside one', async () => {
+  const rules = await import('./agent-rules.mjs');
+  for (const k of ['auto run', 'auto resume']) {
+    assert.equal(rules.COMMAND_CLASS[k].class, 'human-only', k);
+    assert.equal(rules.COMMAND_CLASS[k].hidden, true, k);
+    assert.equal(rules.classify(k.split(' ')), 'human-only', k);
+    assert.ok(!rules.visibleCommands().some(([name]) => name === k), `${k} is in no list for people or agents`);
+  }
+  for (const line of ['yad auto run G-x', 'yad auto resume G-x', 'npx -y yadflow@4 auto run G-x']) {
+    assert.match(G.agentGuardDecision(line).message ?? '', /is the person's to run/, line);
+    refusedOnly(line);
+  }
+  assert.equal(G.agentGuardDecision('yad auto run --help').allow, true);
+});

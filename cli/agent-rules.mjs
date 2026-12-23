@@ -286,6 +286,10 @@ export const COMMAND_CLASS = {
   'auto status': { class: 'read', hidden: true },
   'auto calibrate': { class: 'local-write', hidden: true },
   'auto stop': { class: 'local-write', hidden: true, flags: { clear: 'human-only' } },
+  // EP-autopilot-run-S02 R12: starting and resuming a run are the owner's. The commands come in S07; their class
+  // comes first, so the guard refuses them from the day they exist.
+  'auto run': { class: 'human-only', hidden: true },
+  'auto resume': { class: 'human-only', hidden: true },
 };
 
 // The rank used when a flag raises a class: the higher of the two wins, and a removed or internal command is
