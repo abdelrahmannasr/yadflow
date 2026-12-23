@@ -292,7 +292,8 @@ export function readGoal(root, goal, { env = process.env, runner = run } = {}) {
 // Never a refusal: a ref that does not check out, a ref in `skip`, an `epic:` item (Owner decision 4: a story
 // file proves nothing, so its ref is never used and never read) and any read that fails give `author: null, mine: false` for that item alone. Only the
 // author's login is kept from an item: no title, body or label is read into the answer. `env` and `runner` are for
-// tests; the CLI passes neither.
+// tests; the CLI passes neither. A row's `ref` is printed through `forTerminal`, so a caller matches rows to items
+// by position, never by ref text, and passes the items' own refs (not typed text) in `skip`.
 export function itemAuthors(root, goal, { env = process.env, runner = run, skip = [] } = {}) {
   const items = Array.isArray(goal?.items) ? goal.items : [];
   const form = parseGoal(goal?.source)?.form ?? null;

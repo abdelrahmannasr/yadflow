@@ -582,6 +582,18 @@ test('itemAuthors: the owner\'s item is mine, another login\'s is not; the owner
   } finally { s.done(); }
 });
 
+test('itemAuthors: a Product item (#4) is read from the Product repo, as readGoal reads it', () => {
+  const s = product();
+  try {
+    const w = world({ gh: { 'acme/product': { issues: { 4: { labels: ['feature'], author: 'ann' } } }, 'acme/app': { issues: { 1: { labels: ['bug'], author: 'bob' } } } }, ghLogin: 'ann' });
+    assert.deepEqual(A.itemAuthors(s.root, goalOf('issues:#4,app#1', ['#4', 'app#1']), { env: s.env, runner: w.runner }), [
+      { ref: '#4', author: 'ann', mine: true },
+      { ref: 'app#1', author: 'bob', mine: false },
+    ]);
+    assert.equal(userCalls(w.calls).length, 1);
+  } finally { s.done(); }
+});
+
 test('itemAuthors: an author the platform does not return, or one that is not a login, is null and not mine', () => {
   const s = product();
   try {
