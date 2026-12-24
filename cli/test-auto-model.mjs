@@ -274,7 +274,8 @@ test('schema: scenarios and timelines have the contract fields and forms', () =>
     assert.match(s.id, /^(autopilot-build|autopilot-full|classic)\/[^/]+\/k\d+$/);
     assert.equal(s.id, `${s.track}/${s.policy}/k${s.agents}`);
     // R11: the worked example has no ready epic, so every autopilot-build scenario is an estimate; no other scenario carries the mark
-    const want = s.track === 'autopilot-build' ? [...fields, 'estimate'].sort() : fields;
+    const isNamed = ['fastest', 'cheapest', 'balanced'].some((n) => p.tracks[s.track][n] === s.id);
+    const want = [...fields, ...(s.track === 'autopilot-build' ? ['estimate'] : []), ...(isNamed ? ['budgets'] : [])].sort();
     assert.deepEqual(Object.keys(s).filter((k) => k !== 'timeline').sort(), want, s.id);
     if (s.track === 'autopilot-build') assert.equal(s.estimate, true, s.id);
     assert.deepEqual(Object.keys(s.costMicroUsd).sort(), ['claude', 'openai', 'total']);
@@ -373,8 +374,26 @@ test('golden: the plan, in stable form, is the engine fixture plan.json to the b
   assert.equal(out, file);
 });
 
+// The two-ready-epic goal (R10, R11, R12, R13: EP-autopilot-run-S05 T10, T11), shared by TC-30 to TC-33.
+const LEDGER = "the Product's ledger";
+// The worked example, with the ready epics and the covered items given as inputs.json holds them.
+function withReady(epics, covered) {
+  const inp = inputs();
+  inp.goal.epics = { value: epics, status: 'measured', source: LEDGER };
+  inp.goal.covered = { value: covered, status: 'measured', source: LEDGER };
+  return inp;
+}
+const NINE = ['engine#730', 'engine#735', 'engine#772', 'engine#778', 'engine#780', 'engine#781', 'engine#784', 'engine#785', 'engine#788'];
+// Two ready epics that take every item of the worked example.
+const TWO_READY = [
+  { id: 'EP-beta', refs: ['engine#781', 'engine#784', 'engine#785', 'engine#788'],
+    stories: [{ id: 'EP-beta-S01', repo: 'engine', ref: 'engine#781' }] },
+  { id: 'EP-alpha', refs: ['engine#730', 'engine#735', 'engine#772', 'engine#778', 'engine#780'],
+    stories: [{ id: 'EP-alpha-S02', repo: 'engine', ref: 'engine#730' }, { id: 'EP-alpha-S01', repo: 'engine', ref: 'engine#730' }] },
+];
+
 // TC-10
-test('determinism: one sha256 under other TZ, LANG and working folders', async () => {
+test('determinism: one sha256 under other TZ, LANG and working folders, for the worked example and two ready epics (TC-10, TC-33)', async () => {
   const { execFileSync } = await import('node:child_process');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -385,7 +404,11 @@ test('determinism: one sha256 under other TZ, LANG and working folders', async (
 import { fileURLToPath } from 'node:url';`,
       `const { plan, stableStringify } = await import(${JSON.stringify(MODEL.href)});`,
       `const inp = JSON.parse(fs.readFileSync(${JSON.stringify(fileURLToPath(new URL('./fixtures/autopilot/inputs.json', import.meta.url)))}, 'utf8'));`,
-      `process.stdout.write(createHash('sha256').update(stableStringify(plan(inp, { calibrationVersion: 1 }))).digest('hex'));`,
+      `const two = structuredClone(inp);`,
+      `two.goal.epics = { value: ${JSON.stringify(TWO_READY)}, status: 'measured', source: ${JSON.stringify(LEDGER)} };`,
+      `two.goal.covered = { value: ${JSON.stringify(NINE)}, status: 'measured', source: ${JSON.stringify(LEDGER)} };`,
+      `const sha = (x) => createHash('sha256').update(stableStringify(plan(x, { calibrationVersion: 1 }))).digest('hex');`,
+      `process.stdout.write(sha(inp) + ' ' + sha(two));`,
     ].join('\n');
     // the NFR mixes (TZ UTC and Asia/Tokyo, LANG C and ar_EG.UTF-8, two folders), plus two more
     const mixes = [
@@ -401,7 +424,10 @@ import { fileURLToPath } from 'node:url';`,
       cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: T, LC_ALL: env.LANG, ...env },
     }));
     const want = hex(fs.readFileSync(new URL('./fixtures/autopilot/plan.json', import.meta.url), 'utf8'));
-    assert.deepEqual(shas, mixes.map(() => want));
+    // TC-33: the two-ready-epic goal hashes the same way, and is not the worked example hashed twice
+    const two = hex(stableStringify(plan(withReady(TWO_READY, NINE), { calibrationVersion: 1 })));
+    assert.notEqual(two, want);
+    assert.deepEqual(shas, mixes.map(() => `${want} ${two}`));
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
@@ -446,22 +472,6 @@ test('guard: unknown review tokens add nothing to a pool, so no NaN reaches the 
 });
 
 // ---- R10, R11: the ready epics' real stories (EP-autopilot-run-S05 T10) ----
-const LEDGER = "the Product's ledger";
-// The worked example, with the ready epics and the covered items given as inputs.json holds them.
-function withReady(epics, covered) {
-  const inp = inputs();
-  inp.goal.epics = { value: epics, status: 'measured', source: LEDGER };
-  inp.goal.covered = { value: covered, status: 'measured', source: LEDGER };
-  return inp;
-}
-const NINE = ['engine#730', 'engine#735', 'engine#772', 'engine#778', 'engine#780', 'engine#781', 'engine#784', 'engine#785', 'engine#788'];
-// Two ready epics that take every item of the worked example.
-const TWO_READY = [
-  { id: 'EP-beta', refs: ['engine#781', 'engine#784', 'engine#785', 'engine#788'],
-    stories: [{ id: 'EP-beta-S01', repo: 'engine', ref: 'engine#781' }] },
-  { id: 'EP-alpha', refs: ['engine#730', 'engine#735', 'engine#772', 'engine#778', 'engine#780'],
-    stories: [{ id: 'EP-alpha-S02', repo: 'engine', ref: 'engine#730' }, { id: 'EP-alpha-S01', repo: 'engine', ref: 'engine#730' }] },
-];
 const SHAPE = /^E\d+\.[a-z-]+$/;
 const sansSha = (p) => ({ ...p, inputsSha: 0 });
 const storiesOf = (p) => p.breakdown.epics.flatMap((e) => e.stories.map((s) => s.id));
@@ -637,4 +647,106 @@ test('guard: a malformed goal.covered throws', () => {
     assert.throws(() => breakdown(inp), err, JSON.stringify(field));
     assert.throws(() => plan(inp), err, JSON.stringify(field));
   }
+});
+
+// ---- R12, R13a: per-activity budgets (EP-autopilot-run-S05 T11) ----
+const AGENT_KINDS = ['author', 'work', 'agent-gate', 'agent-review'];
+const workTime = (s) => s.timeline.filter((a) => AGENT_KINDS.includes(a.kind)).reduce((n, a) => n + a.finish - a.start, 0);
+const codeUnitSorted = (ids) => ids.every((id, i) => i === 0 || ids[i - 1] < id);
+
+// TC-32
+test('budgets: each named scenario has whole-number budgets, sorted by id, summing to its cost and work time (TC-32)', () => {
+  // [track, pick, scenario, timeMin, cost, entries, work time]: typed literals, pinned from a reviewed run (one story of Build balanced, two ready epics: 180 + 175 + 2 × 33 = 421 min, 11,243,444 µ$, × 3 stories)
+  const goals = [
+    ['worked example', inputs(), [
+      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k6', 4515, 156430305, 36, 3735],
+      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k6', 4533, 101190996, 36, 3789],
+      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k6', 4548, 80433360, 36, 3834],
+      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k6', 4611, 190299289, 44, 3927],
+      ['autopilot-full', 'balanced', 'autopilot-full/P2-tiered/k6', 4629, 133529900, 44, 3981],
+      ['autopilot-full', 'cheapest', 'autopilot-full/P3-lean/k6', 4644, 97367852, 44, 4026],
+      ['classic', 'fastest', 'classic/classic-today/k3', 4660, 173468409, 22, 3241],
+    ]],
+    ['two ready epics', withReady(TWO_READY, NINE), [
+      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k3', 3878, 52143435, 12, 1245],
+      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k3', 3884, 33730332, 12, 1263],
+      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k3', 3889, 26811120, 12, 1278],
+      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k3', 3878, 52143435, 12, 1245],
+      ['classic', 'fastest', 'classic/classic-today/k3', 4048, 47553195, 6, 1047],
+    ]],
+  ];
+  for (const [goal, inp, rows] of goals) {
+    const p = plan(inp, { calibrationVersion: 1 });
+    for (const [track, pick, id, timeMin, cost, entries, work] of rows) {
+      const at = `${goal} ${track} ${pick}`;
+      assert.equal(p.tracks[track][pick], id, at);
+      const s = byId(p, id);
+      assert.deepEqual([s.timeMin, s.costMicroUsd.total, Object.keys(s.budgets).length, workTime(s)], [timeMin, cost, entries, work], at);
+    }
+    for (const track of TRACKS) {
+      for (const s of named(p, track)) {
+        const at = `${goal} ${s.id}`;
+        const ids = Object.keys(s.budgets);
+        assert.ok(codeUnitSorted(ids), `${at}: sorted by id`);
+        assert.deepEqual(ids, s.timeline.filter((a) => AGENT_KINDS.includes(a.kind)).map((a) => a.id), `${at}: one per agent activity`);
+        for (const b of Object.values(s.budgets)) {
+          assert.deepEqual(Object.keys(b).sort(), ['costMicroUsd', 'timeMin'], at);
+          assert.ok(Number.isSafeInteger(b.costMicroUsd) && b.costMicroUsd >= 0 && Number.isSafeInteger(b.timeMin) && b.timeMin >= 0, at);
+        }
+        const all = Object.values(s.budgets);
+        assert.equal(all.reduce((n, b) => n + b.costMicroUsd, 0), s.costMicroUsd.total, `${at}: the costs sum to the cost`);
+        assert.equal(all.reduce((n, b) => n + b.timeMin, 0), workTime(s), `${at}: the times sum to the work time`);
+      }
+      for (const s of p.scenarios.filter((x) => x.track === track && !x.timeline)) assert.equal(s.budgets, undefined, `${goal} ${s.id}: not named, no budgets`);
+    }
+  }
+  // one entry, typed: a ready epic's first task, on Build balanced
+  const b = byId(plan(withReady(TWO_READY, NINE), { calibrationVersion: 1 }), 'autopilot-build/P2-tiered/k3').budgets;
+  assert.deepEqual(b['EP-alpha-S01.T1.work'], { costMicroUsd: 5306791, timeMin: 180 });
+  assert.deepEqual(b['EP-alpha-S01.T1.review'], { costMicroUsd: 382520, timeMin: 33 });
+  assert.equal(b['EP-alpha-S01.T1.stop'], undefined, 'the owner\'s stop is not an agent activity');
+});
+
+// TC-92
+test('budgets: a named scenario whose cost or time is not available has budgets "not available" (TC-92)', () => {
+  const noReview = inputs();
+  noReview.tokens.review = { value: NA, status: 'not-available', source: 'no Codex sessions' };
+  const p = plan(noReview);
+  for (const track of ['autopilot-build', 'autopilot-full']) {
+    for (const s of named(p, track)) {
+      assert.equal(s.costMicroUsd.total, NA, s.id);
+      assert.equal(s.budgets, NA, `${s.id}: cost not available`);
+    }
+  }
+  for (const s of named(p, 'classic')) {
+    assert.equal(typeof s.costMicroUsd.total, 'number', s.id);
+    assert.equal(Object.values(s.budgets).reduce((n, b) => n + b.costMicroUsd, 0), s.costMicroUsd.total, `${s.id}: whole-number budgets`);
+  }
+  const noDeploy = inputs();
+  noDeploy.durations.deployWait.status = 'not-available';
+  for (const track of TRACKS) {
+    for (const s of named(plan(noDeploy), track)) {
+      assert.equal(s.timeMin, NA, s.id);
+      assert.equal(s.budgets, NA, `${s.id}: time not available`);
+    }
+  }
+});
+
+// R13a: the runner's split of one lane (S08 builds it); the rule is fixed here so S05's budgets are enough.
+test('budgets: the R13a split of one lane sums back to its W + V', () => {
+  const p = plan(withReady(TWO_READY, NINE), { calibrationVersion: 1 });
+  const b = byId(p, p.tracks['autopilot-build'].balanced).budgets;
+  const s = 300; // tokens.planShare of the worked example, per mille
+  const lane = Object.entries(b).filter(([id]) => id.startsWith('EP-alpha-S01.'));
+  const split = (key) => {
+    const W = lane.filter(([id]) => id.endsWith('.work')).reduce((n, [, x]) => n + x[key], 0);
+    const V = lane.filter(([id]) => id.endsWith('.review')).reduce((n, [, x]) => n + x[key], 0);
+    const share = Math.floor(W * s / 1000);
+    const spec = Math.floor(share / 2);
+    return { W, V, spec, tasks: share - spec, implement: W - share, checks: 0, pr: 0, merge: 0, review: V };
+  };
+  const cost = split('costMicroUsd'), time = split('timeMin');
+  assert.deepEqual(cost, { W: 10478404, V: 765040, spec: 1571760, tasks: 1571761, implement: 7334883, checks: 0, pr: 0, merge: 0, review: 765040 });
+  assert.deepEqual(time, { W: 355, V: 66, spec: 53, tasks: 53, implement: 249, checks: 0, pr: 0, merge: 0, review: 66 });
+  for (const x of [cost, time]) assert.equal(x.spec + x.tasks + x.implement + x.checks + x.pr + x.merge + x.review, x.W + x.V);
 });
