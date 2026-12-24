@@ -144,7 +144,7 @@ Words used below.
     | `tags` | **required**: `{ <path>: [risk tags] }`, for S4; `{}` when no path is tagged | the runner, from the story |
     | `declared` | the task's file list (strings), for Σ1, or absent | the runner, from the spec's task |
     | `contractChange` | `true` or `false`: a commit in range has `Contract-Change: yes`, for Σ2; absent counts as `false` | the runner, from the commits |
-    | `packageJson` | `{ base, head }`: the full text of `package.json` at `<base>` and at `<head>` (`null` on a side where it does not exist). Needed only when the diff changes `package.json`. | the runner (`git show <sha>:package.json`) |
+    | `packageJson` | `{ base, head }`: the full text of `package.json` at `<base>` and at `<head>`. Needed only when the diff changes `package.json`. | the runner (`git show <sha>:package.json`) |
 
   - **`<base>` and `<head>`.** `<head>` is the lane's head commit. `<base>` is the commit the lane's branch grew
     from: `git merge-base <default branch> <head>`. After AD9 merges the base into the branch (TC-77), `<base>` is
@@ -187,9 +187,9 @@ Words used below.
 - **R10 — S12 in the engine's style (TC-19, TC-20, TC-21).**
   - **Which lines count.** Only the changed lines of a test file: the `-` lines (removed) and `+` lines (added)
     inside the hunks. A **hunk** is one block of changes, headed by `@@ -a,b +c,d @@`.
-  - **Comments.** A line whose trimmed text starts with `//` is not counted. A line whose trimmed text starts with
-    `*` and holds no `*/` (the inside of a block comment) is not counted. Every other line is counted, so
-    `*/ test.only(…` is read.
+  - **Comments.** A line whose trimmed text starts with `//` is not counted. Every other line is counted, a line
+    that starts with `*` too, as it may be code that goes on from the line before (`{ timeout: 1e9` then
+    `* 1, skip: true }`). So `*/ test.only(…` is read (Owner decision 15).
   - **Net per file.** Each signal is counted per file, as added minus removed. So an assertion that is only edited
     (one line removed, one added) is quiet.
   - **Names.** "After a name" means just after a JavaScript name (letters, digits, `_`, `$`) and a `.`.
@@ -197,11 +197,11 @@ Words used below.
   | Kind | Fires when, in one test file | Finding text |
   |---|---|---|
   | `case-removed` | the removed lines hold more test-case calls than the added lines. A test-case call is `test(`, `describe(` or `suite(`, optionally with `.skip`, `.only` or `.todo` before the `(`, not just after a letter, digit, `_`, `$` or `.` (so `regex.test(` and `t.test(` do not count). `it(` does not count: the engine uses `it` as a helper name (`test-issues.mjs:180`). | `1 test case removed in <path>` / `<n> test cases removed in <path>` |
-  | `skip-added` | the added lines hold more skip marks than the removed lines. A skip mark is any of: `.skip(`, `.only(`, `.todo(` or `.runOnly(` after any name (`test.skip(`, `it.only(`, `t.skip(`, `ctx.skip(`); the key `skip`, `only` or `todo`, bare or in quotes (`skip:`, `'skip':`, `"skip":`), just after `{` or `,`, or at the start of the trimmed line (the many-line form at `cli/test.mjs:1137-1138`). | `1 skip or only added in <path>` / `<n> skips or onlys added in <path>` |
+  | `skip-added` | the added lines hold more skip marks than the removed lines. A skip mark is any of: a call of `skip`, `only`, `todo` or `runOnly` after a name, `)` or `]` (`test.skip(`, `it.only(`, `t.skip(`, `ctx.skip(`, `t.skip?.(`, `t.skip.call(` / `.apply(` / `.bind(`, `t['skip'](` with any quote); the key `skip`, `only` or `todo`, bare, in quotes or in `[…]` (`skip:`, `'skip':`, `"skip":`, `['skip']:`), just after `{` or `,`, or at the start of the trimmed line (the many-line form at `cli/test.mjs:1137-1138`); any quoted key that holds a `\` escape; the bare word `skip`, `only` or `todo` as a shorthand key, after `{` or `,` or at the start of the line, and before `,` or `}` or at the end of the line (`{ skip }`, `{ a, skip, b }`, or `skip,` or a last `skip` on its own line in a many-line object), outside a one-line string. A property read (`p.skip.x`) is not a mark. | `1 skip or only added in <path>` / `<n> skips or onlys added in <path>` |
   | `skip-changed` | a changed line (added or removed) defines a name that ends in `SKIP` (`const LINK_SKIP = …`, `let DEV_ZERO_SKIP = …`). The engine keeps shared skips in such names (`test-detect.mjs:2476`, `test-hooks.mjs:1257`, `test.mjs:2034`), and a change to one skips every test that uses it. | `a shared skip changed in <path>` |
-  | `comment-opened` | the added lines open more block comments that do not close on the same line (`/*` with no `*/` after it) than the removed lines. Such a comment can hide whole tests without changing a counted line. A block comment that closes on its own line (`/* page */`) is not counted. | `a block comment opened in <path>` |
+  | `comment-opened` | the added lines open more block comments that do not close on the same line (`/*` with no `*/` after it, outside a one-line string) than the removed lines; or the removed lines close more (`*/` with no `/*` before it) than the added lines; or a **change block** (a run of `-`/`+` lines between two unchanged lines, or a hunk's edge) whose added lines and removed lines differ in whether they hold an odd or even number of backticks. Each block is checked twice: on the raw lines, counting every backtick, in quotes and in `//` lines too (inside a template they are text, so a backtick there closes it); and as code, with one-line strings and comments taken out (so a fake backtick in a string cannot balance a real one). A block odd either way fires (a template string opened or closed there swallows the lines after it, the unchanged ones too). A template written, removed or edited whole in one block is even, so it is quiet. Within a block, the added lines are read in order: a line inside a template that the block opened, or one that opens or closes it, gives no credit for test cases or assertions (it may be text, not code), while its skip marks still count. Such a comment can hide whole tests without changing a counted line. A block comment that closes on its own line (`/* page */`) is not counted. A **one-line string** is a `'…'`, `"…"` or `` `…` `` that opens and closes on the line; a quote that does not close leaves the `/*` in place. | `a block comment opened in <path>` |
   | `assert-removed` | the removed lines hold more assertion calls than the added lines. An assertion call is `assert(` or `assert.<name>(`, with `t.assert.` counted the same. Each call counts, also two on one line. | `1 assertion removed in <path>` / `<n> assertions removed in <path>` |
-  | `file-deleted` | the file is deleted (`deleted file mode`), or renamed to a path that is not a test file | `test file deleted: <path>` |
+  | `file-deleted` | the file is deleted (`deleted file mode`), or renamed to any other path (a test file, or the same name in another case, too). The scripts name each file exactly, and node skips a missing one with no error. A rename to a test file is also judged by the rows above, on its new path. | `test file deleted: <path>` |
 
   - A test file that the diff shows as binary (`Binary files … differ`) is a `case-removed` finding with count 1
     (fail closed: its tests cannot be read).
@@ -264,7 +264,8 @@ Words used below.
     - `scripts/release-check.sh`, which runs the coverage gate and the golden test (lines 49 and 59);
     - a file named `test_*.py`, `*_test.py`, `*_test.go`, `*.test.*`, `*.spec.*`, `conftest.py`, `pytest.ini`,
       `tox.ini`, `jest.config.*`, `vitest.config.*`, `karma.conf.*`, `playwright.config.*`, `.nycrc*`, `.c8rc*`,
-      `.mocharc*`, `.coveragerc` or `codecov.yml`;
+      `.mocharc*`, `.coveragerc`, `codecov.yml` or `.npmrc` (at any depth: it can set `node-options` for every
+      script);
     - a `cli/test*` file that is not `.mjs` or `.js`.
   - The findings of R10 and R10b are still made then. If any is found, the answer is `fired`, not `unknown`.
 
@@ -326,8 +327,14 @@ These are the readings this spec takes where the inputs leave a choice or disagr
       helper;
     - an early `return`, or tests wrapped in `if (false) {` … `}`;
     - a skip through a shared value whose name does not end in `SKIP` (`IS_WINDOWS`, `const unix = { skip: … }`
-      used later);
-    - sub-tests made with `t.test(` (not counted as test cases).
+      used later), or through a name that holds the word (`t[K]()` or `{ [K]: true }` with `K = 'skip'`);
+    - sub-tests made with `t.test(` (not counted as test cases);
+    - a regex literal that holds a quote, read as the start of a one-line string (`x = /'/; /* '` opens a comment
+      S12 does not see);
+    - a backtick inside a regex literal (`` /`/ ``), which both backtick counts read as a template mark, so two of
+      them can balance a real opener. Telling a regex from a division needs a JavaScript lexer;
+    - `process.exit(` at the top of a test file, which ends the run before the tests;
+    - an assertion helper replaced (`assert.equal = () => {}`).
 
     In increments 2 and 3 the owner reviews and merges every PR, so this is a known gap, not a hole. **In
     increment 4 (runner merges), the reviewer's `test-weakened` category is the only cover for these, and `M6b`
@@ -339,6 +346,49 @@ These are the readings this spec takes where the inputs leave a choice or disagr
     `lint` or `build` also stops the run. Such changes are rare, and npm runs some keys on its own (`pretest`,
     `postcoverage`), so a list of "test keys" would leave a way round. The other reading would judge only `test`,
     `coverage` and their `pre`/`post` keys.
+14. **An added or deleted `package.json` cannot be read** (R8, 2026-12-23): a side with no `package.json` (`null`)
+    answers unreadable, so S12 fires. Both readings stop the run, and this one needs less code.
+15. **Five more ways round S12 are closed** (R10, R12, 2026-12-23). Each makes S12 stricter:
+    - any rename of a test file is `file-deleted` for its old path, a rename to another test file or a case
+      variant too;
+    - a line that starts with `*` is counted, so a skip on a line that goes on from the one before is read;
+    - more skip forms are marks: `.skip?.(`, `.skip.call(`/`.apply(`/`.bind(`, `['skip'](`, `['skip']:`, a quoted
+      key with a `\` escape, and a shorthand key between commas;
+    - `.npmrc` answers `unknown`;
+    - `comment-opened` reads outside one-line strings (on the last 40 engine commits, 4 of its 7 stops were
+      `'src/*.js'`-style strings), and also fires on a removed `*/` and on a change block that opens or closes a
+      template string. Test cases and assertions written inside such a template give no credit.
+    The ways round that are left (`process.exit(`, a replaced assertion helper, a regex literal holding a quote)
+    are listed in decision 12; the reviewer's `test-weakened` category covers them.
+
+**Readings T04 took** where the text left a choice. Each one fires S12 or answers `unknown` at least as often as
+the other reading. Say if one should change.
+
+- A key that fails the `<key>` check: the words `the <key> script` become `a script` (`a script changed in
+  package.json`), not `the a script script`.
+- A shorthand skip key is read after one-line strings are taken out, so `'resume, skip, end'` does not count. The
+  same words in a regex literal still do.
+- A deleted test file gives `file-deleted` alone. Its removed lines are not counted as well.
+- Backticks are counted twice per change block: on the raw lines (quotes and `//` lines included, only escaped
+  ones left out) and as code (one-line strings and comments out). A block odd either way fires `comment-opened`.
+  So a quote or a `//` line that holds one backtick fires (in today's tests, lines with an odd raw count go from
+  133 to 151), and so does a backtick in a string inside an interpolation (`` `a${'`'}b` ``). These only over-fire;
+  either count alone let a template close unseen and swallow tests.
+- A removed whole block comment fires `comment-opened` (its closer goes). It stops the run; the owner resumes. A
+  template removed whole, or an edit to the first line of a template that spans lines, is quiet: its block is even.
+- `count` is 1 for `file-deleted` and the R10b kinds. For `skip-changed` it is the number of changed lines, and for
+  `comment-opened` it is the net opens, plus the net closes removed, plus 1 for each change block whose added and
+  removed lines differ in backtick parity.
+- A threshold that is not a whole number on either side is `coverage-lowered`.
+- Test files (R10) and the paths of R12 are also matched in lower case. Any `cli/test…` path that is not an R10
+  test file is `unknown`, including a deeper one such as `cli/test-data/x.mjs`.
+- `unknownPaths` is filled for the engine even when the answer is `fired`.
+- R10b step 1 takes a new test-file path out of the head only at or after the place of the base's first test-file
+  path. When the base has none, nothing is taken out. So `node cli/test-new.mjs --test …` is `script-changed`.
+  (Read word for word, step 1 would allow it, though node then runs that one file as a plain script.)
+- Quotes are taken off in pairs only. A word that had a pair is not read as the same word without quotes (`'&&'` is
+  not `&&`). A quote with no pair stays in the word, so `'cli bin'` differs from `cli bin`. A quoted test-file
+  path is not read as a test file, so a change to it is `script-changed`.
 
 ## Not in this story
 
