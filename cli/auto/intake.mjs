@@ -122,9 +122,11 @@ const tooLargeUnread = (goal) => refusal('YAD-AUTO-TOO-LARGE',
 // and `shipped(epic)` tells the two apart; only refs and epic ids go in, through `said`. An `epic:` goal whose story
 // files all say `status: shipped` has no items, and `epicItems` refuses it first (YAD-AUTO-SOURCE): that refusal
 // is the older, locked one, so the two stay apart on purpose.
-const nothingLeft = (takes, shipped) => refusal('YAD-AUTO-NOTHING-LEFT',
+const nothingLeft = (takes, shipped, epicGoal) => refusal('YAD-AUTO-NOTHING-LEFT',
   `nothing left to build: ${takes.map(({ ref, epics }) => `${said(ref)} takes ${epics.map((e) => `${said(e)} (${shipped(e) ? 'shipped' : 'no lane left'})`).join(', ')}`).join('; ')}`,
-  'nothing was planned: if an item names the wrong epic, fix the item\'s link (`yad issues unlink`, then `link`); otherwise this goal has no work left');
+  // An `epic:` goal reads no link, so its hint names no link command (the owner's wording, 2026-12-24).
+  epicGoal ? 'nothing was planned: every lane of this epic is shipped or skipped'
+    : 'nothing was planned: if an item names the wrong epic, fix the item\'s link (`yad issues unlink`, then `link`); otherwise this goal has no work left');
 
 // ---- the Product's repos ----------------------------------------------------------------------------
 
@@ -297,7 +299,7 @@ function phaseItems(ctx, g, _goal, root) {
 // `takes` is each item's epics, in the items' order: `[{ ref, epics }]`. `laneOf(id, repo, repos, refs)` is the
 // item that names a lane. A ready epic's story in a repo that is not connected refuses (YAD-AUTO-REPO, Owner
 // decision 19), as `epicItems` does.
-function readyEpics(ctx, root, takes, laneOf, { by = false } = {}) {
+function readyEpics(ctx, root, takes, laneOf, { by = false, epicGoal = false } = {}) {
   const stages = new Map();
   const stageOf = (epic) => {
     if (!stages.has(epic)) stages.set(epic, isValidEpicId(epic) ? epicStage(root, epic) : null);
@@ -322,7 +324,7 @@ function readyEpics(ctx, root, takes, laneOf, { by = false } = {}) {
       .sort((a, b) => cmp(a.id, b.id) || cmp(a.repo, b.repo));
     if (stories.length) out.push({ id, refs: refs.get(id), stories });
   }
-  if (takes.length && covered.length === takes.length && !out.length) return nothingLeft(takes, (e) => stageOf(e) === 'shipped');
+  if (takes.length && covered.length === takes.length && !out.length) return nothingLeft(takes, (e) => stageOf(e) === 'shipped', epicGoal);
   return { ok: true, epics: out, covered };
 }
 
@@ -330,7 +332,7 @@ function readyEpics(ctx, root, takes, laneOf, { by = false } = {}) {
 // goal: the epics its item is linked to (`yad issues link`), and for a `phase:` item the epic its roadmap record
 // names. When any epic's links cannot be read, no platform item is covered, and the note says so.
 function goalEpics(ctx, g, root, items, byRef) {
-  if (g.form === 'epic') return readyEpics(ctx, root, items.map((i) => ({ ref: i.ref, epics: [g.epic] })), (id, r, repos) => laneRef(id, r, repos));
+  if (g.form === 'epic') return readyEpics(ctx, root, items.map((i) => ({ ref: i.ref, epics: [g.epic] })), (id, r, repos) => laneRef(id, r, repos), { epicGoal: true });
   let links;
   try { links = allLinks(root); } catch { links = { byItem: new Map(), unreadable: ['the Product'] }; }
   if (links.unreadable.length) return { ok: true, epics: [], covered: [], note: `the issue links of ${links.unreadable.join(', ')} could not be read, so the plan guesses the stories of every item` };

@@ -860,7 +860,7 @@ test('TC-87: an epic: goal whose every lane is skipped, or whose epic is shipped
     const r = A.readGoal(s.root, 'epic:EP-k', { env: s.env, runner: world().runner });
     assert.deepEqual([r.ok, r.code, r.message], [false, 'YAD-AUTO-NOTHING-LEFT',
       'nothing left to build: EP-k-S01 takes EP-k (no lane left); EP-k-S02@app takes EP-k (no lane left); EP-k-S02@svc takes EP-k (no lane left)']);
-    assert.equal(r.hint, 'nothing was planned: if an item names the wrong epic, fix the item\'s link (`yad issues unlink`, then `link`); otherwise this goal has no work left');
+    assert.equal(r.hint, 'nothing was planned: every lane of this epic is shipped or skipped', 'an epic: goal reads no link, so its hint names no link command');
     // Every lane shipped in build-state, the stories' own status not yet `shipped`: the epic is shipped.
     lanes(dir, 'EP-k-S01', { app: 'shipped' });
     lanes(dir, 'EP-k-S02', { app: 'shipped', svc: 'shipped' });

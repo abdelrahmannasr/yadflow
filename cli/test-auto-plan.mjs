@@ -1252,7 +1252,8 @@ test('CLI: yad auto plan refuses a goal with nothing left to build — a platfor
     r = s.yad(['auto', 'plan', 'epic:EP-idle', '--html', '--json']);
     assert.equal(r.status, 1, r.out + r.err);
     a = r.json();
-    assert.deepEqual([a.code, a.message], ['YAD-AUTO-NOTHING-LEFT', 'nothing left to build: EP-idle-S01 takes EP-idle (no lane left)']);
+    assert.deepEqual([a.code, a.message, a.hint], ['YAD-AUTO-NOTHING-LEFT', 'nothing left to build: EP-idle-S01 takes EP-idle (no lane left)',
+      'nothing was planned: every lane of this epic is shipped or skipped']);
     nothing();
     // The control: a goal with an item not covered plans, and its report is saved where the check above looks.
     r = s.yad(['auto', 'plan', 'issues:engine#730,engine#780', '--html', '--json']);
