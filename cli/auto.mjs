@@ -10,7 +10,7 @@ import path from 'node:path';
 import { refuse, emitJSON, log, c, ok, info, warn, writeFileAtomic, removeFile, removeDir } from './lib.mjs';
 import { lockState, partsOff, stopFilePath, stopState, stoppedLine } from './auto/lock.mjs';
 import { calibrate, writeCalibration } from './auto/calibrate.mjs';
-import { runPlan, runChoose, runStatus } from './auto/plan.mjs';
+import { runPlan, runChoose, runStatus, CHOOSE_USAGE } from './auto/plan.mjs';
 
 export const AUTO_CODES = Object.freeze({
   'YAD-AUTO-LOCKED': 'a yad auto command ran with a part of the Autopilot lock off',
@@ -21,7 +21,7 @@ export const AUTO_CODES = Object.freeze({
   'YAD-AUTO-PREFLIGHT': 'a start condition of an Autopilot run is not met',
   'YAD-AUTO-NO-PLAN': 'the goal has no plan yet',
   'YAD-AUTO-NOT-BUILT': 'this yad auto action is not built yet',
-  // EP-autopilot-run-S05 (R1): the codes `yad auto choose` refuses with (T15 uses them).
+  // EP-autopilot-run-S05 (R1): the codes `yad auto choose` refuses with.
   'YAD-AUTO-SCOPE': 'the --scope given does not fit the --track (missing, unknown, or given for classic)',
   'YAD-AUTO-CONFIRM': 'an item of the goal needs --confirm before it can be chosen',
   'YAD-AUTO-DECISION': 'the plan or its inputs cannot be chosen as they are (an old plan, unreadable inputs)',
@@ -43,7 +43,7 @@ const PART_HOW = Object.freeze({
 export const autoHelpText = (c) => `${c.bold('Autopilot')} ${c.dim('(hidden: shown because the lock is on in this Product)')}
   yad auto plan <goal> [--id <goal-id>] [--html] [--accept-override <ref>…]
                                        Plan a goal on both tracks: inputs, plan and report
-  yad auto choose <goal-id> --track autopilot|classic [--scenario <id>]
+  yad auto choose <goal-id> --track autopilot|classic [--scope build|full] [--scenario <id>] [--confirm <ref>…]
                                        Record your choice (yours to run, never an agent's)
   yad auto status <goal-id>            The plan, the choice, the lock and any run log
   yad auto calibrate                   Build the calibration from this project's history
@@ -90,7 +90,7 @@ function runStop(root, { reason = null, clear = false, today, json }) {
 // `yad auto <action> …`. `arg` is the word after the action (the goal, or the goal id). `env`, `home`, `today`,
 // `now`, `runner` and `propose` are injectable for tests; the CLI passes none of them.
 export function runAuto(root, action, { json = false, env = process.env, home = os.homedir(), reason = null, clear = false, today,
-  arg, extra = [], id, html = false, accept = [], track, scenario, now, runner, propose } = {}) {
+  arg, extra = [], id, html = false, accept = [], track, scope, confirm = [], scenario, now, runner, propose } = {}) {
   const lock = lockState(root, env, home);
   // With the lock off nothing names the actions: an unknown action and a known one get the same refusal,
   // except a plain `stop`, which must work whatever the lock says (contract). `stop --clear` needs the lock (TC-02).
@@ -107,7 +107,7 @@ export function runAuto(root, action, { json = false, env = process.env, home = 
   if (['plan', 'choose', 'status'].includes(action) && extra.length) {
     const what = action === 'plan' ? 'goal' : 'goal id';
     return refuse(`yad auto ${action}: one ${what} only — got more words after ${JSON.stringify(String(arg))}: ${extra.map((x) => JSON.stringify(String(x))).join(' ')}`,
-      action === 'plan' ? `quote a goal that has spaces: yad auto plan '${[arg, ...extra].join(' ').replace(/'/g, "'\\''")}'` : `usage: yad auto ${action} <goal-id>${action === 'choose' ? ' --track autopilot|classic [--scenario <id>]' : ''}`,
+      action === 'plan' ? `quote a goal that has spaces: yad auto plan '${[arg, ...extra].join(' ').replace(/'/g, "'\\''")}'` : (action === 'choose' ? `usage: ${CHOOSE_USAGE}` : `usage: yad auto ${action} <goal-id>`),
       { code: null, json });
   }
   if (action === 'stop') return runStop(root, { reason, clear, today, json });
@@ -120,7 +120,7 @@ export function runAuto(root, action, { json = false, env = process.env, home = 
   if (action === 'plan') return said(runPlan(root, arg, { id, html, accept, json, env, home, stopped: stop.stopped, ...t, ...(propose ? { propose } : {}) }));
   if (action === 'choose') {
     if (track === 'autopilot' && stop.stopped) return refuseStopped(stop, json);
-    return said(runChoose(root, arg, { track, scenario, json, env, stopped: stop.stopped, ...t }));
+    return said(runChoose(root, arg, { track, scope, confirm, scenario, json, env, stopped: stop.stopped, ...t }));
   }
   if (action === 'status') return said(runStatus(root, arg, { lock, stopped: stop.stopped, json }));
   const story = BUILT_BY[action];
