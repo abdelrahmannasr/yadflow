@@ -812,9 +812,115 @@ test('epics: an item linked to a shipped epic is covered and adds no lane; a rea
     assert.deepEqual(r.epics.map((e) => [e.id, e.refs]), [['EP-a', ['app#2']]]);
     // app#1 (shipped epic) and app#4 (no lane left) are covered with no lane; app#3 is linked to nothing.
     assert.deepEqual(r.covered, ['app#1', 'app#2', 'app#4']);
-    // A goal whose every item is already built: no epic, and every item covered.
-    const built = A.readGoal(s.root, 'issues:app#4,app#1', { env: s.env, runner: appIssues(4).runner });
-    assert.deepEqual([built.epics, built.covered], [[], ['app#1', 'app#4']]);
+    // A goal whose every item is already built is refused (Owner decision 23, TC-87 below).
+    assert.equal(A.readGoal(s.root, 'issues:app#4,app#1', { env: s.env, runner: appIssues(4).runner }).code, 'YAD-AUTO-NOTHING-LEFT');
+  } finally { s.done(); }
+});
+
+// ---- EP-autopilot-run-S05 T14: a goal with nothing left to build (Owner decision 23) ------------------------
+
+// TC-87
+test('TC-87: a platform goal whose every item takes only shipped epics or ready epics with no lane left is YAD-AUTO-NOTHING-LEFT, naming each item with its epics; nothing is written', () => {
+  const s = product();
+  try {
+    const shipped = readyEpic(s.root, 'EP-s');
+    lanes(shipped, 'EP-s-S01', { app: 'shipped' });
+    lanes(shipped, 'EP-s-S02', { app: 'shipped', svc: 'shipped' });
+    const idle = readyEpic(s.root, 'EP-k');
+    lanes(idle, 'EP-k-S01', { app: 'skipped' });
+    lanes(idle, 'EP-k-S02', { app: 'skipped', svc: 'skipped' });
+    assert.deepEqual([L.epicStage(s.root, 'EP-s'), L.epicStage(s.root, 'EP-k')], ['shipped', 'in-build']);
+    link(s.root, 'EP-s', [1, 2]);
+    link(s.root, 'EP-k', [2, 3]);
+    const before = tree(s.root);
+    const r = A.readGoal(s.root, 'issues:app#3,app#2,app#1', { env: s.env, runner: appIssues(3).runner });
+    assert.deepEqual(r, {
+      ok: false,
+      code: 'YAD-AUTO-NOTHING-LEFT',
+      message: 'nothing left to build: app#1 takes EP-s (shipped); app#2 takes EP-k (no lane left), EP-s (shipped); app#3 takes EP-k (no lane left)',
+      hint: 'nothing was planned: if an item names the wrong epic, fix the item\'s link (`yad issues unlink`, then `link`); otherwise this goal has no work left',
+    });
+    assert.equal(A.intakeLine(r), '✗ nothing left to build: app#1 takes EP-s (shipped); app#2 takes EP-k (no lane left), EP-s (shipped); app#3 takes EP-k (no lane left)');
+    assert.deepEqual(tree(s.root), before);
+    // A milestone and a phase: goal read the same links.
+    assert.equal(A.readGoal(s.root, 'gh-milestone:app/m', { env: s.env, runner: appIssues(3).runner }).code, 'YAD-AUTO-NOTHING-LEFT');
+    writePhase(s.root, 'MVP', ['EP-s', 'EP-k'], { numbers: [1, 3] });
+    assert.equal(A.readGoal(s.root, 'phase:MVP', { env: s.env, runner: appIssues(3).runner }).message,
+      'nothing left to build: app#1 takes EP-s (shipped); app#3 takes EP-k (no lane left)');
+  } finally { s.done(); }
+});
+
+// TC-87
+test('TC-87: an epic: goal whose every lane is skipped, or whose epic is shipped, is YAD-AUTO-NOTHING-LEFT, naming each story with the epic', () => {
+  const s = product();
+  try {
+    const dir = readyEpic(s.root, 'EP-k');
+    lanes(dir, 'EP-k-S01', { app: 'skipped' });
+    lanes(dir, 'EP-k-S02', { app: 'skipped', svc: 'skipped' });
+    const r = A.readGoal(s.root, 'epic:EP-k', { env: s.env, runner: world().runner });
+    assert.deepEqual([r.ok, r.code, r.message], [false, 'YAD-AUTO-NOTHING-LEFT',
+      'nothing left to build: EP-k-S01 takes EP-k (no lane left); EP-k-S02@app takes EP-k (no lane left); EP-k-S02@svc takes EP-k (no lane left)']);
+    assert.equal(r.hint, 'nothing was planned: if an item names the wrong epic, fix the item\'s link (`yad issues unlink`, then `link`); otherwise this goal has no work left');
+    // Every lane shipped in build-state, the stories' own status not yet `shipped`: the epic is shipped.
+    lanes(dir, 'EP-k-S01', { app: 'shipped' });
+    lanes(dir, 'EP-k-S02', { app: 'shipped', svc: 'shipped' });
+    assert.equal(L.epicStage(s.root, 'EP-k'), 'shipped');
+    assert.equal(A.readGoal(s.root, 'epic:EP-k', { env: s.env, runner: world().runner }).message,
+      'nothing left to build: EP-k-S01 takes EP-k (shipped); EP-k-S02@app takes EP-k (shipped); EP-k-S02@svc takes EP-k (shipped)');
+    // One lane left: it plans.
+    lanes(dir, 'EP-k-S02', { app: 'shipped', svc: 'open' });
+    const one = A.readGoal(s.root, 'epic:EP-k', { env: s.env, runner: world().runner });
+    assert.equal(one.ok, true, one.message);
+    assert.deepEqual(one.epics.map((e) => e.stories), [[{ id: 'EP-k-S02', repo: 'svc', ref: 'EP-k-S02@svc' }]]);
+  } finally { s.done(); }
+});
+
+// TC-88
+test('TC-88: no refusal when one item is not covered, when a ready epic has a lane left, or when the links cannot be read', () => {
+  const s = product();
+  try {
+    const shipped = readyEpic(s.root, 'EP-s');
+    lanes(shipped, 'EP-s-S01', { app: 'shipped' });
+    lanes(shipped, 'EP-s-S02', { app: 'shipped', svc: 'shipped' });
+    readyEpic(s.root, 'EP-a');
+    readyEpic(s.root, 'EP-n', { at: 'shaping' });
+    link(s.root, 'EP-s', [1, 3, 4]);
+    link(s.root, 'EP-a', [3]);
+    link(s.root, 'EP-n', [4]);
+    const run = (goal, n) => A.readGoal(s.root, goal, { env: s.env, runner: appIssues(n).runner });
+    // app#2 linked to nothing: not covered.
+    const unlinked = run('issues:app#1,app#2', 2);
+    assert.equal(unlinked.ok, true, unlinked.message);
+    assert.deepEqual([unlinked.epics, unlinked.covered], [[], ['app#1']]);
+    // app#4 also takes an epic still in Shape: not covered.
+    const shaping = run('issues:app#1,app#4', 4);
+    assert.equal(shaping.ok, true, shaping.message);
+    assert.deepEqual([shaping.epics, shaping.covered], [[], ['app#1']]);
+    // app#3 takes a ready epic with lanes left: every item covered, and it plans.
+    const left = run('issues:app#1,app#3', 3);
+    assert.equal(left.ok, true, left.message);
+    assert.deepEqual([left.epics.map((e) => e.id), left.covered], [['EP-a'], ['app#1', 'app#3']]);
+    // Links that cannot be read: no item is covered, and the note says so.
+    fs.mkdirSync(path.join(s.root, 'epics', 'EP-x', '.sdlc'), { recursive: true });
+    fs.writeFileSync(path.join(s.root, 'epics', 'EP-x', '.sdlc', 'issue-links.json'), '{ broken');
+    const unread = run('issues:app#1', 1);
+    assert.equal(unread.ok, true, unread.message);
+    assert.deepEqual([unread.epics, unread.covered], [[], []]);
+    assert.match(unread.note, /could not be read/);
+  } finally { s.done(); }
+});
+
+// TC-87
+test('TC-87: a goal too large with nothing left to build is refused for its size first', () => {
+  const s = product();
+  try {
+    const dir = readyEpic(s.root, 'EP-k');
+    lanes(dir, 'EP-k-S01', { app: 'skipped' });
+    lanes(dir, 'EP-k-S02', { app: 'skipped', svc: 'skipped' });
+    link(s.root, 'EP-k', range(26));
+    const big = A.readGoal(s.root, `issues:${range(26).map((n) => `app#${n}`).join(',')}`, { env: s.env, runner: appIssues(26).runner });
+    assert.equal(big.code, 'YAD-AUTO-TOO-LARGE');
+    assert.equal(A.readGoal(s.root, 'issues:app#1', { env: s.env, runner: appIssues(1).runner }).code, 'YAD-AUTO-NOTHING-LEFT');
   } finally { s.done(); }
 });
 
