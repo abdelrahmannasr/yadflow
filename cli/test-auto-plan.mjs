@@ -385,10 +385,6 @@ const shiftCalibration = (s) => {
   cal.deploy.merge_to_release_min.p50 += 100;
   fs.writeFileSync(f, JSON.stringify(cal));
 };
-// The bridge while the tracks are renamed (R16a), as the page's: the run track, and a track by its key with an
-// autopilot- key falling back to v1's autopilot. So T08's flip moves no pin here.
-const RUN = (plan) => (Object.hasOwn(plan.tracks || {}, 'autopilot-build') ? 'autopilot-build' : 'autopilot');
-const trk = (plan, key) => plan.tracks[key] ?? (key.startsWith('autopilot-') ? plan.tracks.autopilot : undefined);
 const NINE_REFS = NINE.slice('issues:'.length).split(',');
 const confirmAll = (refs = NINE_REFS) => refs.flatMap((r) => ['--confirm', r]);
 const planIt = (s, goal = NINE, o = {}) => answer(() => P.runPlan(s.root, goal, { id: 'G-engine-nine', json: true, env: s.env, home: s.home, runner: fakeRunner(s).runner, now: NOW, ...o }));
@@ -419,6 +415,7 @@ test('runPlan: the 9 issues → the four files, the plan of the worked example, 
     const page = fs.readFileSync(path.join(s.root, 'docs', 'autopilot', 'G-engine-nine.md'), 'utf8');
     assert.match(page, new RegExp(`Plan sha256: \`${a.planSha}\``));
     assert.match(page, /yad auto plan 'issues:engine#730,.*' --id G-engine-nine --html/);
+    assert.ok(page.split('\n').includes('To choose (you run it): `yad auto choose G-engine-nine --track autopilot --scope build|full`, or `--track classic`.'), 'the link page names the modes (R14)');
     // The same goal again: the same plan, inputs and page (no clock in any of them).
     const again = planIt(s, NINE, { now: NOW + 86400000 });
     assert.deepEqual([again.planSha, again.inputsSha], [a.planSha, a.inputsSha]);
@@ -510,13 +507,13 @@ test('runChoose: a named scenario, a plain option refused, classic, and no plan 
   try {
     const plan = planIt(s);
     const choose = (o) => answer(() => P.runChoose(s.root, o.goal ?? 'G-engine-nine', { json: true, env: s.env, now: NOW, runner: fakeRunner(s).runner, ...o }));
-    const balanced = trk(plan, 'autopilot-build').balanced;
+    const balanced = plan.tracks['autopilot-build'].balanced;
     const a = choose({ track: 'autopilot', scope: 'build', scenario: balanced, confirm: NINE_REFS });
     assert.equal(a.ok, true, JSON.stringify(a));
     assert.deepEqual([a.goalId, a.track, a.scope, a.scenario, a.planSha, a.confirmed, a.decision], ['G-engine-nine', 'autopilot', 'build', balanced, plan.planSha, NINE_REFS, 'autopilot/G-engine-nine/decision.json']);
     assert.deepEqual(JSON.parse(readRec(s, 'decision.json')), { goalId: 'G-engine-nine', track: 'autopilot', scope: 'build', scenario: balanced, planSha: plan.planSha, confirmed: NINE_REFS, choseBy: 'Owner Person', date: '2026-12-16' });
     // A plain option (on the chart, not named) is refused, naming the three.
-    const plain = plan.scenarios.find((x) => x.track === RUN(plan) && !Object.values(trk(plan, 'autopilot-build')).includes(x.id)).id;
+    const plain = plan.scenarios.find((x) => x.track === 'autopilot-build' && !Object.values(plan.tracks['autopilot-build']).includes(x.id)).id;
     const r = choose({ track: 'autopilot', scope: 'build', scenario: plain, confirm: NINE_REFS });
     assert.equal(r.ok, false);
     assert.match(r.hint, /fastest .* cheapest .* balanced /);
@@ -615,7 +612,7 @@ test('CLI: yad auto plan on the frozen 9 engine issues gives the worked example\
     // The headline numbers of the analysis.
     const by = (id) => a.scenarios.find((x) => x.id === id);
     // v1's autopilot is v2's autopilot-full (R9): the headline is Full Autopilot's.
-    assert.deepEqual(['fastest', 'balanced', 'cheapest'].map((n) => by(trk(a, 'autopilot-full')[n]).timeMin), [4611, 4629, 4644]);
+    assert.deepEqual(['fastest', 'balanced', 'cheapest'].map((n) => by(a.tracks['autopilot-full'][n]).timeMin), [4611, 4629, 4644]);
     assert.equal(by(a.tracks.classic.fastest).timeMin, 4660);
     // The issue text the fake sends (a prompt and a token) is nowhere.
     for (const f of ['goal.json', 'inputs.json', 'plan.json']) assert.doesNotMatch(readRec(s, f), /ignore the rules|ghp_/, f);
@@ -624,19 +621,20 @@ test('CLI: yad auto plan on the frozen 9 engine issues gives the worked example\
 });
 
 // TC-30
-test('CLI: without --json, the design\'s lines: planned, the two tracks, and the next command', unix, () => {
+test('CLI: without --json, the design\'s lines: planned, the three tracks, and the next command (R14)', unix, () => {
   const s = cliProduct();
   try {
     const r = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine']);
     assert.equal(r.status, 0, r.out + r.err);
     const lines = r.out.split('\n');
     assert.equal(lines[0], '✓ planned G-engine-nine: 9 items → 2 epics, 9 stories');
-    // The Autopilot line is the run track's balanced scenario, its numbers read from the plan (R16a).
-    const plan = JSON.parse(readRec(s, 'plan.json'));
-    const bal = plan.scenarios.find((x) => x.id === trk(plan, 'autopilot-build').balanced);
-    assert.equal(lines[1], `  Autopilot balanced ${P.span(bal.timeMin)} · ${P.usd(bal.costMicroUsd.total)} · ${P.acts(bal.ownerActionsPermille)} of your actions`);
-    assert.match(lines[2], /^ {2}Classic 3 d 5 h · \$\d[\d,]*\.\d\d · 23 of your actions$/, "classic 23, as the design says");
-    assert.equal(lines[3], '  next: yad auto choose G-engine-nine --track autopilot|classic (you run it)');
+    // Each track by its own balanced scenario: Build has no Shape work, so it is shorter than Full.
+    assert.equal(lines[1], '  Build Autopilot balanced 3 d 3 h · $101.19 · 4.6 of your actions');
+    assert.equal(lines[2], '  Full Autopilot balanced 3 d 5 h · $133.53 · 4.6 of your actions');
+    assert.notEqual(lines[1].slice('  Build '.length), lines[2].slice('  Full '.length), 'two tracks, two numbers');
+    assert.match(lines[3], /^ {2}Classic 3 d 5 h · \$\d[\d,]*\.\d\d · 23 of your actions$/, "classic 23, as the design says");
+    assert.equal(lines[4], '  next: yad auto choose G-engine-nine --track autopilot --scope build|full, or --track classic (you run it)');
+    assert.equal(lines.length, 7, 'and the record line, then the end');
     assert.doesNotMatch(r.out, /report:/, 'no report without one');
   } finally { s.done(); }
 });
@@ -646,7 +644,7 @@ test('CLI: yad auto choose records the choice; a plain option is refused; no pla
   const s = cliProduct();
   try {
     const plan = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine', '--json']).json();
-    const bal = trk(plan, 'autopilot-build').balanced;
+    const bal = plan.tracks['autopilot-build'].balanced;
     const r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scope', 'build', '--scenario', bal, ...confirmAll(), '--json']);
     assert.equal(r.status, 0, r.out + r.err);
     assert.deepEqual((({ goalId, track, scope, scenario, planSha, confirmed, decision }) => ({ goalId, track, scope, scenario, planSha, confirmed, decision }))(r.json()),
@@ -654,7 +652,7 @@ test('CLI: yad auto choose records the choice; a plain option is refused; no pla
     const d = JSON.parse(readRec(s, 'decision.json'));
     assert.equal(d.choseBy, 'Owner Person');
     assert.equal(d.planSha, plan.planSha);
-    const plain = plan.scenarios.find((x) => x.track === RUN(plan) && !Object.values(trk(plan, 'autopilot-build')).includes(x.id)).id;
+    const plain = plan.scenarios.find((x) => x.track === 'autopilot-build' && !Object.values(plan.tracks['autopilot-build']).includes(x.id)).id;
     const p = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scope', 'build', '--scenario', plain, ...confirmAll()]);
     assert.equal(p.status, 1);
     assert.match(p.out + p.err, /is not a named scenario of the autopilot-build track/);
@@ -837,7 +835,7 @@ test('CLI: while stopped, choosing Autopilot is refused; classic, plan, status a
     const plan = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine', '--json']).json();
     assert.equal(plan.stopped, false);
     assert.equal(s.yad(['auto', 'stop', '--reason', 'test']).status, 0);
-    const r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scope', 'build', '--scenario', trk(plan, 'autopilot-build').balanced, ...confirmAll(), '--json']);
+    const r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scope', 'build', '--scenario', plan.tracks['autopilot-build'].balanced, ...confirmAll(), '--json']);
     assert.equal(r.status, 1);
     assert.equal(r.json().code, 'YAD-AUTO-STOPPED');
     assert.equal(r.json().stopped, true);
@@ -1098,7 +1096,7 @@ test('CLI: a scenario whose time or cost is "not available" is YAD-AUTO-NO-PLAN,
     assert.equal(r.status, 1);
     assert.deepEqual([r.json().code, r.json().error, r.json().fields],
       ['YAD-AUTO-NO-PLAN', `${plan.tracks.classic.balanced} cannot be chosen: its timeMin and costMicroUsd.total are "not available"`, ['timeMin', 'costMicroUsd.total']]);
-    const fastest = trk(plan, 'autopilot-build').fastest;
+    const fastest = plan.tracks['autopilot-build'].fastest;
     r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scope', 'build', '--scenario', fastest, ...confirmAll(), '--json']);
     assert.deepEqual([r.json().code, r.json().scenario], ['YAD-AUTO-NO-PLAN', fastest]);
     assert.match(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']).out, /^✗ \S+ cannot be chosen: its timeMin and costMicroUsd\.total are "not available"$/m);
@@ -1181,7 +1179,7 @@ test('CLI: status shows the scope in the choice line, and answers scope and run:
     assert.equal(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scope', 'build', ...confirmAll()]).status, 0);
     a = s.yad(['auto', 'status', 'G-engine-nine', '--json']).json();
     assert.deepEqual([a.scope, a.run, a.decision.scope], ['build', null, 'build']);
-    const bal = trk(plan, 'autopilot-build').balanced;
+    const bal = plan.tracks['autopilot-build'].balanced;
     assert.match(s.yad(['auto', 'status', 'G-engine-nine']).out, new RegExp(`^ {2}choice: autopilot · build · ${bal.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} \\(Owner Person, \\d{4}-\\d{2}-\\d{2}\\)$`, 'm'));
     s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']);
     a = s.yad(['auto', 'status', 'G-engine-nine', '--json']).json();
@@ -1190,23 +1188,138 @@ test('CLI: status shows the scope in the choice line, and answers scope and run:
   } finally { s.done(); }
 });
 
-// R16a: a plan with the v2 keys is read through trackOf, so --scope picks the run track.
-test('runChoose: on a v2-shaped plan, --scope build reads autopilot-build and --scope full reads autopilot-full', () => {
+// R16a, T09: only the v2 keys are read. --scope build reads autopilot-build and --scope full reads autopilot-full;
+// a v1 `autopilot` key is not read for either.
+test('runChoose: --scope build reads autopilot-build and --scope full reads autopilot-full; a v1 autopilot key is not read', () => {
   const s = product();
   try {
     planIt(s);
+    const choose = (o) => answer(() => P.runChoose(s.root, 'G-engine-nine', { json: true, env: s.env, now: NOW, runner: fakeRunner(s).runner, track: 'autopilot', confirm: NINE_REFS, ...o }));
+    assert.deepEqual([choose({ scope: 'build' }).scenario, choose({ scope: 'full' }).scenario], ['autopilot-build/P2-tiered/k6', 'autopilot-full/P2-tiered/k6']);
+    const r = choose({ scope: 'full', scenario: 'autopilot-build/P2-tiered/k6' });
+    assert.deepEqual([r.ok, r.code, r.error], [false, null, 'yad auto choose: autopilot-build/P2-tiered/k6 is not a named scenario of the autopilot-full track']);
+    // A v2 plan whose Build track is under v1's key: no bridge reads it.
     const f = path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json');
     const p = JSON.parse(fs.readFileSync(f, 'utf8'));
-    const v1 = trk(p, 'autopilot-build');
-    const full = { ...v1, balanced: v1.fastest };
-    p.tracks = { 'autopilot-build': v1, 'autopilot-full': full, classic: p.tracks.classic };
+    p.tracks = { autopilot: p.tracks['autopilot-build'], classic: p.tracks.classic };
     fs.writeFileSync(f, JSON.stringify(p));
-    const choose = (o) => answer(() => P.runChoose(s.root, 'G-engine-nine', { json: true, env: s.env, now: NOW, runner: fakeRunner(s).runner, track: 'autopilot', confirm: NINE_REFS, ...o }));
-    assert.deepEqual([choose({ scope: 'build' }).scenario, choose({ scope: 'full' }).scenario], [v1.balanced, v1.fastest]);
-    const r = choose({ scope: 'full', scenario: v1.balanced === v1.fastest ? 'x' : v1.balanced });
-    assert.equal(r.ok, false);
-    assert.match(r.error, /of the autopilot-full track/);
-    assert.deepEqual([P.trackOf(p, 'autopilot-build'), P.trackOf({ tracks: { autopilot: v1 } }, 'autopilot-full'), P.trackOf(p, 'autopilot'), P.trackOf({}, 'classic')], [v1, v1, null, null]);
+    const old = choose({ scope: 'build' });
+    assert.deepEqual([old.ok, old.code, old.error], [false, null, 'yad auto choose: the autopilot-build track names no balanced scenario']);
+    assert.equal(Object.hasOwn(P, 'trackOf'), false, 'the bridge is gone');
+  } finally { s.done(); }
+});
+
+// ---- EP-autopilot-run-S05 T09: an old plan, and inputs that do not match the plan (R7, R6 step 4) -------------
+
+const OLD_HINT = 'yad auto plan <goal> --id G-engine-nine, then choose again';
+const CHOOSE_BOTH = [['autopilot', '--scope', 'build', ...confirmAll()], ['classic']];
+// The record's plan.json, changed by `edit` and written back.
+const editPlan = (s, edit) => {
+  const f = path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json');
+  const p = JSON.parse(fs.readFileSync(f, 'utf8'));
+  edit(p);
+  fs.writeFileSync(f, JSON.stringify(p));
+};
+const inputsFile = (s) => path.join(s.root, 'autopilot', 'G-engine-nine', 'inputs.json');
+
+// R7
+test('CLI: a plan made by an older planner is YAD-AUTO-DECISION on both tracks, and nothing is migrated (R7)', unix, () => {
+  const s = cliProduct();
+  try {
+    assert.equal(s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine']).status, 0);
+    const refused = (version) => {
+      for (const track of CHOOSE_BOTH) {
+        const r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', ...track, '--json']);
+        assert.equal(r.status, 1, track.join(' '));
+        assert.deepEqual([r.json().code, r.json().error, r.json().hint], ['YAD-AUTO-DECISION', `the plan of G-engine-nine was made by an older planner (${version})`, OLD_HINT], track.join(' '));
+      }
+      assert.deepEqual(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']).out.split('\n').slice(0, 2),
+        [`✗ the plan of G-engine-nine was made by an older planner (${version})`, `  → ${OLD_HINT}`]);
+      noDecision(s);
+    };
+    const kept = readRec(s, 'plan.json');
+    // A v1 plan: v1's version and v1's track keys.
+    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/1'; p.tracks = { autopilot: p.tracks['autopilot-full'], classic: p.tracks.classic }; });
+    refused('autopilot-model/1');
+    assert.equal(JSON.parse(readRec(s, 'plan.json')).formulaVersion, 'autopilot-model/1', 'the plan is left as it is');
+    // v2's keys with another version, and a plan with no version.
+    fs.writeFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json'), kept);
+    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/3'; });
+    refused('autopilot-model/3');
+    editPlan(s, (p) => { delete p.formulaVersion; });
+    refused('no formula version');
+    assert.equal(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic', '--json']).json().formulaVersion, null);
+  } finally { s.done(); }
+});
+
+// TC-91 (EP-autopilot-run-contract)
+test('CLI: an inputs.json edited after the plan is YAD-AUTO-DECISION on both tracks, with no decision.json (TC-91)', unix, () => {
+  const s = cliProduct();
+  try {
+    assert.equal(s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine']).status, 0);
+    const kept = readRec(s, 'inputs.json');
+    const refused = () => {
+      for (const track of CHOOSE_BOTH) {
+        const r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', ...track, '--json']);
+        assert.equal(r.status, 1, track.join(' '));
+        assert.deepEqual([r.json().code, r.json().error, r.json().hint], ['YAD-AUTO-DECISION', 'the inputs of G-engine-nine do not match its plan (inputsSha)', OLD_HINT], track.join(' '));
+      }
+      assert.deepEqual(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']).out.split('\n').slice(0, 2),
+        ['✗ the inputs of G-engine-nine do not match its plan (inputsSha)', `  → ${OLD_HINT}`]);
+      noDecision(s);
+    };
+    // A value changed, the items still readable.
+    const inputs = JSON.parse(kept);
+    inputs.ceilingPermille = { ...inputs.ceilingPermille, value: 1 };
+    fs.writeFileSync(inputsFile(s), stableStringify(inputs));
+    refused();
+    // The same content in another form: the sha256 is of the file as it is.
+    fs.writeFileSync(inputsFile(s), JSON.stringify(JSON.parse(kept)));
+    refused();
+    // The plan's inputsSha removed: nothing to match.
+    fs.writeFileSync(inputsFile(s), kept);
+    const planKept = readRec(s, 'plan.json');
+    editPlan(s, (p) => { delete p.inputsSha; });
+    refused();
+    // The file as plan wrote it, under the plan as plan wrote it: chosen.
+    fs.writeFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json'), planKept);
+    assert.equal(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']).status, 0);
+  } finally { s.done(); }
+});
+
+// R6, with step 4 in its place
+test('runChoose: the R6 order with step 4 — after the mode, the plan and the items; before the scenario and its numbers', () => {
+  const s = product();
+  try {
+    planIt(s);
+    const choose = (o) => answer(() => P.runChoose(s.root, o.goal ?? 'G-engine-nine', { json: true, env: s.env, now: NOW, runner: fakeRunner(s).runner, ...o }));
+    const kept = readRec(s, 'inputs.json');
+    const OLD = 'the plan of G-engine-nine was made by an older planner (autopilot-model/1)';
+    const EDITED = 'the inputs of G-engine-nine do not match its plan (inputsSha)';
+    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/1'; });
+    // 2 before 4: the mode first.
+    assert.equal(choose({ track: 'autopilot' }).code, 'YAD-AUTO-SCOPE');
+    assert.equal(choose({ track: 'classic', scope: 'build' }).code, 'YAD-AUTO-SCOPE');
+    // 3a before 4: no inputs.json is "could not be read", not "older planner".
+    fs.rmSync(inputsFile(s));
+    assert.deepEqual([choose({ track: 'classic' }).code, choose({ track: 'classic' }).error], ['YAD-AUTO-DECISION', 'the inputs of G-engine-nine could not be read']);
+    // Within 4: the old plan before the inputs that do not match.
+    fs.writeFileSync(inputsFile(s), JSON.stringify(JSON.parse(kept)));
+    assert.deepEqual([choose({ track: 'classic' }).code, choose({ track: 'classic' }).error], ['YAD-AUTO-DECISION', OLD]);
+    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/2'; });
+    assert.deepEqual([choose({ track: 'classic' }).code, choose({ track: 'classic' }).error], ['YAD-AUTO-DECISION', EDITED]);
+    // 4 before 5: a scenario the plan does not name.
+    assert.deepEqual([choose({ track: 'classic', scenario: 'classic/none/k1' }).code, choose({ track: 'classic', scenario: 'classic/none/k1' }).error], ['YAD-AUTO-DECISION', EDITED]);
+    // 4 before 6: a scenario whose cost is "not available".
+    editPlan(s, (p) => { p.scenarios.find((x) => x.id === 'classic/classic-today/k3').costMicroUsd.total = 'not available'; });
+    assert.deepEqual([choose({ track: 'classic' }).code, choose({ track: 'classic' }).error], ['YAD-AUTO-DECISION', EDITED]);
+    // 4 before 7 and 8: a stray --confirm, and items not confirmed.
+    assert.equal(choose({ track: 'autopilot', scope: 'build', confirm: ['engine#1'] }).code, 'YAD-AUTO-DECISION');
+    assert.equal(choose({ track: 'autopilot', scope: 'build' }).code, 'YAD-AUTO-DECISION');
+    // The inputs as plan wrote them: step 6 refuses next.
+    fs.writeFileSync(inputsFile(s), kept);
+    assert.equal(choose({ track: 'classic' }).code, 'YAD-AUTO-NO-PLAN');
+    assert.equal(fs.existsSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'decision.json')), false, 'nothing written');
   } finally { s.done(); }
 });
 

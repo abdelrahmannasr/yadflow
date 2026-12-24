@@ -5,13 +5,13 @@
 //         write goal.json, inputs.json, plan.json and the link page through record.mjs. Every refusal comes before
 //         the first write, so a refused goal leaves nothing behind.
 // choose: the person's act (human-only): decision.json, with the sha256 of the plan it was made for.
-import { refuse, emitJSON, log, c, warn, readJSON, readPlainFile, run, forTerminal, shQuote } from '../lib.mjs';
+import { refuse, emitJSON, log, c, warn, readJSON, readPlainFile, readPlainText, run, forTerminal, shQuote } from '../lib.mjs';
 import { productConfigPath } from '../manifest.mjs';
 import { actorName } from '../platform.mjs';
-import { plan as runModel, stableStringify, sha256, NA } from './model.mjs';
+import { plan as runModel, stableStringify, sha256, NA, FORMULA_VERSION } from './model.mjs';
 import { readGoal, intakeLine, itemAuthors } from './intake.mjs';
 import { buildInputs, readPlanLimits, checkProposals, unknownAccepts } from './inputs.mjs';
-import { goalIdOk, recordDir, pagePath, writePlanRecord, writeDecision, readPlanRecord, readRunLog } from './record.mjs';
+import { goalIdOk, recordDir, pagePath, writePlanRecord, writeDecision, readPlanRecord, readRunLog, RECORD_FILES } from './record.mjs';
 import { CHECK_IDS } from './stops.mjs';
 import { CALIBRATION_FILE } from './calibrate.mjs';
 import { saveReportPage } from './report.mjs';
@@ -23,14 +23,13 @@ export const SCOPES = Object.freeze(['build', 'full']);
 const PICKS = Object.freeze(['fastest', 'cheapest', 'balanced']);
 export const CHOOSE_USAGE = 'yad auto choose <goal-id> --track autopilot|classic [--scope build|full] [--scenario <id>] [--confirm <ref>…]';
 
-// The bridge while the tracks are renamed (EP-autopilot-run-S05 R16a; T09 removes it here). A v2 plan has the
-// tracks autopilot-build, autopilot-full and classic; a v1 plan has autopilot and classic. `trackOf` reads a track
-// by its key, and an `autopilot-…` key falls back to v1's `autopilot`.
-export function trackOf(plan, key) {
+// A track of a plan by its key (v2's autopilot-build, autopilot-full and classic), or null. A plan of another
+// model version is refused before any track is read (EP-autopilot-run-S05 R7), so only v2's keys are known here.
+function trackOf(plan, key) {
   const tracks = plan?.tracks;
-  if (!tracks || typeof tracks !== 'object') return null;
-  if (Object.hasOwn(tracks, key)) return tracks[key];
-  return typeof key === 'string' && key.startsWith('autopilot-') && Object.hasOwn(tracks, 'autopilot') ? tracks.autopilot : null;
+  if (!tracks || typeof tracks !== 'object' || !Object.hasOwn(tracks, key)) return null;
+  const t = tracks[key];
+  return t && typeof t === 'object' ? t : null;
 }
 // The run track of a choice: autopilot-<scope> for --track autopilot, classic for --track classic.
 const runTrackOf = (track, scope) => (track === 'autopilot' ? `autopilot-${scope}` : 'classic');
@@ -89,7 +88,7 @@ function linkPage({ goalId, source, items, unclear, planSha, inputsSha }) {
     `yad auto plan ${quoted} --id ${goalId} --html`,
     '```',
     '',
-    `To choose a track (you run it): \`yad auto choose ${goalId} --track autopilot|classic\`.`,
+    `To choose (you run it): \`yad auto choose ${goalId} --track autopilot --scope build|full\`, or \`--track classic\`.`,
     '',
   ].join('\n');
 }
@@ -177,11 +176,12 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
   const by = (t) => result.scenarios.find((s) => s.id === trackOf(result, t)?.balanced);
   const stories = result.breakdown.epics.reduce((n, e) => n + e.stories.length, 0);
   log(`${c.green('✓')} planned ${goalId}: ${read.items.length} items → ${result.breakdown.epics.length} epics, ${stories} stories`);
-  // The run track (R16a): autopilot-build, or v1's autopilot through the bridge.
-  log(`  Autopilot balanced ${by('autopilot-build') ? line(by('autopilot-build')) : NA}`);
+  // The three tracks (R14), each by its balanced scenario.
+  log(`  Build Autopilot balanced ${by('autopilot-build') ? line(by('autopilot-build')) : NA}`);
+  log(`  Full Autopilot balanced ${by('autopilot-full') ? line(by('autopilot-full')) : NA}`);
   log(`  Classic ${by('classic') ? line(by('classic')) : NA}`);
   if (answer.report) log(`  report: ${answer.report}`);
-  log(`  next: yad auto choose ${goalId} --track autopilot|classic (you run it)`);
+  log(`  next: yad auto choose ${goalId} --track autopilot --scope build|full, or --track classic (you run it)`);
   log(c.dim(`  record: ${recordDir(goalId)}/ and ${pagePath(goalId)} — commit them`));
   for (const w of warnings) warn(w);
   return answer;
@@ -203,6 +203,12 @@ function goalOfInputs(inputs) {
   if (!g || typeof g !== 'object' || !Array.isArray(g.items) || !g.items.length) return null;
   if (!g.items.every((i) => i && typeof i === 'object' && typeof i.ref === 'string' && i.ref)) return null;
   return { source: g.source, items: g.items };
+}
+
+// The sha256 of a goal's inputs.json as it is on disk, or null when it cannot be read as a plain file.
+function inputsShaOnDisk(root, goalId) {
+  const text = readPlainText(path.join(root, ...recordDir(goalId).split('/'), RECORD_FILES.inputs), { within: root });
+  return typeof text === 'string' ? sha256(text) : null;
 }
 
 // `yad auto choose <goal-id> --track autopilot|classic [--scope build|full] [--scenario <id>] [--confirm <ref>…]` —
@@ -231,7 +237,18 @@ export function runChoose(root, goalId, { track, scope, confirm = [], scenario, 
   }
   // 3a. The goal's items, read from inputs.json, for both tracks (Owner decision 24).
   const goal = goalOfInputs(rec.inputs);
-  if (!goal) return refuseLine('YAD-AUTO-DECISION', `the inputs of ${goalId} could not be read`, `yad auto plan <goal> --id ${goalId}, then choose again`, { goalId }, json);
+  const again = `yad auto plan <goal> --id ${goalId}, then choose again`;
+  if (!goal) return refuseLine('YAD-AUTO-DECISION', `the inputs of ${goalId} could not be read`, again, { goalId }, json);
+  // 4. An old plan (R7): made by another model version, or an inputs.json whose sha256 (of the file as it is on
+  // disk, as planSha is) is not the plan's inputsSha. Nothing is migrated.
+  const version = rec.plan.formulaVersion;
+  if (version !== FORMULA_VERSION) {
+    const shown = typeof version === 'string' ? forTerminal(version) : 'no formula version';
+    return refuseLine('YAD-AUTO-DECISION', `the plan of ${goalId} was made by an older planner (${shown})`, again, { goalId, formulaVersion: typeof version === 'string' ? shown : null }, json);
+  }
+  if (typeof rec.plan.inputsSha !== 'string' || inputsShaOnDisk(root, goalId) !== rec.plan.inputsSha) {
+    return refuseLine('YAD-AUTO-DECISION', `the inputs of ${goalId} do not match its plan (inputsSha)`, again, { goalId }, json);
+  }
   // 5. The scenario, named on the run track.
   const runTrack = runTrackOf(track, scope);
   const picks = trackOf(rec.plan, runTrack) ?? {};
