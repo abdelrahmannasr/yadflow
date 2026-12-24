@@ -1182,7 +1182,7 @@ test('CLI: status shows the scope in the choice line, and answers scope and run:
     a = s.yad(['auto', 'status', 'G-engine-nine', '--json']).json();
     assert.deepEqual([a.scope, a.run, a.decision.scope], ['build', null, 'build']);
     const bal = trk(plan, 'autopilot-build').balanced;
-    assert.match(s.yad(['auto', 'status', 'G-engine-nine']).out, new RegExp(`^ {2}choice: autopilot · build · ${bal.replace(/[/.]/g, '\\$&')} \\(Owner Person, \\d{4}-\\d{2}-\\d{2}\\)$`, 'm'));
+    assert.match(s.yad(['auto', 'status', 'G-engine-nine']).out, new RegExp(`^ {2}choice: autopilot · build · ${bal.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} \\(Owner Person, \\d{4}-\\d{2}-\\d{2}\\)$`, 'm'));
     s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']);
     a = s.yad(['auto', 'status', 'G-engine-nine', '--json']).json();
     assert.deepEqual([a.scope, a.run], [null, null]);
