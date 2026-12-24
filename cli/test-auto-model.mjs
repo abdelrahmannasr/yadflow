@@ -273,7 +273,7 @@ test('schema: scenarios and timelines have the contract fields and forms', () =>
   for (const s of p.scenarios) {
     assert.match(s.id, /^(autopilot-build|autopilot-full|classic)\/[^/]+\/k\d+$/);
     assert.equal(s.id, `${s.track}/${s.policy}/k${s.agents}`);
-    // R11: every autopilot-build scenario is an estimate (no real story is read yet); no other scenario carries the mark
+    // R11: the worked example has no ready epic, so every autopilot-build scenario is an estimate; no other scenario carries the mark
     const want = s.track === 'autopilot-build' ? [...fields, 'estimate'].sort() : fields;
     assert.deepEqual(Object.keys(s).filter((k) => k !== 'timeline').sort(), want, s.id);
     if (s.track === 'autopilot-build') assert.equal(s.estimate, true, s.id);
@@ -443,4 +443,194 @@ test('guard: unknown review tokens add nothing to a pool, so no NaN reaches the 
   const p = plan(inp);
   walk(p, (v, at) => assert.ok(v !== null && !Number.isNaN(v), at));
   for (const s of p.scenarios.filter((x) => x.policy === 'P2-tiered')) assert.equal(typeof s.costMicroUsd.claude, 'number', s.id);
+});
+
+// ---- R10, R11: the ready epics' real stories (EP-autopilot-run-S05 T10) ----
+const LEDGER = "the Product's ledger";
+// The worked example, with the ready epics and the covered items given as inputs.json holds them.
+function withReady(epics, covered) {
+  const inp = inputs();
+  inp.goal.epics = { value: epics, status: 'measured', source: LEDGER };
+  inp.goal.covered = { value: covered, status: 'measured', source: LEDGER };
+  return inp;
+}
+const NINE = ['engine#730', 'engine#735', 'engine#772', 'engine#778', 'engine#780', 'engine#781', 'engine#784', 'engine#785', 'engine#788'];
+// Two ready epics that take every item of the worked example.
+const TWO_READY = [
+  { id: 'EP-beta', refs: ['engine#781', 'engine#784', 'engine#785', 'engine#788'],
+    stories: [{ id: 'EP-beta-S01', repo: 'engine', ref: 'engine#781' }] },
+  { id: 'EP-alpha', refs: ['engine#730', 'engine#735', 'engine#772', 'engine#778', 'engine#780'],
+    stories: [{ id: 'EP-alpha-S02', repo: 'engine', ref: 'engine#730' }, { id: 'EP-alpha-S01', repo: 'engine', ref: 'engine#730' }] },
+];
+const SHAPE = /^E\d+\.[a-z-]+$/;
+const sansSha = (p) => ({ ...p, inputsSha: 0 });
+const storiesOf = (p) => p.breakdown.epics.flatMap((e) => e.stories.map((s) => s.id));
+
+// TC-30
+test('ready epics: with two ready epics, autopilot-build has no Shape, holds only their lanes, is not an estimate, and names the stories (TC-30)', () => {
+  const p = plan(withReady(TWO_READY, NINE), { calibrationVersion: 1 });
+  assert.deepEqual(p.breakdown, {
+    epics: [
+      { id: 'EP-alpha', stories: [
+        { id: 'EP-alpha-S01', ref: 'engine#730', repo: 'engine', tasks: 2 },
+        { id: 'EP-alpha-S02', ref: 'engine#730', repo: 'engine', tasks: 2 },
+      ] },
+      { id: 'EP-beta', stories: [{ id: 'EP-beta-S01', ref: 'engine#781', repo: 'engine', tasks: 2 }] },
+    ],
+    route: 'chore',
+    tasksPerStory: 2,
+  });
+  assert.ok(p.scenarios.every((s) => !('estimate' in s)), 'no scenario carries the estimate mark');
+  const want = ['EP-alpha-S01.T1.review', 'EP-alpha-S01.T1.stop', 'EP-alpha-S01.T1.work', 'EP-alpha-S01.T2.review', 'EP-alpha-S01.T2.stop', 'EP-alpha-S01.T2.work',
+    'EP-alpha-S02.T1.review', 'EP-alpha-S02.T1.stop', 'EP-alpha-S02.T1.work', 'EP-alpha-S02.T2.review', 'EP-alpha-S02.T2.stop', 'EP-alpha-S02.T2.work',
+    'EP-beta-S01.T1.review', 'EP-beta-S01.T1.stop', 'EP-beta-S01.T1.work', 'EP-beta-S01.T2.review', 'EP-beta-S01.T2.stop', 'EP-beta-S01.T2.work', 'Z.deploy'];
+  for (const n of ['fastest', 'cheapest', 'balanced']) {
+    const b = byId(p, p.tracks['autopilot-build'][n]);
+    assert.deepEqual(b.timeline.map((a) => a.id), want, `${n}: only the ready lanes, named by their stories`);
+    assert.ok(b.timeline.every((a) => !['author', 'agent-gate'].includes(a.kind)), `${n}: no Shape activity`);
+    for (const id of ['EP-alpha-S01.T1.work', 'EP-alpha-S02.T1.work', 'EP-beta-S01.T1.work']) {
+      assert.ok(b.timeline.some((a) => a.id === id), id);
+    }
+    assert.ok(b.timeline.some((a) => a.id.endsWith('.T1.work') && a.start === 0), `${n}: a story with no Shape before it starts at once`);
+    // A ready epic's Shape is done: no track draws it (Owner decision 15). Classic has no owner stops.
+    assert.deepEqual(byId(p, p.tracks['autopilot-full'][n]).timeline.map((a) => a.id), want, `autopilot-full ${n}: the same stories, with no Shape`);
+    assert.deepEqual(byId(p, p.tracks.classic[n]).timeline.map((a) => a.id), want.filter((id) => !id.endsWith('.stop')), `classic ${n}: the same stories, with no Shape`);
+  }
+  assert.equal(byId(p, 'autopilot-build/P1-frontier/k1').unreviewedMerges, 6, 'one merge per task: 3 stories × 2 tasks');
+  walk(p, (v, at) => { assert.notEqual(v, null, at); if (typeof v === 'number') assert.ok(Number.isSafeInteger(v), at); });
+});
+
+// TC-31, the model half
+test('ready epics: the same goal with no ready epic is guessed, and every autopilot-build scenario is an estimate (TC-31)', () => {
+  for (const inp of [withReady([], []), inputs()]) {
+    const p = plan(inp, { calibrationVersion: 1 });
+    assert.deepEqual(storiesOf(p), ['E1-S1', 'E1-S2', 'E1-S3', 'E1-S4', 'E1-S5', 'E2-S1', 'E2-S2', 'E2-S3', 'E2-S4']);
+    const build = p.scenarios.filter((s) => s.track === 'autopilot-build');
+    assert.equal(build.length, 18, '3 policies × 6 agent counts');
+    assert.ok(build.every((s) => s.estimate === true));
+    assert.ok(p.scenarios.every((s) => s.track === 'autopilot-build' || !('estimate' in s)));
+    assert.deepEqual(['fastest', 'balanced', 'cheapest'].map((n) => byId(p, p.tracks['autopilot-full'][n]).timeMin), [4611, 4629, 4644]);
+  }
+  // an empty goal.epics and goal.covered plan exactly as missing ones, but for the inputs' sha
+  assert.deepEqual(sansSha(plan(withReady([], []), { calibrationVersion: 1 })), sansSha(plan(inputs(), { calibrationVersion: 1 })));
+});
+
+test('ready epics: a mixed goal; Build holds only the ready lanes, classic and autopilot-full plan every item', () => {
+  // EP-alpha takes #730 and #735; #772 is covered by a shipped epic; the other six items are not covered.
+  const epics = [{ id: 'EP-alpha', refs: ['engine#730', 'engine#735'], stories: [{ id: 'EP-alpha-S01', repo: 'engine', ref: 'engine#730' }] }];
+  const p = plan(withReady(epics, ['engine#730', 'engine#735', 'engine#772']), { calibrationVersion: 1 });
+  assert.deepEqual(p.breakdown.epics.map((e) => [e.id, e.stories.map((s) => [s.id, s.ref])]), [
+    ['EP-alpha', [['EP-alpha-S01', 'engine#730']]],
+    ['E1', [['E1-S1', 'engine#780'], ['E1-S2', 'engine#781'], ['E1-S3', 'engine#784'], ['E1-S4', 'engine#778'], ['E1-S5', 'engine#785']]],
+    ['E2', [['E2-S1', 'engine#788']]],
+  ]);
+  assert.ok(p.scenarios.every((s) => !('estimate' in s)), 'an epic is ready: Build is not an estimate');
+  for (const n of ['fastest', 'cheapest', 'balanced']) {
+    const b = byId(p, p.tracks['autopilot-build'][n]);
+    assert.deepEqual(b.timeline.map((a) => a.id), ['EP-alpha-S01.T1.review', 'EP-alpha-S01.T1.stop', 'EP-alpha-S01.T1.work',
+      'EP-alpha-S01.T2.review', 'EP-alpha-S01.T2.stop', 'EP-alpha-S01.T2.work', 'Z.deploy'], `${n}: Build leaves out the items that are not covered`);
+    for (const t of ['autopilot-full', 'classic']) {
+      const s = byId(p, p.tracks[t][n]);
+      const ids = s.timeline.map((a) => a.id);
+      assert.deepEqual(ids.filter((id) => SHAPE.test(id)), ['E1.epic', 'E1.epic-review', 'E1.stories', 'E1.stories-review',
+        'E2.epic', 'E2.epic-review', 'E2.stories', 'E2.stories-review'], `${t} ${n}: Shape only for the guessed epics`);
+      for (const st of ['EP-alpha-S01', 'E1-S1', 'E1-S2', 'E1-S3', 'E1-S4', 'E1-S5', 'E2-S1']) {
+        assert.ok(ids.includes(`${st}.T1.work`) && ids.includes(`${st}.T2.work`), `${t} ${n}: ${st}`);
+      }
+    }
+  }
+});
+
+test('ready epics: route is read from the items that are not covered', () => {
+  const inp = withReady([{ id: 'EP-alpha', refs: ['engine#730'], stories: [{ id: 'EP-alpha-S01', repo: 'engine', ref: 'engine#730' }] }], ['engine#730']);
+  inp.goal.items[0].type = 'feature'; // engine#730, covered
+  assert.equal(breakdown(inp).route, 'chore');
+  inp.goal.items[1].type = 'feature'; // engine#735, not covered
+  assert.equal(breakdown(inp).route, 'analysis-first');
+});
+
+test('ready epics: a story that names two repos is <story-id>@<repo> per lane; a story with one lane keeps its id', () => {
+  const inp = withReady([{ id: 'EP-pay', refs: ['EP-pay-S01@engine', 'EP-pay-S01@site', 'EP-pay-S02'], stories: [
+    { id: 'EP-pay-S02', repo: 'engine', ref: 'EP-pay-S02' },
+    { id: 'EP-pay-S01', repo: 'site', ref: 'EP-pay-S01@site' },
+    { id: 'EP-pay-S01', repo: 'engine', ref: 'EP-pay-S01@engine' },
+  ] }], []);
+  inp.goal.items = [{ ref: 'EP-pay-S01@engine', repo: 'engine', type: 'feature', priority: null },
+    { ref: 'EP-pay-S01@site', repo: 'site', type: 'feature', priority: null }, { ref: 'EP-pay-S02', repo: 'engine', type: 'feature', priority: null }];
+  inp.goal.covered.value = ['EP-pay-S01@engine', 'EP-pay-S01@site', 'EP-pay-S02'];
+  const p = plan(inp, { calibrationVersion: 1 });
+  assert.deepEqual(p.breakdown.epics, [{ id: 'EP-pay', stories: [
+    { id: 'EP-pay-S01@engine', ref: 'EP-pay-S01@engine', repo: 'engine', tasks: 2 },
+    { id: 'EP-pay-S01@site', ref: 'EP-pay-S01@site', repo: 'site', tasks: 2 },
+    { id: 'EP-pay-S02', ref: 'EP-pay-S02', repo: 'engine', tasks: 2 },
+  ] }]);
+  const b = byId(p, p.tracks['autopilot-build'].balanced);
+  for (const id of ['EP-pay-S01@engine.T1.work', 'EP-pay-S01@engine.T2.stop', 'EP-pay-S01@site.T1.work', 'EP-pay-S01@site.T2.review', 'EP-pay-S02.T1.work']) {
+    assert.ok(b.timeline.some((a) => a.id === id), id);
+  }
+  // The model reads the lanes, not the story file: with its engine lane built, the story has one lane left and keeps
+  // its plain id, while its ref stays the item's.
+  inp.goal.epics.value[0].stories = inp.goal.epics.value[0].stories.filter((s) => !(s.id === 'EP-pay-S01' && s.repo === 'engine'));
+  assert.deepEqual(breakdown(inp).epics[0].stories.map((s) => [s.id, s.ref, s.repo]),
+    [['EP-pay-S01', 'EP-pay-S01@site', 'site'], ['EP-pay-S02', 'EP-pay-S02', 'engine']]);
+});
+
+test('ready epics: an item in goal.covered and in no epic\'s refs adds no work', () => {
+  // engine#772 is covered (its epic is shipped) but no ready epic takes it: the plan is the plan without it.
+  const epics = [{ id: 'EP-alpha', refs: ['engine#730'], stories: [{ id: 'EP-alpha-S01', repo: 'engine', ref: 'engine#730' }] }];
+  const withIt = withReady(epics, ['engine#730', 'engine#772']);
+  const without = withReady(epics, ['engine#730']);
+  without.goal.items = without.goal.items.filter((i) => i.ref !== 'engine#772');
+  const a = sansSha(plan(withIt, { calibrationVersion: 1 }));
+  assert.deepEqual(a, sansSha(plan(without, { calibrationVersion: 1 })));
+  assert.ok(!a.breakdown.epics.some((e) => e.stories.some((s) => s.ref === 'engine#772')), 'engine#772 is in no story');
+  // "Not covered" is "not in goal.covered": an item in no epic's refs and not covered is still guessed.
+  const guessed = plan(withReady(epics, ['engine#730']), { calibrationVersion: 1 });
+  assert.ok(guessed.breakdown.epics.some((e) => e.id.startsWith('E') && e.stories.some((s) => s.ref === 'engine#772')));
+});
+
+test('ready epics: a covered goal with a "not available" goal.epics reads as no ready epic', () => {
+  const inp = inputs();
+  inp.goal.epics = { value: NA, status: 'not-available', source: LEDGER };
+  inp.goal.covered = { status: 'not-available', source: LEDGER };
+  const p = plan(inp, { calibrationVersion: 1 });
+  assert.equal(storiesOf(p).length, 9);
+  assert.ok(p.scenarios.filter((s) => s.track === 'autopilot-build').every((s) => s.estimate === true));
+});
+
+test('guard: a malformed goal.epics throws', () => {
+  const story = { id: 'EP-alpha-S01', repo: 'engine', ref: 'engine#730' };
+  const cases = [
+    [{ value: 'EP-alpha', status: 'measured' }, /goal\.epics must be a list/],
+    [{ value: { id: 'EP-alpha' }, status: 'measured' }, /goal\.epics must be a list/],
+    [{ value: [{ id: 'EP-alpha', refs: ['engine#730'], stories: [] }], status: 'measured' }, /EP-alpha has no stories/],
+    [{ value: [{ id: 'EP-alpha', refs: ['engine#730'] }], status: 'measured' }, /EP-alpha has no stories/],
+    [{ value: [{ id: 7, refs: [], stories: [story] }], status: 'measured' }, /each epic needs an id that is a string/],
+    [{ value: [null], status: 'measured' }, /each epic needs an id that is a string/],
+    [{ value: [{ id: 'EP-alpha', refs: 'engine#730', stories: [story] }], status: 'measured' }, /refs of EP-alpha must be a list of strings/],
+    [{ value: [{ id: 'EP-alpha', refs: [730], stories: [story] }], status: 'measured' }, /refs of EP-alpha must be a list of strings/],
+    [{ value: [{ id: 'EP-alpha', refs: [], stories: [{ ...story, repo: 3 }] }], status: 'measured' }, /each story of EP-alpha needs an id, a repo and a ref that are strings/],
+    [{ value: [{ id: 'EP-alpha', refs: [], stories: [{ id: 'EP-alpha-S01', repo: 'engine' }] }], status: 'measured' }, /each story of EP-alpha needs/],
+    [{ value: [{ id: 'EP-alpha', refs: [], stories: [story, { ...story }] }], status: 'measured' }, /the lane EP-alpha-S01@engine is listed twice/],
+  ];
+  for (const [field, err] of cases) {
+    const inp = inputs();
+    inp.goal.epics = field;
+    assert.throws(() => breakdown(inp), err, JSON.stringify(field));
+    assert.throws(() => plan(inp), err, JSON.stringify(field));
+  }
+});
+
+test('guard: a malformed goal.covered throws', () => {
+  const cases = [
+    [{ value: 'engine#730', status: 'measured' }, /goal\.covered must be a list/],
+    [{ value: [730], status: 'measured' }, /goal\.covered: each ref must be a string/],
+    [{ value: ['engine#1'], status: 'measured' }, /goal\.covered: engine#1 is not one of the goal's items/],
+  ];
+  for (const [field, err] of cases) {
+    const inp = inputs();
+    inp.goal.covered = field;
+    assert.throws(() => breakdown(inp), err, JSON.stringify(field));
+    assert.throws(() => plan(inp), err, JSON.stringify(field));
+  }
 });

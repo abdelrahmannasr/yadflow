@@ -1,6 +1,7 @@
 // The Autopilot planning model (formulaVersion autopilot-model/2), for three tracks: classic, autopilot-build
 // and autopilot-full. autopilot-full is model v1's autopilot network, unchanged; autopilot-build is the same
-// network with no Shape activities (EP-autopilot-run-S05 R9, R10).
+// network with no Shape activities (EP-autopilot-run-S05 R9, R10). The ready epics the goal takes
+// (`goal.epics`) bring their real stories, with no Shape, on every track; autopilot-build then holds only them.
 //
 // Pure: it imports nothing, does no input or output, reads no clock, no locale and no random source,
 // and uses whole numbers only (minutes, tokens, per mille, micro-dollars), with every division rounded
@@ -74,34 +75,86 @@ const ZERO3 = Object.freeze({ a: 0, m: 0, b: 0 });
 const priorityRank = (p) => { const n = /^P(\d+)$/.exec(String(p ?? '')); return n ? Number(n[1]) : 1_000_000; };
 const refNumber = (ref) => { const n = /#(\d+)$/.exec(String(ref)); return n ? Number(n[1]) : 1_000_000_000; };
 
-export function breakdown(inputs) {
+// `goal.epics` (the ready epics, each `{ id, refs, stories: [{ id, repo, ref }] }`) and `goal.covered` (the refs
+// of the covered items), in the input form; a missing one reads as none. A malformed one throws.
+const isStr = (x) => typeof x === 'string';
+const listOf = (field) => (isNotAvailable(field) ? [] : raw(field));
+function readyEpicsOf(g) {
+  const list = listOf(g.epics);
+  if (!Array.isArray(list)) throw new Error('model: goal.epics must be a list');
+  for (const e of list) {
+    if (!e || typeof e !== 'object' || !isStr(e.id)) throw new Error('model: goal.epics: each epic needs an id that is a string');
+    if (!Array.isArray(e.refs) || !e.refs.every(isStr)) throw new Error(`model: goal.epics: the refs of ${e.id} must be a list of strings`);
+    if (!Array.isArray(e.stories) || !e.stories.length) throw new Error(`model: goal.epics: ${e.id} has no stories`);
+    for (const s of e.stories) {
+      if (!s || typeof s !== 'object' || !isStr(s.id) || !isStr(s.repo) || !isStr(s.ref)) {
+        throw new Error(`model: goal.epics: each story of ${e.id} needs an id, a repo and a ref that are strings`);
+      }
+    }
+  }
+  return list.slice().sort(byId);
+}
+function coveredOf(g, items) {
+  const list = listOf(g.covered);
+  if (!Array.isArray(list)) throw new Error('model: goal.covered must be a list');
+  const refs = new Set(items.map((it) => it.ref));
+  for (const ref of list) {
+    if (!isStr(ref)) throw new Error('model: goal.covered: each ref must be a string');
+    if (!refs.has(ref)) throw new Error(`model: goal.covered: ${ref} is not one of the goal's items`);
+  }
+  return new Set(list);
+}
+
+// The breakdown, and the ids of its ready epics (the epics that are not guessed, so have no Shape activities).
+// The ready epics come first, sorted by id, each story `{ id, ref, repo, tasks }`: `id` the story id, or
+// `<story-id>@<repo>` when the epic has more than one lane of that story. Then the guessed epics E1… of the
+// items that are not covered (not in `goal.covered`), grouped as before. `route` is read from those items only.
+function shapeOf(inputs) {
   const g = inputs.goal || {};
-  const items = (g.items || []).slice().sort((x, y) =>
+  const all = g.items || [];
+  const ready = readyEpicsOf(g);
+  const covered = coveredOf(g, all);
+  const items = all.filter((it) => !covered.has(it.ref)).sort((x, y) =>
     priorityRank(x.priority) - priorityRank(y.priority) || refNumber(x.ref) - refNumber(y.ref) || cmpStr(String(x.ref), String(y.ref)));
   const sizing = inputs.sizing || {};
   const per = isNotAvailable(sizing.maxStoriesPerEpic) ? SIZING_V1.maxStoriesPerEpic : raw(sizing.maxStoriesPerEpic);
   if (!wholeAtLeast1(per)) throw new Error('model: sizing.maxStoriesPerEpic must be a whole number of at least 1');
   const t = isNotAvailable(sizing.tasksPerStory) ? SIZING_V1.tasksPerStory : raw(sizing.tasksPerStory);
   const tasks = Math.max(1, fdiv(t.a + 4 * t.m + t.b, 6));
-  const epics = [];
+  const epics = ready.map((e) => {
+    const lanes = e.stories.slice().sort((x, y) => cmpStr(x.id, y.id) || cmpStr(x.repo, y.repo));
+    const many = (id) => lanes.filter((s) => s.id === id).length > 1;
+    return { id: e.id, stories: lanes.map((s) => ({ id: many(s.id) ? `${s.id}@${s.repo}` : s.id, ref: s.ref, repo: s.repo, tasks })) };
+  });
+  const seen = new Set();
+  for (const s of epics.flatMap((e) => e.stories)) {
+    if (seen.has(s.id)) throw new Error(`model: goal.epics: the lane ${s.id} is listed twice`);
+    seen.add(s.id);
+  }
+  const guessed = [];
   items.forEach((it, i) => {
     const e = fdiv(i, per);
-    (epics[e] ||= { id: `E${e + 1}`, stories: [] })
+    (guessed[e] ||= { id: `E${e + 1}`, stories: [] })
       .stories.push({ id: `E${e + 1}-S${(i % per) + 1}`, ref: it.ref, repo: it.repo || g.repo, tasks });
   });
   // An item with no type is planned as an enhancement (intake flags it unclear); any other type leaves the chore route.
   const route = items.every((it) => CHORE_TYPES.includes(it.type || 'enhancement')) ? 'chore' : 'analysis-first';
-  return { epics, route, tasksPerStory: tasks };
+  return { wbs: { epics: [...epics, ...guessed], route, tasksPerStory: tasks }, ready: new Set(ready.map((e) => e.id)) };
 }
 
+export const breakdown = (inputs) => shapeOf(inputs).wbs;
+
 // ---- 2. The activity network for one track and one tier policy ----
-function network(inputs, wbs, track, pol, read) {
+// `ready`: the ids of the ready epics. Their stories have no Shape activities on any track (their Shape is done),
+// and when there is one, autopilot-build holds only them: it does not take the items that are not covered.
+function network(inputs, wbs, ready, track, pol, read) {
   const D = inputs.durations || {}, R = inputs.rates || {}, T = inputs.tokens || {};
   const rework = R.rework || {};
   const acts = [];
   const add = (a) => { acts.push(a); return a.id; };
   const auto = isAutopilot(track);
-  const shape = track !== 'autopilot-build'; // the Build-only track starts at the stories: no Shape activities
+  const build = track === 'autopilot-build'; // the Build-only track starts at the stories: no Shape activities
+  const epics = build && ready.size ? wbs.epics.filter((e) => ready.has(e.id)) : wbs.epics;
   const reworkOf = (step, tier) => {
     const base = read(rework[step], ['time', 'claude', 'openai', 'risk'], 0);
     return tier === 'sonnet' ? base * read(R.sonnetReworkFactor, ['time', 'claude', 'openai', 'risk'], 1) : base;
@@ -112,7 +165,7 @@ function network(inputs, wbs, track, pol, read) {
     return read(raw(all)[kind], ['time'], ZERO3);
   };
   const lastShape = {};
-  for (const e of shape ? wbs.epics : []) {
+  for (const e of build ? [] : epics.filter((x) => !ready.has(x.id))) {
     let prev = null;
     for (const kind of STEPS[wbs.route]) {
       prev = add({ id: `${e.id}.${kind}`, kind: 'author', repo: 'product', agent: true, pred: prev ? [prev] : [],
@@ -124,7 +177,7 @@ function network(inputs, wbs, track, pol, read) {
     lastShape[e.id] = prev;
   }
   const lastOfStory = [];
-  for (const e of wbs.epics) for (const s of e.stories) {
+  for (const e of epics) for (const s of e.stories) {
     let prev = lastShape[e.id] ?? null; // with no Shape before it, a story's first task has no predecessor
     for (let k = 1; k <= s.tasks; k++) {
       const tid = `${s.id}.T${k}`;
@@ -239,7 +292,7 @@ function peakFiveHour(acts, times, costOf) {
 
 // ---- 6. Every (track, policy, k); the Pareto set; the three named scenarios ----
 export function plan(inputs, calibration = null) {
-  const wbs = breakdown(inputs);
+  const { wbs, ready } = shapeOf(inputs);
   const R = inputs.resources || {};
   if (isNotAvailable(R.lanesPerRepo)) throw new Error('model: resources.lanesPerRepo is required');
   const lanes = raw(R.lanesPerRepo);
@@ -259,7 +312,7 @@ export function plan(inputs, calibration = null) {
     for (const pol of family[isAutopilot(track) ? 'autopilot' : 'classic']) {
       const na = new Set();
       const read = reader(na);
-      const acts = network(inputs, wbs, track, pol, read);
+      const acts = network(inputs, wbs, ready, track, pol, read);
       const c = cpm(acts);
       const costOf = costing(inputs, pol, read);
       const cost = acts.reduce((s, a) => { const x = costOf(a); return { claude: s.claude + x.claude, openai: s.openai + x.openai }; }, { claude: 0, openai: 0 });
@@ -290,9 +343,8 @@ export function plan(inputs, calibration = null) {
         const limitOk = !na.has('limit') && pools.claude && hasTime && weekCap > 0 && fiveCap > 0;
         options.push({
           id: `${track}/${pol.id}/k${k}`, track, policy: pol.id, agents: k,
-          // R11: the Build track is an estimate while it is computed from guessed stories. No real story is read
-          // yet, so every autopilot-build scenario is one.
-          ...(track === 'autopilot-build' ? { estimate: true } : {}),
+          // R11: the Build track is an estimate when it is computed from guessed stories, that is, when no epic is ready.
+          ...(track === 'autopilot-build' && !ready.size ? { estimate: true } : {}),
           timeMin,
           timeP90Min: hasTime && !na.has('p90') ? sch.makespan + fdiv(z.p90 * sigma6, 6000) : NA,
           costMicroUsd: { claude: pools.claude ? cost.claude : NA, openai: pools.openai ? cost.openai : NA, total },
