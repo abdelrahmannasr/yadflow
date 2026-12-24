@@ -8,13 +8,14 @@ import { fileURLToPath } from 'node:url';
 
 const MODEL = new URL('./auto/model.mjs', import.meta.url);
 const M = await import(MODEL);
-const { plan, stableStringify, breakdown, sha256, inputsSha, isNotAvailable, NA, FORMULA_VERSION } = M;
+const { plan, stableStringify, breakdown, sha256, inputsSha, isNotAvailable, NA, FORMULA_VERSION, TRACKS } = M;
 
 const fixture = (name) => JSON.parse(fs.readFileSync(new URL(`./fixtures/autopilot/${name}`, import.meta.url), 'utf8'));
 const inputs = () => fixture('inputs.json');
 const hex = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
 const byId = (p, id) => p.scenarios.find((s) => s.id === id);
 const named = (p, track) => ['fastest', 'cheapest', 'balanced'].map((n) => byId(p, p.tracks[track][n]));
+const isAuto = (s) => s.track !== 'classic'; // both Autopilot tracks, autopilot-build and autopilot-full
 const item = (n, type = 'bug', priority = null, repo = 'engine') => ({ ref: `${repo}#${n}`, repo, type, priority });
 
 // Walks every value; calls fn(value, path) on each leaf.
@@ -74,9 +75,11 @@ test('ties: options equal on every objective go to the smaller id, in any input 
   const pa = plan(a), pb = plan(b);
   assert.deepEqual(pa.tracks, pb.tracks);
   assert.deepEqual(pa.scenarios, pb.scenarios);
-  const t = byId(pa, 'autopilot/P0-twin/k6'), u = byId(pa, 'autopilot/P2-tiered/k6');
-  assert.deepEqual({ ...t, id: 0, policy: 0, timeline: 0 }, { ...u, id: 0, policy: 0, timeline: 0 });
-  assert.ok(!Object.values(pa.tracks.autopilot).includes('autopilot/P2-tiered/k6'), 'the twin with the larger id never wins');
+  for (const track of ['autopilot-build', 'autopilot-full']) {
+    const t = byId(pa, `${track}/P0-twin/k6`), u = byId(pa, `${track}/P2-tiered/k6`);
+    assert.deepEqual({ ...t, id: 0, policy: 0, timeline: 0 }, { ...u, id: 0, policy: 0, timeline: 0 });
+    assert.ok(!Object.values(pa.tracks[track]).includes(`${track}/P2-tiered/k6`), `${track}: the twin with the larger id never wins`);
+  }
 });
 
 test('ties: items sort by priority, then number, then ref; P0 first and none last', () => {
@@ -128,7 +131,7 @@ test('not available: an unknown review token count makes the Codex pool and what
   const inp = inputs();
   inp.tokens.review = { value: NA, status: 'not-available', source: 'no Codex sessions' };
   const p = plan(inp);
-  for (const s of p.scenarios.filter((x) => x.track === 'autopilot')) {
+  for (const s of p.scenarios.filter(isAuto)) {
     const p2 = s.policy !== 'P1-frontier'; // P1 reviews with Opus, so its unknown review tokens are the Claude pool's
     assert.equal(p2 ? s.costMicroUsd.openai : s.costMicroUsd.claude, NA, s.id);
     assert.equal(typeof (p2 ? s.costMicroUsd.claude : s.costMicroUsd.openai), 'number', s.id);
@@ -137,7 +140,7 @@ test('not available: an unknown review token count makes the Codex pool and what
     assert.equal(typeof s.timeMin, 'number', s.id);
   }
   for (const s of p.scenarios.filter((x) => x.track === 'classic')) assert.equal(typeof s.costMicroUsd.total, 'number', 'classic reads no review tokens');
-  assert.ok(p.tracks.autopilot.fastest && p.tracks.autopilot.cheapest && p.tracks.autopilot.balanced, 'still three picks');
+  for (const t of ['autopilot-build', 'autopilot-full']) assert.ok(p.tracks[t].fastest && p.tracks[t].cheapest && p.tracks[t].balanced, `${t}: still three picks`);
 });
 
 test('not available: each input group feeds only its own fields, as "not available", never a number', () => {
@@ -145,7 +148,7 @@ test('not available: each input group feeds only its own fields, as "not availab
     ['durations.taskWork', (i) => { i.durations.taskWork = { value: NA, status: NA }; },
       (s) => [s.timeMin, s.timeP90Min, s.hardStopAt.timeMin], (s) => [s.costMicroUsd.total]],
     ['rates.stopPerTask', (i) => { i.rates.stopPerTask.status = 'not-available'; },
-      (s) => (s.track === 'autopilot' ? [s.timeMin, s.ownerActionsPermille] : []), (s) => (s.track === 'classic' ? [s.timeMin, s.ownerActionsPermille] : [s.costMicroUsd.total])],
+      (s) => (isAuto(s) ? [s.timeMin, s.ownerActionsPermille] : []), (s) => (s.track === 'classic' ? [s.timeMin, s.ownerActionsPermille] : [s.costMicroUsd.total])],
     ['rates.sameVendorReviewPenaltyPermille', (i) => { delete i.rates.sameVendorReviewPenaltyPermille; },
       (s) => (s.policy === 'P1-frontier' ? [s.riskScore] : []), (s) => (s.policy === 'P1-frontier' ? [s.timeMin] : [s.riskScore])],
     ['zTable', (i) => { i.zTable.status = 'not-available'; }, (s) => [s.timeP90Min], (s) => [s.timeMin]],
@@ -163,7 +166,7 @@ test('not available: each input group feeds only its own fields, as "not availab
       for (const v of gone(s)) assert.equal(v, NA, `${name}: ${s.id}`);
       for (const v of kept(s)) assert.equal(typeof v, 'number', `${name}: ${s.id} keeps its number`);
     }
-    for (const t of ['autopilot', 'classic']) assert.equal(Object.keys(p.tracks[t]).sort().join(), 'balanced,cheapest,fastest,pareto', name);
+    for (const t of TRACKS) assert.equal(Object.keys(p.tracks[t]).sort().join(), 'balanced,cheapest,fastest,pareto', name);
     walk(p, (v, at) => assert.ok(v !== null && !Number.isNaN(v), `${name}: ${at}`));
   }
 });
@@ -172,21 +175,23 @@ test('not available: a pick never names a scenario with an unknown value while a
   const inp = inputs();
   inp.rates.sonnetReworkFactor.status = 'not-available'; // P2 and P3 build with Sonnet: their time, cost and risk are unknown
   const p = plan(inp);
-  const ap = p.scenarios.filter((s) => s.track === 'autopilot');
-  assert.ok(ap.some((s) => s.policy === 'P2-tiered' && s.timeMin === NA && s.costMicroUsd.total === NA && s.riskScore === NA));
-  for (const n of ['fastest', 'cheapest', 'balanced']) {
-    const s = byId(p, p.tracks.autopilot[n]);
-    assert.equal(s.policy, 'P1-frontier', n);
-    assert.ok([s.timeMin, s.costMicroUsd.total, s.riskScore].every((x) => typeof x === 'number'), n);
-  }
-  assert.ok(p.tracks.autopilot.pareto.every((id) => id.startsWith('autopilot/P1-frontier/')));
-  assert.equal(p.tracks.autopilot.fastest, 'autopilot/P1-frontier/k6', 'time is still ranked');
-  // every option unknown on time: only cost and risk are ranked, over all options
   const all = inputs();
   all.durations.taskWork.status = 'not-available';
   const q = plan(all);
-  assert.equal(byId(q, q.tracks.autopilot.cheapest).policy, 'P3-lean');
-  assert.equal(byId(q, q.tracks.autopilot.fastest).agents, 1, 'with no time known, fewest agents first');
+  for (const track of ['autopilot-build', 'autopilot-full']) {
+    const ap = p.scenarios.filter((s) => s.track === track);
+    assert.ok(ap.some((s) => s.policy === 'P2-tiered' && s.timeMin === NA && s.costMicroUsd.total === NA && s.riskScore === NA), track);
+    for (const n of ['fastest', 'cheapest', 'balanced']) {
+      const s = byId(p, p.tracks[track][n]);
+      assert.equal(s.policy, 'P1-frontier', `${track} ${n}`);
+      assert.ok([s.timeMin, s.costMicroUsd.total, s.riskScore].every((x) => typeof x === 'number'), `${track} ${n}`);
+    }
+    assert.ok(p.tracks[track].pareto.every((id) => id.startsWith(`${track}/P1-frontier/`)), track);
+    assert.equal(p.tracks[track].fastest, `${track}/P1-frontier/k6`, `${track}: time is still ranked`);
+    // every option unknown on time: only cost and risk are ranked, over all options
+    assert.equal(byId(q, q.tracks[track].cheapest).policy, 'P3-lean', track);
+    assert.equal(byId(q, q.tracks[track].fastest).agents, 1, `${track}: with no time known, fewest agents first`);
+  }
 });
 
 test('not available: a timeline with unknown times keeps its ids and kinds but no numbers', () => {
@@ -230,26 +235,54 @@ test('structure: lanesPerRepo is required; kMax falls back to lanes × repos tou
   assert.equal(plan(j).scenarios.filter((s) => s.track === 'classic').length, 6, '3 lanes × (product, engine)');
 });
 
-// TC-16
+// R9, R11: three tracks; autopilot-build is autopilot-full with no Shape activities, and carries the estimate mark.
+test('tracks: autopilot-build has no Shape activities, its stories start at once, and every scenario is an estimate', () => {
+  for (const feature of [false, true]) { // the chore route and the analysis-first route
+    const inp = inputs();
+    if (feature) inp.goal.items[0].type = 'feature';
+    const p = plan(inp, { calibrationVersion: 1 });
+    const build = p.scenarios.filter((s) => s.track === 'autopilot-build');
+    const full = p.scenarios.filter((s) => s.track === 'autopilot-full');
+    assert.equal(build.length, full.length, 'the same policies and agent counts on both Autopilot tracks');
+    assert.ok(build.every((s) => s.estimate === true), 'every autopilot-build scenario is an estimate');
+    assert.ok(p.scenarios.every((s) => s.track === 'autopilot-build' || !('estimate' in s)), 'no other track carries the mark');
+    for (const n of ['fastest', 'cheapest', 'balanced']) {
+      const b = byId(p, p.tracks['autopilot-build'][n]), f = byId(p, p.tracks['autopilot-full'][n]);
+      assert.ok(b.timeline.every((a) => !/^E\d+\.[a-z-]+$/.test(a.id) && !['author', 'agent-gate'].includes(a.kind)), `${n}: no Shape activity`);
+      const stories = (s) => s.timeline.filter((a) => !/^E\d+\.[a-z-]+$/.test(a.id)).map((a) => a.id);
+      assert.deepEqual(stories(b), stories(f), `${n}: the same task activities as autopilot-full`);
+      assert.ok(f.timeline.some((a) => a.kind === 'author'), `${n}: autopilot-full keeps the Shape activities`);
+      const first = b.timeline.filter((a) => /^E\d+-S\d+\.T1\.work$/.test(a.id));
+      assert.ok(first.some((a) => a.start === 0), `${n}: a story's first task starts at once, with no predecessor`);
+      assert.ok(b.timeMin < f.timeMin, `${n}: building only is faster than Shape and build`);
+      assert.equal(b.unreviewedMerges, f.unreviewedMerges - (f.timeline.filter((a) => a.kind === 'agent-gate').length), `${n}: only the Shape gates' merges are gone`);
+    }
+  }
+});
+
 test('schema: scenarios and timelines have the contract fields and forms', () => {
   const p = plan(inputs(), { calibrationVersion: 1 });
   assert.equal(p.formulaVersion, FORMULA_VERSION);
-  assert.equal(p.formulaVersion, 'autopilot-model/1');
+  assert.equal(p.formulaVersion, 'autopilot-model/2');
+  assert.deepEqual(Object.keys(p.tracks).sort(), ['autopilot-build', 'autopilot-full', 'classic']);
   assert.equal(p.calibrationVersion, 1);
   assert.match(p.inputsSha, /^[0-9a-f]{64}$/);
   assert.deepEqual(p.scenarios.map((s) => s.id), p.scenarios.map((s) => s.id).slice().sort());
   const fields = ['agents', 'costMicroUsd', 'hardStopAt', 'id', 'limitShare', 'ownerActionsPermille', 'policy', 'riskScore', 'timeMin', 'timeP90Min', 'track', 'unreviewedMerges'];
   const kinds = ['author', 'work', 'agent-gate', 'agent-review', 'human-gate', 'human-review', 'owner-stop', 'owner-deploy'];
   for (const s of p.scenarios) {
-    assert.match(s.id, /^(autopilot|classic)\/[^/]+\/k\d+$/);
+    assert.match(s.id, /^(autopilot-build|autopilot-full|classic)\/[^/]+\/k\d+$/);
     assert.equal(s.id, `${s.track}/${s.policy}/k${s.agents}`);
-    assert.deepEqual(Object.keys(s).filter((k) => k !== 'timeline').sort(), fields, s.id);
+    // R11: every autopilot-build scenario is an estimate (no real story is read yet); no other scenario carries the mark
+    const want = s.track === 'autopilot-build' ? [...fields, 'estimate'].sort() : fields;
+    assert.deepEqual(Object.keys(s).filter((k) => k !== 'timeline').sort(), want, s.id);
+    if (s.track === 'autopilot-build') assert.equal(s.estimate, true, s.id);
     assert.deepEqual(Object.keys(s.costMicroUsd).sort(), ['claude', 'openai', 'total']);
     assert.equal(s.costMicroUsd.total, s.costMicroUsd.claude + s.costMicroUsd.openai);
     assert.deepEqual(Object.keys(s.hardStopAt).sort(), ['costMicroUsd', 'timeMin']);
     assert.ok(s.limitShare === NA || Object.keys(s.limitShare).sort().join() === 'fiveHourPermille,weekPermille');
   }
-  for (const track of ['autopilot', 'classic']) {
+  for (const track of TRACKS) {
     const t = p.tracks[track];
     const ids = new Set(Object.values(t).filter((x) => typeof x === 'string'));
     for (const n of ['fastest', 'cheapest', 'balanced']) {
@@ -294,14 +327,17 @@ test('sha256: the pure hash equals node:crypto, for ASCII, multi-byte text and b
 
 // TC-09: the worked example, field by field (the research names mapped to the contract's), and the
 // engine's own plan.json by sha256.
+// The worked example is model v1: its autopilot track is v2's autopilot-full (ids autopilot/… → autopilot-full/…).
 test('golden: the worked example gives its plan.json, field by field', () => {
   const ref = fixture('worked-plan.json');
   const p = plan(inputs(), { calibrationVersion: 1 });
-  for (const track of ['autopilot', 'classic']) {
-    const T = ref.tracks[track];
-    assert.deepEqual(p.scenarios.filter((s) => s.track === track).map((s) => s.id), T.options.map((o) => o.id), track);
+  const v2 = { autopilot: 'autopilot-full', classic: 'classic' };
+  const idOf = (id) => id.replace(/^autopilot\//, 'autopilot-full/');
+  for (const [refTrack, track] of Object.entries(v2)) {
+    const T = ref.tracks[refTrack];
+    assert.deepEqual(p.scenarios.filter((s) => s.track === track).map((s) => s.id), T.options.map((o) => idOf(o.id)), track);
     for (const o of T.options) {
-      const s = byId(p, o.id);
+      const s = byId(p, idOf(o.id));
       assert.deepEqual(
         { policy: s.policy, agents: s.agents, timeMin: s.timeMin, timeP90Min: s.timeP90Min, costMicroUsd: s.costMicroUsd,
           ownerActionsPermille: s.ownerActionsPermille, unreviewedMerges: s.unreviewedMerges, riskScore: s.riskScore },
@@ -309,11 +345,11 @@ test('golden: the worked example gives its plan.json, field by field', () => {
           ownerActionsPermille: o.risk.expectedOwnerActionsPermille, unreviewedMerges: o.risk.mergesWithoutHumanReview, riskScore: o.risk.score },
         o.id);
     }
-    assert.deepEqual(p.tracks[track].pareto, T.pareto, `${track} pareto`);
+    assert.deepEqual(p.tracks[track].pareto, T.pareto.map(idOf), `${track} pareto`);
     for (const n of ['fastest', 'cheapest', 'balanced']) {
       const r = T.scenarios[n];
-      assert.equal(p.tracks[track][n], r.id, `${track} ${n}`);
-      const s = byId(p, r.id);
+      assert.equal(p.tracks[track][n], idOf(r.id), `${track} ${n}`);
+      const s = byId(p, idOf(r.id));
       assert.deepEqual(s.timeline, r.timeline, `${track} ${n} timeline`);
       assert.deepEqual(s.hardStopAt, r.hardStopAt, `${track} ${n} hardStopAt`);
       assert.equal(s.limitShare, r.shareOfWeeklyLimitPermille, `${track} ${n} limitShare`);
@@ -322,12 +358,14 @@ test('golden: the worked example gives its plan.json, field by field', () => {
   assert.deepEqual(p.breakdown.epics.map((e) => ({ id: e.id, stories: e.stories.map(({ repo, ...rest }) => (assert.equal(repo, 'engine'), rest)) })), ref.breakdown.epics);
   assert.equal(p.breakdown.route, ref.breakdown.route);
   assert.equal(p.breakdown.tasksPerStory, ref.breakdown.tasksPerStory);
-  assert.equal(p.formulaVersion, ref.formulaVersion);
+  assert.equal(ref.formulaVersion, 'autopilot-model/1', 'the worked example is model v1');
   // the headline numbers of the analysis
-  assert.deepEqual(['fastest', 'balanced', 'cheapest'].map((n) => byId(p, p.tracks.autopilot[n]).timeMin), [4611, 4629, 4644]);
+  assert.deepEqual(['fastest', 'balanced', 'cheapest'].map((n) => byId(p, p.tracks['autopilot-full'][n]).timeMin), [4611, 4629, 4644]);
   assert.equal(byId(p, p.tracks.classic.fastest).timeMin, 4660);
 });
 
+// The fixture inputs.json is the worked example's frozen input: it keeps formulaVersion autopilot-model/1 while the
+// golden plan.json says /2. The model does not read that field.
 test('golden: the plan, in stable form, is the engine fixture plan.json to the byte', () => {
   const file = fs.readFileSync(new URL('./fixtures/autopilot/plan.json', import.meta.url), 'utf8');
   const out = stableStringify(plan(inputs(), { calibrationVersion: 1 }));
