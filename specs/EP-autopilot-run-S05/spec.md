@@ -126,6 +126,9 @@ Words used below.
   1. the goal id, `--scenario` with no value, and `--track` (as today);
   2. `--scope` (R1);
   3. no plan: `YAD-AUTO-NO-PLAN` (as today);
+  3a. the goal's items cannot be read from `inputs.json`: `YAD-AUTO-DECISION` (Owner decision 24), for both
+      tracks, because both read the items (`--confirm` refs, and issue trust). It comes before step 4, so a missing
+      `inputs.json` gives this message, not the "older planner" one;
   4. an old plan (R7);
   5. `--scenario` not named on the run track: refused with no code (as today, with the run track's name);
   6. the scenario's time and cost (R8);
@@ -296,7 +299,8 @@ in each. Say if one should change.
    - (b) the `@<repo>` suffix on a story id, only for a story that names more than one repo;
    - (c) `budgets: "not available"` on a named scenario whose cost or time is not known;
    - (d) the field name `unconfirmed` in the `YAD-AUTO-CONFIRM` answer ("lists them");
-   - (e) `YAD-AUTO-DECISION` for an `inputs.json` that does not match the plan's `inputsSha` ("an old plan").
+   - (e) `YAD-AUTO-DECISION` for an `inputs.json` that does not match the plan's `inputsSha` ("an old plan");
+   - (f) `YAD-AUTO-DECISION` for an `inputs.json` whose items cannot be read (Owner decision 24, T15).
 
    Recommended: take them as readings, with no trailer. The other way: amend and re-lock `contract.md` first. Then
    T04 (a), T15 (d), T09 (e), T10 (b) and T11 (c) carry `Contract-Change: yes`.
@@ -414,8 +418,10 @@ in each. Say if one should change.
     ready epic has a lane left to build, every track is empty: `classic` and `autopilot-full` plan no story (Owner
     decision 12), and `autopilot-build` has no ready epic and no item left to guess for. So the refusal is about the
     goal, not one track, and it comes before `inputs.json`, `plan.json` or the report is written.
-    - The message says "nothing left to build" and names each item with the shipped epic that covers it, so a wrong
-      link is easy to see.
+    - The message says "nothing left to build" and names each item with the epics it is linked to (shipped, or
+      with no lane left), so a wrong link is easy to see.
+    - It refuses with no code (`code: null`), as the goal-id refusals do. A new code would change the contract's
+      locked list of refusal codes, and no listed code means "nothing to build".
     - `readGoal` refuses it (T14), because only it knows which epics each item is linked to. `yad auto plan`
       already refuses before its first write when `readGoal` refuses, so nothing is left behind.
     - Tests: the refusal, and a mixed goal (some items not covered) that still plans.
@@ -563,6 +569,8 @@ passes.
 - `cli/fixtures/autopilot/plan.json`
 - `cli/test-auto-model.mjs`
 
+**Starts after T15 has merged** (Owner decision 25).
+
 **Done when:** R9 holds, `autopilot-build` has no Shape activities, and every `autopilot-build` scenario carries
 `estimate: true` (no real stories are read yet, so all are guessed: R11). The worked-example test maps `autopilot`
 to `autopilot-full`, and the headline numbers are unchanged. The golden diff is read: `classic` and
@@ -574,6 +582,8 @@ page or their tests.
 - `cli/auto/plan.mjs`
 - `cli/test-auto-plan.mjs`
 - `cli/test-auto-contract.mjs`
+
+**Starts after T15 has merged** (Owner decision 25).
 
 **Done when:** `plan.mjs` reads only the v2 keys. `choose` refuses an old plan and an `inputs.json` that does not
 match (R7, step 4 of R6), with a test. The plan lines name the three tracks (R14, without the estimate words). The
@@ -638,7 +648,8 @@ in the `--json` answer's `warnings`. Each has a CLI test. The whole suite passes
 
 **Done when:** Owner decision 23 holds. `readGoal` refuses (`ok: false`, with a code, a message and a hint, as its
 other refusals) a goal where every item is covered and `epics` is empty. The message says "nothing left to build"
-and names each item with the shipped epics it is linked to. It does not refuse when links could not be read (no
+and names each item with the epics it is linked to (shipped, or with no lane left). It has no code (Owner
+decision 23). It does not refuse when links could not be read (no
 item is covered then), when one item is not covered, or when a ready epic has a lane left. Tests: the refusal in
 an `epic:` goal and a platform goal, the mixed goal that still plans, and a CLI test that `yad auto plan` writes no
 `inputs.json`, `plan.json` or report for it. The whole suite passes.
@@ -649,17 +660,19 @@ an `epic:` goal and a platform goal, the mixed goal that still plans, and a CLI 
 - `cli/auto/plan.mjs`
 - `cli/test-auto-plan.mjs`
 
-**Done when:** R1, R4, R5, R6 (without step 4), R8 and R15 hold, and `plan.mjs` reads every track through `trackOf`
+**Done when:** R1, R4, R5, R6 (with step 3a, without step 4), R8 and R15 hold, and `plan.mjs` reads every track through `trackOf`
 (R16a), its "Autopilot balanced" line reading the run track. Each has a CLI test: TC-26, TC-27 (both runs), TC-28,
 TC-29, a `--confirm` not in the goal, a confirmed item that is not read, a quoted `'#12'` in the hint, and the
-`status` line with `scope` and `run: null`. The tests in the Plan table for T15 are updated. The whole suite passes.
+`status` line with `scope` and `run: null`, and Owner decision 24 for both tracks (no `inputs.json`, and one with no
+usable `items`). The tests in the Plan table for T15 are updated. The whole suite passes.
 
 **Refusal texts the owner accepted (2026-12-24):**
 - An unknown scope: `--scope must be build or full (got <value>)`, or `(got an empty value)` for `--scope=`. An
   empty value is given, not missing: it is refused, never read as "no scope".
 - R8: `<scenario> cannot be chosen: its timeMin is "not available"` (or `costMicroUsd.total`).
 - Owner decision 24: `the inputs of <goal-id> could not be read`.
-- T15 starts after T07 has merged, and comes before T08 and T09 (Owner decision 25).
+
+**Order:** T15 starts after T07 has merged, and comes before T08 and T09 (Owner decision 25).
 
 **Notes from the T02 review (2026-12-23):**
 - Match `itemAuthors` rows to the goal's items by position, never by `row.ref`: that ref is printed through
