@@ -182,7 +182,7 @@ test('contract: the tracks — exactly autopilot-build, autopilot-full and class
   const one = p.scenarios.find((x) => x.id === 'classic/classic-today/k3');
   assert.equal(one.agents, 3);
   for (const id of ['autopilot/P2-tiered/k6', 'classic/classic-today', 'classic/classic-today/k4', 'classic/classic-today/k0']) {
-    assert.throws(() => assertScenarioIds({ scenarios: [...p.scenarios.filter((x) => x !== one), { ...one, id }] }, id), new RegExp(id.replace(/[/]/g, '\\/')), id);
+    assert.throws(() => assertScenarioIds({ scenarios: [...p.scenarios.filter((x) => x !== one), { ...one, id }] }, id), new RegExp(id.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')), id);
   }
 });
 
