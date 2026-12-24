@@ -5,7 +5,7 @@
 //         write goal.json, inputs.json, plan.json and the link page through record.mjs. Every refusal comes before
 //         the first write, so a refused goal leaves nothing behind.
 // choose: the person's act (human-only): decision.json, with the sha256 of the plan it was made for.
-import { refuse, emitJSON, log, c, warn, readJSON, readPlainFile, run, forTerminal } from '../lib.mjs';
+import { refuse, emitJSON, log, c, warn, readJSON, readPlainFile, run, forTerminal, shQuote } from '../lib.mjs';
 import { productConfigPath } from '../manifest.mjs';
 import { actorName } from '../platform.mjs';
 import { plan as runModel, stableStringify, sha256, NA } from './model.mjs';
@@ -38,7 +38,7 @@ const runTrackOf = (track, scope) => (track === 'autopilot' ? `autopilot-${scope
 // A ref the --confirm hint can print bare: a repo label, `#` and a number, or an epic: goal's story ref. Every other
 // ref is quoted for the shell (a Product ref `#12` would start a comment; a tampered inputs.json could hold anything).
 const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._-]*(#[1-9][0-9]*|(@[A-Za-z0-9][A-Za-z0-9._-]*)?)$/;
-export const shellRef = (ref) => (SAFE_REF.test(ref) ? ref : `'${String(ref).replace(/'/g, "'\\''")}'`);
+export const shellRef = (ref) => (SAFE_REF.test(ref) ? ref : shQuote(ref));
 
 // ---- formatting (the report page's rules, in whole numbers) -------------------------------------------------
 const group = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -244,7 +244,7 @@ export function runChoose(root, goalId, { track, scope, confirm = [], scenario, 
   }
   // 6. Whole numbers (R8), on both tracks.
   const s = (Array.isArray(rec.plan.scenarios) ? rec.plan.scenarios : []).find((x) => x?.id === chosen);
-  const missing = [['timeMin', s?.timeMin], ['costMicroUsd.total', s?.costMicroUsd?.total]].filter(([, v]) => !Number.isSafeInteger(v)).map(([k]) => k);
+  const missing = [['timeMin', s?.timeMin], ['costMicroUsd.total', s?.costMicroUsd?.total]].filter(([, v]) => !(Number.isSafeInteger(v) && v >= 0)).map(([k]) => k);
   if (missing.length) {
     return refuseLine('YAD-AUTO-NO-PLAN', `${forTerminal(chosen)} cannot be chosen: its ${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} "not available"`,
       'run `yad auto calibrate` and commit it, then plan the goal again', { goalId, scenario: forTerminal(chosen), fields: missing }, json);
@@ -254,8 +254,10 @@ export function runChoose(root, goalId, { track, scope, confirm = [], scenario, 
   const refs = goal.items.map((i) => i.ref);
   const strays = [...new Set(given.filter((x) => !refs.includes(x)))];
   if (strays.length) {
-    return refuse(`yad auto choose: --confirm ${strays.map(forTerminal).join(', ')} ${strays.length > 1 ? 'are not items' : 'is not an item'} of ${goalId}`,
-      `the goal's items: ${refs.map(forTerminal).join(', ')}`, { code: null, json, notInGoal: strays.map(forTerminal) });
+    // An empty --confirm= is named as such, as an empty --scope= is.
+    const named = strays.map((x) => (x === '' ? '(an empty value)' : forTerminal(x))).join(', ');
+    const message = `yad auto choose: --confirm ${named} ${strays.length > 1 ? 'are not items' : 'is not an item'} of ${goalId}`;
+    return refuse(message, `the goal's items: ${refs.map(forTerminal).join(', ')}`, { code: null, json, message, notInGoal: strays.map(forTerminal) });
   }
   const confirmedSet = new Set(given);
   const confirmed = refs.filter((r, k) => confirmedSet.has(r) && refs.indexOf(r) === k);

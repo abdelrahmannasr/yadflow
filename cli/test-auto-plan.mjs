@@ -1118,6 +1118,13 @@ test('runChoose: one field "not available" is named alone; the R6 order holds wh
     fs.writeFileSync(f, JSON.stringify(p));
     const r = choose({ track: 'classic' });
     assert.deepEqual([r.code, r.error], ['YAD-AUTO-NO-PLAN', `${bal} cannot be chosen: its costMicroUsd.total is "not available"`]);
+    // A negative number is not a whole number of minutes or micro-dollars (a tampered plan).
+    const neg = JSON.parse(fs.readFileSync(f, 'utf8'));
+    neg.scenarios.find((x) => x.id === bal).costMicroUsd.total = 100;
+    neg.scenarios.find((x) => x.id === bal).timeMin = -5;
+    fs.writeFileSync(f, JSON.stringify(neg));
+    assert.deepEqual([choose({ track: 'classic' }).code, choose({ track: 'classic' }).fields], ['YAD-AUTO-NO-PLAN', ['timeMin']]);
+    fs.writeFileSync(f, JSON.stringify(p));
     // 5 before 6: a plain scenario on a plan with no numbers is "not named", no code.
     const plain = plan.scenarios.find((x) => x.track === 'classic' && !Object.values(plan.tracks.classic).includes(x.id)).id;
     assert.equal(choose({ track: 'classic', scenario: plain }).code, null);
@@ -1126,6 +1133,8 @@ test('runChoose: one field "not available" is named alone; the R6 order holds wh
     // 7 before 8: a stray --confirm with every item unconfirmed is the stray one (no code), not YAD-AUTO-CONFIRM.
     const stray = choose({ track: 'autopilot', scope: 'build', confirm: ['engine#1'] });
     assert.deepEqual([stray.code, stray.notInGoal], [null, ['engine#1']]);
+    assert.equal(stray.message, stray.error, 'a refusal with no code still carries message');
+    assert.match(choose({ track: 'autopilot', scope: 'build', confirm: [''] }).error, /--confirm \(an empty value\) is not an item/);
     assert.equal(choose({ track: 'autopilot', scope: 'build' }).code, 'YAD-AUTO-CONFIRM');
     // 2 before 3: the mode before the plan.
     assert.equal(choose({ goal: 'G-none', track: 'classic', scope: 'build' }).code, 'YAD-AUTO-SCOPE');
