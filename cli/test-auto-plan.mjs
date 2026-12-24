@@ -1209,3 +1209,79 @@ test('runChoose: on a v2-shaped plan, --scope build reads autopilot-build and --
     assert.deepEqual([P.trackOf(p, 'autopilot-build'), P.trackOf({ tracks: { autopilot: v1 } }, 'autopilot-full'), P.trackOf(p, 'autopilot'), P.trackOf({}, 'classic')], [v1, v1, null, null]);
   } finally { s.done(); }
 });
+
+// ---- EP-autopilot-run-S05 T14: a goal with nothing left to build (Owner decision 23) ------------------------
+
+// A ready epic of one story in `engine`, its lane `skipped` or `shipped` in build-state, linked to the engine issues
+// `linked` (`yad issues link`).
+function builtEpic(s, epic, lane, linked) {
+  const dir = path.join(s.root, 'epics', epic);
+  fs.mkdirSync(path.join(dir, 'stories'), { recursive: true });
+  fs.mkdirSync(path.join(dir, '.sdlc', 'build-state'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'epic.md'), `---\nid: ${epic}\ntype: feature\n---\n\n# ${epic}\n`);
+  fs.writeFileSync(path.join(dir, 'stories', `${epic}-S01.md`), `---\nid: ${epic}-S01\nepic: ${epic}\nstatus: approved\nrepos: [engine]\npriority: P1\n---\n`);
+  fs.writeFileSync(path.join(dir, '.sdlc', 'state.json'), JSON.stringify({ steps: [{ id: 'stories', type: 'author', status: 'done' }], currentStep: 'ready-for-build' }));
+  const repo = lane === 'skipped' ? { status: 'skipped' } : { currentStep: 'spec', steps: [{ id: 'spec', status: 'done' }] };
+  fs.writeFileSync(path.join(dir, '.sdlc', 'build-state', `${epic}-S01.json`), JSON.stringify({ story: `${epic}-S01`, repos: { engine: repo } }));
+  fs.writeFileSync(path.join(dir, '.sdlc', 'issue-links.json'), JSON.stringify({ items: linked.map((number) => ({ platform: 'github', host: 'github.com', repo: 'acme/engine', number, url: `https://github.com/acme/engine/issues/${number}` })) }));
+}
+const htmlFiles = (dir) => tree(dir).filter((f) => f.endsWith('.html'));
+
+// TC-87
+test('CLI: yad auto plan refuses a goal with nothing left to build — a platform goal and an epic: goal — and writes no inputs.json, plan.json or report (TC-87)', unix, () => {
+  const s = cliProduct({ calibration: false });
+  try {
+    builtEpic(s, 'EP-done', 'shipped', [730]);
+    builtEpic(s, 'EP-idle', 'skipped', [730, 735]);
+    const nothing = () => {
+      assert.deepEqual([tree(path.join(s.root, 'autopilot')), tree(path.join(s.root, 'docs'))], [[], []]);
+      assert.deepEqual(htmlFiles(s.T), [], 'no report');
+    };
+    const hint = 'nothing was planned: if an item names the wrong epic, fix the item\'s link (`yad issues unlink`, then `link`); otherwise this goal has no work left';
+    let r = s.yad(['auto', 'plan', 'issues:engine#735,engine#730', '--html', '--json']);
+    assert.equal(r.status, 1, r.out + r.err);
+    let a = r.json();
+    assert.deepEqual([a.ok, a.code, a.message, a.hint], [false, 'YAD-AUTO-NOTHING-LEFT',
+      'nothing left to build: engine#730 takes EP-done (shipped), EP-idle (no lane left); engine#735 takes EP-idle (no lane left)', hint]);
+    nothing();
+    r = s.yad(['auto', 'plan', 'issues:engine#735,engine#730', '--html']);
+    assert.equal(r.status, 1);
+    assert.match(r.out, /^✗ nothing left to build: engine#730 takes EP-done \(shipped\), EP-idle \(no lane left\); engine#735 takes EP-idle \(no lane left\)$/m);
+    assert.ok(r.out.includes(`  → ${hint}`), r.out);
+    nothing();
+    r = s.yad(['auto', 'plan', 'epic:EP-idle', '--html', '--json']);
+    assert.equal(r.status, 1, r.out + r.err);
+    a = r.json();
+    assert.deepEqual([a.code, a.message, a.hint], ['YAD-AUTO-NOTHING-LEFT', 'nothing left to build: EP-idle-S01 takes EP-idle (no lane left)',
+      'nothing was planned: every lane of this epic is shipped or skipped']);
+    nothing();
+    // The control: a goal with an item not covered plans, and its report is saved where the check above looks.
+    r = s.yad(['auto', 'plan', 'issues:engine#730,engine#780', '--html', '--json']);
+    assert.equal(r.status, 0, r.out + r.err);
+    const saved = r.json().report;
+    assert.ok(saved && fs.realpathSync(saved).startsWith(fs.realpathSync(s.T)), saved);
+    assert.ok(htmlFiles(s.T).some((f) => saved.endsWith(f.split('/').pop())), 'the check above would see it');
+  } finally { s.done(); }
+});
+
+// TC-88
+test('runPlan: a goal with one item not covered still plans, and so does one whose links cannot be read (TC-88)', () => {
+  const s = product({ calibration: false });
+  try {
+    builtEpic(s, 'EP-done', 'shipped', [730, 735]);
+    const run = (goal, id) => answer(() => P.runPlan(s.root, goal, { id, json: true, env: s.env, home: s.home, runner: fakeRunner(s).runner, now: NOW }));
+    assert.equal(run('issues:engine#730,engine#735', 'G-built').code, 'YAD-AUTO-NOTHING-LEFT');
+    // engine#780 is linked to no epic: not covered, so the goal plans, with engine#730 covered.
+    const mixed = run('issues:engine#730,engine#780', 'G-mixed');
+    assert.equal(mixed.ok, true, JSON.stringify(mixed));
+    assert.deepEqual(tree(path.join(s.root, 'autopilot', 'G-mixed')), ['goal.json', 'inputs.json', 'plan.json']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.root, 'autopilot', 'G-mixed', 'inputs.json'), 'utf8')).goal.covered.value, ['engine#730']);
+    // Links that cannot be read: no item is covered, and the goal plans.
+    fs.mkdirSync(path.join(s.root, 'epics', 'EP-x', '.sdlc'), { recursive: true });
+    fs.writeFileSync(path.join(s.root, 'epics', 'EP-x', '.sdlc', 'issue-links.json'), '{ broken');
+    const unread = run('issues:engine#730,engine#735', 'G-unread');
+    assert.equal(unread.ok, true, JSON.stringify(unread));
+    assert.deepEqual(tree(path.join(s.root, 'autopilot', 'G-unread')), ['goal.json', 'inputs.json', 'plan.json']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.root, 'autopilot', 'G-unread', 'inputs.json'), 'utf8')).goal.covered.value, []);
+  } finally { s.done(); }
+});

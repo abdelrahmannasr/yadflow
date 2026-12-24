@@ -9,8 +9,10 @@ to TC-33.
 `:86-93`, `:140-147`). Building an agreed shape is not a contract change (`skills/yad-implement/SKILL.md`, Step 5),
 so no commit carries a `Contract-Change` trailer. The story's own note says "Contract-Change: yes"
 (`stories/EP-autopilot-run-S05.md:27`); this spec reads that note as wrong. The few readings this spec takes where
-the contract is silent are listed together in Owner decision 1. If the owner wants any of them in the contract, the
-contract is re-locked first, and the tasks that build them then carry the trailer.
+the contract is silent are listed together in Owner decision 1. The owner asked for them in the contract: the change
+epic `EP-autopilot-run-contract` re-locked it on 2026-12-24 (`sha256:439c4b5a…`, AD19 and AD20), so its
+`contract.md` is now the one this spec builds. Each task builds rows that the re-locked contract now names, so
+still no commit carries a `Contract-Change` trailer.
 
 ## Problem
 
@@ -420,8 +422,9 @@ in each. Say if one should change.
     goal, not one track, and it comes before `inputs.json`, `plan.json` or the report is written.
     - The message says "nothing left to build" and names each item with the epics it is linked to (shipped, or
       with no lane left), so a wrong link is easy to see.
-    - It refuses with no code (`code: null`), as the goal-id refusals do. A new code would change the contract's
-      locked list of refusal codes, and no listed code means "nothing to build".
+    - It refuses with the code `YAD-AUTO-NOTHING-LEFT`. The owner chose a code of its own (2026-12-24); the change
+      epic `EP-autopilot-run-contract` added it to the contract (AD19) and to `AUTO_CODES` (its S01, engine #864).
+      This replaces the first reading, which refused with no code.
     - `readGoal` refuses it (T14), because only it knows which epics each item is linked to. `yad auto plan`
       already refuses before its first write when `readGoal` refuses, so nothing is left behind.
     - Tests: the refusal, and a mixed goal (some items not covered) that still plans.
@@ -648,11 +651,12 @@ in the `--json` answer's `warnings`. Each has a CLI test. The whole suite passes
 
 **Done when:** Owner decision 23 holds. `readGoal` refuses (`ok: false`, with a code, a message and a hint, as its
 other refusals) a goal where every item is covered and `epics` is empty. The message says "nothing left to build"
-and names each item with the epics it is linked to (shipped, or with no lane left). It has no code (Owner
-decision 23). It does not refuse when links could not be read (no
+and names each item with the epics it is linked to (shipped, or with no lane left). Its code is
+`YAD-AUTO-NOTHING-LEFT` (Owner decision 23). It does not refuse when links could not be read (no
 item is covered then), when one item is not covered, or when a ready epic has a lane left. Tests: the refusal in
 an `epic:` goal and a platform goal, the mixed goal that still plans, and a CLI test that `yad auto plan` writes no
-`inputs.json`, `plan.json` or report for it. The whole suite passes.
+`inputs.json`, `plan.json` or report for it (TC-87, TC-88 of `EP-autopilot-run-contract`). The whole suite
+passes.
 
 ## T15 — `choose` takes the mode and the confirmations
 **Files:**
