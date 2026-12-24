@@ -612,6 +612,10 @@ test('guard: a malformed goal.epics throws', () => {
     [{ value: [{ id: 'EP-alpha', refs: [], stories: [{ ...story, repo: 3 }] }], status: 'measured' }, /each story of EP-alpha needs an id, a repo and a ref that are strings/],
     [{ value: [{ id: 'EP-alpha', refs: [], stories: [{ id: 'EP-alpha-S01', repo: 'engine' }] }], status: 'measured' }, /each story of EP-alpha needs/],
     [{ value: [{ id: 'EP-alpha', refs: [], stories: [story, { ...story }] }], status: 'measured' }, /the lane EP-alpha-S01@engine is listed twice/],
+    // Ids that would clash with each other or with a guessed epic (E<n>) or story (E<n>-S<n>).
+    [{ value: [{ id: 'EP-alpha', refs: [], stories: [story] }, { id: 'EP-alpha', refs: [], stories: [{ ...story, id: 'EP-alpha-S02' }] }], status: 'measured' }, /the epic EP-alpha is listed twice/],
+    [{ value: [{ id: 'E1', refs: [], stories: [{ ...story, id: 'E1-S9' }] }], status: 'measured' }, /E1 is the form of a guessed epic's id/],
+    [{ value: [{ id: 'EP-alpha', refs: [], stories: [{ ...story, id: 'E1-S1' }] }], status: 'measured' }, /E1-S1 is the form of a guessed story's id/],
   ];
   for (const [field, err] of cases) {
     const inp = inputs();

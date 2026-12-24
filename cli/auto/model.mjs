@@ -92,6 +92,16 @@ function readyEpicsOf(g) {
       }
     }
   }
+  // A ready epic's id is never a guessed epic's (E<n>), and no two ready epics share one: either would give two
+  // activities the same id, which the scheduling maps (keyed by id) cannot hold.
+  const ids = new Set();
+  for (const e of list) {
+    if (/^E\d+$/.test(e.id)) throw new Error(`model: goal.epics: ${e.id} is the form of a guessed epic's id`);
+    if (ids.has(e.id)) throw new Error(`model: goal.epics: the epic ${e.id} is listed twice`);
+    const guessedStory = e.stories.find((s) => /^E\d+-S\d+$/.test(s.id));
+    if (guessedStory) throw new Error(`model: goal.epics: ${guessedStory.id} is the form of a guessed story's id`);
+    ids.add(e.id);
+  }
   return list.slice().sort(byId);
 }
 function coveredOf(g, items) {
