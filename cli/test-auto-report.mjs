@@ -619,9 +619,14 @@ test('R16: the live plan has three tracks; the page draws autopilot-build and cl
   assert.deepEqual(Object.keys(data.plan.tracks), ['autopilot-build', 'autopilot-full', 'classic']);
   const p = pageDom(data);
   const ids = (q) => p.doc.querySelectorAll(q).map((n) => n.getAttribute('data-id'));
-  assert.equal(p.doc.querySelectorAll('#trade circle').length, 24, '18 Build options and 6 classic ones');
+  // Counts and ids come from the plan, so a change to the policies or the k range moves them with it.
+  assert.ok(data.plan.scenarios.some((s) => s.track === 'autopilot-full'), 'the plan has Full scenarios, which the page leaves out');
+  assert.equal(p.doc.querySelectorAll('#trade circle').length, drawnOf(data.plan).length, 'one dot per Build and classic scenario');
+  assert.equal(drawnOf(data.plan).length, 24, 'today: 18 Build options and 6 classic ones');
   for (const q of ['#trade circle', '#scenarios .sc']) assert.deepEqual(ids(q).filter((id) => !/^(autopilot-build|classic)\//.test(id)), [], q);
-  assert.deepEqual(ids('#scenarios .sc'), ['autopilot-build/P1-frontier/k6', 'autopilot-build/P2-tiered/k6', 'autopilot-build/P3-lean/k6', 'classic/classic-today/k3']);
+  const cards = [...new Set([...PG.PICKS.map((k) => runOf(data.plan)[k]), data.plan.tracks.classic.balanced])];
+  assert.deepEqual([...ids('#scenarios .sc')].sort(), cards.sort());
+  assert.ok(ids('#scenarios .sc').includes('autopilot-build/P2-tiered/k6'), 'one literal anchor');
   assert.equal(p.api.state.selected, 'autopilot-build/P2-tiered/k6', 'Build\'s balanced is shown first');
   assert.match(p.text('choose-body'), /yad auto choose G-engine-nine --track autopilot --scope build --scenario autopilot-build\/P2-tiered\/k6/);
   const shown = (n) => (n.nodeType === 3 ? n.data : ['script', 'style'].includes(n.localName) ? '' : n.childNodes.map(shown).join(''));
