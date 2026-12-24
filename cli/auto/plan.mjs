@@ -143,7 +143,7 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
       proposals.length ? `the proposed overrides: ${[...new Set(proposals.map((p) => p.ref))].join(', ')}` : 'this goal has no proposed override', { code: null, json });
   }
   // The goal's own warning first: its issue links could not be read, so Build guesses every item's stories (T12).
-  const warnings = typeof read.note === 'string' && read.note ? [read.note] : [];
+  const warnings = typeof read.note === 'string' && read.note ? [forTerminal(read.note)] : [];
   const { calibration, why } = readCalibration(root);
   if (why) warnings.push(why);
   const limits = readPlanLimits({ ...(home ? { home } : {}), now, ...(io ? { io } : {}) });
