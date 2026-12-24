@@ -339,6 +339,21 @@ function pageDom(data, { run = true } = {}) {
   const api = run ? PG.start(doc, win) : null;
   return { doc, win, api, $: (id) => doc.getElementById(id), text: (id) => doc.getElementById(id).textContent };
 }
+// The tracks, read the way the page reads them while they are renamed (EP-autopilot-run-S05 R16a): the run track is
+// autopilot-build when the plan has it, else v1's autopilot. So the flip to v2 (T08) moves no pin here.
+const RUN = (plan) => (Object.hasOwn(plan.tracks || {}, 'autopilot-build') ? 'autopilot-build' : 'autopilot');
+const runOf = (plan) => plan.tracks[RUN(plan)];
+// The scenarios the page draws: the run track's and classic's, never autopilot-full's.
+const drawnOf = (plan) => plan.scenarios.filter((s) => s.track === RUN(plan) || s.track === 'classic');
+const reOf = (text) => new RegExp(text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'));
+// The headline's numbers: the actions the run track's balanced scenario saves against classic's, and classic's own.
+// The run track's balanced scenario: the one the page shows first.
+const shownOf = (plan) => plan.scenarios.find((s) => s.id === runOf(plan).balanced);
+const savedOf = (plan) => {
+  const a = shownOf(plan), c = plan.scenarios.find((s) => s.id === plan.tracks.classic.balanced);
+  return { saved: PG.acts(c.ownerActionsPermille - a.ownerActionsPermille), of: PG.acts(c.ownerActionsPermille) };
+};
+const savesOf = (plan) => `Autopilot saves ${savedOf(plan).saved} of your ${savedOf(plan).of} actions.`;
 const REGIONS = ['report-masthead', 'report-states', 'report-hand', 'report-tradeoff', 'report-scenarios', 'report-mirror', 'report-timeline', 'report-choose', 'report-accuracy', 'report-inputs', 'report-trace'];
 const boxOf = (p, label) => p.doc.querySelectorAll('.inp input').find((b) => b.getAttribute('aria-label') === label);
 const change = (box, value) => { box.value = value; box.dispatchEvent(ev('change')); };
@@ -349,14 +364,14 @@ test('TC-39: the page draws all 11 regions from the recorded plan', () => {
   for (const id of REGIONS) assert.ok(p.$(id), id);
   assert.match(p.text('stamp'), new RegExp(`sha256 ${data.planSha.slice(0, 12)}…`));
   assert.match(p.text('goal-meta'), /^9 items · issues:engine#730,.* · repo engine · route chore · \d+ epics, 9 stories$/);
-  assert.equal(p.text('hand-h'), 'Autopilot saves 18.4 of your 23 actions. The time stays about the same.');
-  assert.match(p.text('hand-lede'), /agents merge 22 pull requests that no person reviews/);
+  assert.ok(p.text('hand-h').startsWith(savesOf(data.plan)), p.text('hand-h'));
+  assert.match(p.text('hand-lede'), reOf(`agents merge ${shownOf(data.plan).unreviewedMerges} pull requests that no person reviews`));
   assert.equal(p.text('report-states'), '', 'planned, not chosen: no banner');
-  assert.equal(p.doc.querySelectorAll('#trade circle').length, data.plan.scenarios.length, 'every option is a dot');
+  assert.equal(p.doc.querySelectorAll('#trade circle').length, drawnOf(data.plan).length, 'every option of the two drawn tracks is a dot');
   assert.equal(p.doc.querySelectorAll('#scenarios .sc').length, 4);
   assert.equal(p.doc.querySelectorAll('#mirror tbody tr').length, 7);
   assert.equal(p.doc.querySelectorAll('#choose-body .cmd').length, 2);
-  assert.match(p.text('choose-body'), /yad auto choose G-engine-nine --track autopilot --scenario autopilot\/P2-tiered\/k6/);
+  assert.match(p.text('choose-body'), reOf(`yad auto choose G-engine-nine --track autopilot --scope build --scenario ${runOf(data.plan).balanced}`));
   assert.match(p.text('accuracy'), /^The plan is worked out from 29 inputs\./);
   assert.match(p.text('accuracy'), /Your estimates 10You approved these on 2026-12-12\./);
   assert.ok(p.doc.querySelectorAll('#inputs-list details').length >= 5);
@@ -375,7 +390,7 @@ test('TC-39: editing an input runs the same plan() again, and the what-if banner
   assert.match(p.text('report-states'), /What-if: 1 input changed in this page\..*Export inputs\.json/);
   assert.match(p.text('stamp'), /what-if \(not recorded\)/);
   assert.equal(p.text('inputs-count'), '1 changed');
-  assert.match(p.text('hand-h'), /^Autopilot saves 20\.2 of your 23 actions\./);
+  assert.ok(p.text('hand-h').startsWith(savesOf(p.api.state.plan)), p.text('hand-h'));
   assert.ok(p.doc.querySelector('[data-path="rates.stopPerTask"] .chip.changed'));
   // Export: the edited inputs in stable JSON, through a blob link.
   p.$('export-banner').click();
@@ -401,7 +416,7 @@ test('TC-39: editing an input runs the same plan() again, and the what-if banner
 test('TC-39: the timeline marks the critical path, puts You on top, and packs the agent rows', () => {
   const data = pageData();
   const p = pageDom(data);
-  const sc = data.plan.scenarios.find((s) => s.id === data.plan.tracks.autopilot.balanced);
+  const sc = data.plan.scenarios.find((s) => s.id === runOf(data.plan).balanced);
   const crit = sc.timeline.filter((a) => a.critical === true && a.finish > a.start).length;
   assert.equal(p.doc.querySelectorAll('#gantt rect.crit').length, crit);
   assert.equal(p.doc.querySelectorAll('#gantt line.crit-rule').length, crit, 'an underline as well as the fill');
@@ -441,7 +456,7 @@ test('TC-39: a traced number opens the drawer with its formula, inputs and sourc
     assert.equal(p.doc.activeElement, btn, 'focus goes back to the number');
   }
   p.doc.querySelector('button[data-trace="time"]').click();
-  assert.match(p.doc.querySelector('#trace-body .eq').textContent, /makespan\( serial schedule, k = 6, lanes per repo = 3 \)/);
+  assert.match(p.doc.querySelector('#trace-body .eq').textContent, reOf(`makespan( serial schedule, k = ${shownOf(p.api.state.plan).agents}, lanes per repo = 3 )`));
   assert.match(p.text('trace-body'), /durations\.taskWorkmeasured.*autopilot\/calibration\.json#build_task_prs\.engine\.work_before_pr_min/);
   p.$('trace-close').click();
   assert.equal(p.$('report-trace').hidden, true);
@@ -451,19 +466,19 @@ test('TC-39: the tracks are compared on time, cost and risk; a dot selects an op
   const data = pageData();
   const p = pageDom(data);
   assert.match(p.text('mirror'), /Expected time.*90% chance by.*Cost at API price.*Your actions.*Merges no person reviews.*Risk score.*Hard stop at/);
-  assert.match(p.text('mirror'), /saves 18\.4 of your actions/);
+  assert.match(p.text('mirror'), reOf(`saves ${savedOf(data.plan).saved} of your actions`));
   assert.match(p.text('mirror'), /\d+% cheaper/);
   // The axis switch: your actions against cost.
   p.doc.querySelector('.seg button[data-axis="acts"]').click();
   assert.equal(p.api.state.axis, 'acts');
   assert.match(p.text('explore-hint'), /Your actions separate the tracks/);
   // A plain option on the chart (one no scenario names): the Autopilot command still uses balanced, with the note.
-  const plain = data.plan.scenarios.find((s) => s.track === 'autopilot' && !PG.isNamed(data.plan, s.id));
+  const plain = data.plan.scenarios.find((s) => s.track === RUN(data.plan) && !PG.isNamed(data.plan, s.id));
   const dot = p.doc.querySelectorAll('#trade circle').find((c) => c.getAttribute('data-id') === plain.id);
   dot.focus();
   dot.dispatchEvent(ev('keydown', { key: 'Enter' }));
   assert.equal(p.api.state.selected, plain.id);
-  assert.match(p.text('choose-body'), new RegExp(`--scenario ${data.plan.tracks.autopilot.balanced.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}`));
+  assert.match(p.text('choose-body'), reOf(`--track autopilot --scope build --scenario ${runOf(data.plan).balanced}`));
   assert.match(p.text('choose-body'), /is not a named scenario, so the Autopilot command uses balanced/);
   assert.match(p.text('gantt'), /keeps a timeline only for the named scenarios/);
   assert.equal(p.doc.activeElement.getAttribute('data-id'), plain.id, 'focus returns to the dot');
@@ -567,15 +582,71 @@ test('the page helpers: formats, words and ranges', () => {
   assert.deepEqual(PG.diffWords(5, 'not available', 'risk'), { text: 'not available', note: null });
   assert.equal(PG.handWords({ ownerActionsPermille: 23000, timeMin: 200 }, { ownerActionsPermille: 23000, timeMin: 100 }).headline, 'Autopilot does not save you actions here. It is 100% slower.');
   assert.equal(PG.handWords(null, null).headline, 'Your actions on each track are not available.');
+  // Within 5% of classic's time: the headline's "about the same" tail, no longer pinned by the page test.
+  assert.equal(PG.handWords({ ownerActionsPermille: 4600, timeMin: 102 }, { ownerActionsPermille: 23000, timeMin: 100 }).headline, 'Autopilot saves 18.4 of your 23 actions. The time stays about the same.');
   assert.deepEqual([PG.rangeOf('resources.kMax'), PG.rangeOf('rates.rework.tasks'), PG.rangeOf('ceilingPermille'), PG.rangeOf('rates.sonnetReworkFactor')], [[1, 12], [0, 900], [1000, 5000], [1, 10]]);
   assert.equal(PG.unitOf('tokens.perTaskPr'), 'tokens');
   assert.equal(PG.traceFor('nope', {}), null);
-  assert.equal(PG.sameVendor({ policies: [{ id: 'x', build: 'a', review: 'b' }], prices: {} }, { track: 'autopilot', policy: 'x' }), null);
+  const nine = pageData().plan;
+  assert.equal(PG.sameVendor({ policies: [{ id: 'x', build: 'a', review: 'b' }], prices: {} }, { track: RUN(nine), policy: 'x' }, nine), null);
+  assert.equal(PG.sameVendor({ policies: [{ id: 'x', build: 'a', review: 'a' }], prices: {} }, { track: 'classic', policy: 'x' }, nine), false);
   assert.equal(PG.defaultSelection({ scenarios: [{ id: 'classic/x/k1', track: 'classic' }], tracks: {} }), 'classic/x/k1');
   assert.equal(PG.defaultSelection({ scenarios: [], tracks: {} }), null);
   assert.equal(PG.valueText({ value: 'not available', status: 'not-available' }), 'not available');
   assert.equal(PG.editable({ value: { vendor: 'x', input: 1 }, status: 'published' }), false);
   assert.equal(PG.editable({ value: { a: 1, m: 2, b: 3 }, status: 'measured' }), true);
+});
+
+// ---- EP-autopilot-run-S05 R16 and R16a (T06): the page reads the tracks through the bridge ----------------------
+// The live plan in both namings, from its run track: v1 holds it as autopilot; v2 as autopilot-build, with a copy of
+// it as autopilot-full (fewer actions, so a page that drew it would show it). Either way the live plan is named today.
+function shapes(plan) {
+  const run = RUN(plan);
+  const rename = (to) => (id) => (typeof id === 'string' && id.startsWith(`${run}/`) ? `${to}/${id.slice(run.length + 1)}` : id);
+  const track = (to) => Object.fromEntries(Object.entries(plan.tracks[run]).map(([k, v]) => [k, Array.isArray(v) ? v.map(rename(to)) : rename(to)(v)]));
+  const auto = (to, extra = {}) => plan.scenarios.filter((x) => x.track === run).map((x) => ({ ...JSON.parse(JSON.stringify(x)), id: rename(to)(x.id), track: to, ...extra }));
+  const classic = plan.scenarios.filter((x) => x.track === 'classic');
+  return {
+    v1: { ...plan, scenarios: [...auto('autopilot'), ...classic], tracks: { autopilot: track('autopilot'), classic: plan.tracks.classic } },
+    v2: { ...plan, scenarios: [...auto('autopilot-build'), ...auto('autopilot-full', { ownerActionsPermille: 1 }), ...classic],
+      tracks: { 'autopilot-build': track('autopilot-build'), 'autopilot-full': track('autopilot-full'), classic: plan.tracks.classic } },
+  };
+}
+
+test('R16a: trackOf reads a track by its key, and an autopilot- key falls back to v1\'s autopilot; runTrack names the run track', () => {
+  const v1 = { tracks: { autopilot: { balanced: 'a' }, classic: { balanced: 'c' } } };
+  const v2 = { tracks: { 'autopilot-build': { balanced: 'b' }, 'autopilot-full': { balanced: 'f' }, classic: { balanced: 'c' } } };
+  assert.deepEqual([PG.trackOf(v1, 'autopilot-build'), PG.trackOf(v1, 'autopilot-full'), PG.trackOf(v1, 'autopilot'), PG.trackOf(v1, 'classic')], [{ balanced: 'a' }, { balanced: 'a' }, { balanced: 'a' }, { balanced: 'c' }]);
+  assert.deepEqual([PG.trackOf(v2, 'autopilot-build'), PG.trackOf(v2, 'autopilot-full'), PG.trackOf(v2, 'autopilot')], [{ balanced: 'b' }, { balanced: 'f' }, null]);
+  assert.equal(PG.trackOf(v1, 'other'), null, 'only an autopilot- key falls back');
+  assert.equal(PG.trackOf({}, 'classic'), null);
+  assert.equal(PG.trackOf(null, 'autopilot-build'), null);
+  assert.deepEqual([PG.runTrack(v1), PG.runTrack(v2), PG.runTrack({}), PG.runTrack(null)], ['autopilot', 'autopilot-build', 'autopilot', 'autopilot']);
+  const { v1: n1, v2: n2 } = shapes(pageData().plan);
+  assert.deepEqual([RUN(n1), RUN(n2)], [PG.runTrack(n1), PG.runTrack(n2)], 'the tests\' helper and the page agree');
+  assert.deepEqual(shapes(n2), shapes(n1), 'the helper reads either naming');
+});
+
+test('R16: on a v2 plan the page draws autopilot-build and classic only, the same as v1 autopilot, and never autopilot-full', () => {
+  const data = pageData();
+  const { v1: plan1, v2: plan2 } = shapes(data.plan);
+  const v1 = pageDom({ ...data, plan: plan1 });
+  const v2Data = { ...data, plan: plan2 };
+  const p = pageDom(v2Data);
+  const ids = (q) => p.doc.querySelectorAll(q).map((n) => n.getAttribute('data-id'));
+  assert.equal(p.doc.querySelectorAll('#trade circle').length, drawnOf(v2Data.plan).length);
+  assert.equal(drawnOf(v2Data.plan).length, drawnOf(plan1).length, 'the two drawn tracks hold as many scenarios as v1');
+  for (const q of ['#trade circle', '#scenarios .sc']) assert.deepEqual(ids(q).filter((id) => id.startsWith('autopilot-full/')), [], q);
+  assert.ok(ids('#scenarios .sc').includes(v2Data.plan.tracks['autopilot-build'].balanced));
+  assert.equal(p.api.state.selected, v2Data.plan.tracks['autopilot-build'].balanced, 'Build\'s balanced is shown first');
+  assert.match(p.text('choose-body'), reOf(`yad auto choose G-engine-nine --track autopilot --scope build --scenario ${v2Data.plan.tracks['autopilot-build'].balanced}`));
+  // The whole page reads as on v1, apart from the ids that name the track: its text, and every dot's label.
+  const v1Ids = (t) => t.replaceAll('autopilot-build/', 'autopilot/');
+  const shown = (n) => (n.nodeType === 3 ? n.data : ['script', 'style'].includes(n.localName) ? '' : n.childNodes.map(shown).join(''));
+  assert.equal(shown(p.doc.body).includes('autopilot-full'), false);
+  assert.equal(v1Ids(shown(p.doc.body)), shown(v1.doc.body));
+  const labels = (x) => x.doc.querySelectorAll('#trade circle').map((c) => c.getAttribute('aria-label'));
+  assert.deepEqual(labels(p).map(v1Ids), labels(v1));
 });
 
 // ---- EP-autopilot-live-fixes-S02: the redrawn "How far to trust these numbers" ----------------------------------
@@ -664,7 +735,7 @@ test('trust section: the live plan — missing inputs grouped by what fills them
 
 test('trust section: the verdict has five states, decided in order', () => {
   const live = pageDom(liveData());
-  const a = PG.picksOf(live.api.state.plan, 'autopilot').balanced, c = PG.picksOf(live.api.state.plan, 'classic').balanced;
+  const a = PG.picksOf(live.api.state.plan, RUN(live.api.state.plan)).balanced, c = PG.picksOf(live.api.state.plan, 'classic').balanced;
   assert.equal(verdict(live).textContent, `Not readyTime and cost cannot be shown yet.9 inputs have no data. The plan's time and cost are worked out from them, so they read "not available" instead of a guess. Your actions (${PG.acts(a.ownerActionsPermille)} against ${PG.acts(c.ownerActionsPermille)}) do not need them.`);
   assert.ok(verdict(live).classList.contains('not-ready'));
   const partly = pageDom(pageData());
@@ -722,10 +793,10 @@ test('trust section: the live plan of the second run — every time shown, Autop
   const p = pageDom(live2Data());
   const plan = p.api.state.plan;
   assert.ok(plan.scenarios.every((s) => !PG.isNA(s.timeMin)), 'every time is shown');
-  assert.ok(plan.scenarios.some((s) => s.track === 'autopilot' && PG.isNA(s.costMicroUsd.total)), 'Autopilot\'s cost is missing');
+  assert.ok(plan.scenarios.some((s) => s.track === RUN(plan) && PG.isNA(s.costMicroUsd.total)), 'Autopilot\'s cost is missing');
   assert.ok(plan.scenarios.filter((s) => s.track === 'classic').every((s) => !PG.isNA(s.costMicroUsd.total)), 'classic\'s cost is shown');
   assert.match(p.doc.querySelector('#accuracy .acc-missing h3').textContent, /^Missing 3$/);
-  const a = PG.picksOf(plan, 'autopilot').balanced, c = PG.picksOf(plan, 'classic').balanced;
+  const a = PG.picksOf(plan, RUN(plan)).balanced, c = PG.picksOf(plan, 'classic').balanced;
   assert.equal(verdict(p).textContent, `No cost yetAutopilot's cost cannot be shown yet.Every time is shown. The cost is worked out from inputs that have no data, so it reads "not available" instead of a guess. What fills them is under Missing. Your actions (${PG.acts(a.ownerActionsPermille)} against ${PG.acts(c.ownerActionsPermille)}) do not need them.`);
   assert.ok(verdict(p).classList.contains('no-cost'));
   assert.equal(verdict(p).getAttribute('role'), 'status');
@@ -853,8 +924,8 @@ test('TC-37: the whole inlined script runs: in Node it draws nothing; on a DOM i
   const keep = { document: globalThis.document, window: globalThis.window };
   globalThis.document = doc; globalThis.window = win;
   try { await asModule(`${moduleOf(html)}\n// on the test DOM`); } finally { globalThis.document = keep.document; globalThis.window = keep.window; }
-  assert.equal(doc.getElementById('hand-h').textContent, 'Autopilot saves 18.4 of your 23 actions. The time stays about the same.');
-  assert.equal(doc.querySelectorAll('#trade circle').length, data.plan.scenarios.length);
+  assert.ok(doc.getElementById('hand-h').textContent.startsWith(savesOf(data.plan)), doc.getElementById('hand-h').textContent);
+  assert.equal(doc.querySelectorAll('#trade circle').length, drawnOf(data.plan).length);
   assert.match(html, /<title>Autopilot plan · G-engine-nine<\/title>/);
 });
 
@@ -980,7 +1051,8 @@ test('plan --html: the report is saved as autopilot-plan, the answer\'s report i
     const t = planHtml(s);
     const line = t.out.find((l) => l.startsWith('  report: '));
     assert.ok(line && line.slice(10).startsWith(path.join(s.reports, 'autopilot-plan') + path.sep) && fs.existsSync(line.slice(10)), t.out.join('\n'));
-    assert.ok(t.out.some((l) => /^ {2}next: yad auto choose G-engine-nine --track autopilot\|classic \(you run it\)$/.test(l)));
+    // The track words are R14's, which T09 changes in plan.mjs; test-auto-plan.mjs pins the whole line.
+    assert.ok(t.out.some((l) => /^ {2}next: yad auto choose G-engine-nine --track .+ \(you run it\)$/.test(l)));
     // Without --html, no report.
     assert.equal(said(() => A.runAuto(s.root, 'plan', { arg: NINE, id: 'G-engine-nine', env: s.env, home: s.home, runner: s.runner, now: NOW, json: true }), true).answer.report, null);
   } finally { s.done(); }

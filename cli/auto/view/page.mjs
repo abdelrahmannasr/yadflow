@@ -42,9 +42,28 @@ const raw = (f) => (f && typeof f === 'object' && !Array.isArray(f) && 'value' i
 export const PICKS = Object.freeze(['fastest', 'balanced', 'cheapest']);
 export const PICK_NAME = Object.freeze({ fastest: 'Fastest', cheapest: 'Cheapest', balanced: 'Balanced' });
 export const byIdOf = (plan, id) => (plan?.scenarios || []).find((s) => s.id === id) || null;
+// The bridge while the tracks are renamed (EP-autopilot-run-S05 R16a; T13 removes it). A v2 plan has the tracks
+// autopilot-build, autopilot-full and classic; a v1 plan has autopilot and classic. `trackOf` reads a track by its
+// key, and an `autopilot-…` key falls back to v1's `autopilot`. `runTrack` is the track the page draws beside
+// classic: autopilot-build when the plan has it, else v1's autopilot. Every scenario-level track test compares
+// with it, so the page never draws autopilot-full.
+export function trackOf(plan, key) {
+  const tracks = plan?.tracks;
+  if (!tracks || typeof tracks !== 'object') return null;
+  if (Object.hasOwn(tracks, key)) return tracks[key];
+  return typeof key === 'string' && key.startsWith('autopilot-') && Object.hasOwn(tracks, 'autopilot') ? tracks.autopilot : null;
+}
+export const runTrack = (plan) => (plan?.tracks && typeof plan.tracks === 'object' && Object.hasOwn(plan.tracks, 'autopilot-build') ? 'autopilot-build' : 'autopilot');
+// The two tracks the page draws, the run track first.
+export const drawnTracks = (plan) => [runTrack(plan), 'classic'];
+// The scenarios the page draws: those of the run track and of classic.
+export function drawnOf(plan) {
+  const tracks = drawnTracks(plan);
+  return (plan?.scenarios || []).filter((s) => tracks.includes(s.track));
+}
 // The named scenarios of a track: { fastest, cheapest, balanced } → scenario, for those the plan names.
 export function picksOf(plan, track) {
-  const t = plan?.tracks?.[track] || {};
+  const t = trackOf(plan, track) || {};
   const out = {};
   for (const k of PICKS) { const s = typeof t[k] === 'string' ? byIdOf(plan, t[k]) : null; if (s) out[k] = s; }
   return out;
@@ -52,15 +71,17 @@ export function picksOf(plan, track) {
 // The names one scenario carries: [{ track, pick }].
 export function namesOf(plan, id) {
   const out = [];
-  for (const track of ['autopilot', 'classic']) for (const k of PICKS) if (plan?.tracks?.[track]?.[k] === id) out.push({ track, pick: k });
+  for (const track of drawnTracks(plan)) for (const k of PICKS) if (trackOf(plan, track)?.[k] === id) out.push({ track, pick: k });
   return out;
 }
 export const isNamed = (plan, id) => namesOf(plan, id).length > 0;
 // The default selection: Autopilot's balanced scenario, else its first option, else the first scenario.
 export function defaultSelection(plan) {
-  const b = picksOf(plan, 'autopilot').balanced;
+  const run = runTrack(plan);
+  const b = picksOf(plan, run).balanced;
   if (b) return b.id;
-  const first = (plan?.scenarios || []).find((s) => s.track === 'autopilot') || plan?.scenarios?.[0];
+  const shown = drawnOf(plan);
+  const first = shown.find((s) => s.track === run) || shown[0];
   return first ? first.id : null;
 }
 
@@ -79,8 +100,8 @@ export function deployShare(sc) {
   return Math.floor((1000 * (d.finish - d.start)) / sc.timeMin);
 }
 // Is a scenario's reviewer the builder's own vendor? From the inputs' policies and prices. → true, false or null.
-export function sameVendor(inputs, sc) {
-  if (!sc || sc.track !== 'autopilot') return false;
+export function sameVendor(inputs, sc, plan) {
+  if (!sc || sc.track !== runTrack(plan)) return false;
   const pol = (inputs?.policies || []).find((p) => p.id === sc.policy);
   const vendor = (m) => { const v = raw(inputs?.prices?.[m]); return v && typeof v === 'object' ? v.vendor ?? null : null; };
   if (!pol || vendor(pol.review) === null || vendor(pol.build) === null) return null;
@@ -318,9 +339,9 @@ export function accValue(p, field) {
 // What the verdict's bold line names: per track (Autopilot, then classic), "time" then "cost" when some
 // scenario of the track has it "not available"; no track named when both list the same.
 export function missingLine(plan) {
-  const sc = plan?.scenarios || [];
+  const sc = drawnOf(plan), run = runTrack(plan);
   const listOf = (x) => [x.some((s) => isNA(s.timeMin)) && 'time', x.some((s) => isNA(s.costMicroUsd?.total)) && 'cost'].filter(Boolean);
-  const a = listOf(sc.filter((s) => s.track === 'autopilot')), c = listOf(sc.filter((s) => s.track === 'classic'));
+  const a = listOf(sc.filter((s) => s.track === run)), c = listOf(sc.filter((s) => s.track === 'classic'));
   let what;
   if (a.join() === c.join()) what = a.join(' and ');
   else {
@@ -332,13 +353,13 @@ export function missingLine(plan) {
 }
 // The verdict: the first state that holds, with its badge, bold line and sentence.
 export function verdictOf(plan, counts) {
-  const sc = plan?.scenarios || [];
+  const sc = drawnOf(plan);
   const naTime = sc.some((s) => isNA(s.timeMin));
   const naCost = sc.some((s) => isNA(s.costMicroUsd?.total));
   const n = counts.missing;
   const have = `${n} input${n === 1 ? ' has' : 's have'} no data.`;
   if (naTime || naCost) {
-    const a = picksOf(plan, 'autopilot').balanced, c = picksOf(plan, 'classic').balanced;
+    const a = picksOf(plan, runTrack(plan)).balanced, c = picksOf(plan, 'classic').balanced;
     const yours = a && c && !isNA(a.ownerActionsPermille) && !isNA(c.ownerActionsPermille) ? ` Your actions (${acts(a.ownerActionsPermille)} against ${acts(c.ownerActionsPermille)}) do not need them.` : '';
     const line = missingLine(plan);
     if (!naTime) return { state: 'no-cost', badge: 'No cost yet', line,
@@ -357,7 +378,7 @@ export function verdictOf(plan, counts) {
 export const TRACE_KINDS = Object.freeze(['time', 'p90', 'cost', 'acts', 'merges', 'risk', 'stopAt', 'limit']);
 export function traceFor(kind, sc, { inputs, plan, edited = new Set() } = {}) {
   if (!sc || !TRACE_KINDS.includes(kind)) return null;
-  const auto = sc.track === 'autopilot';
+  const auto = sc.track === runTrack(plan);
   const names = namesOf(plan, sc.id).filter((n) => n.track === sc.track);
   const name = names.length ? (auto ? `${PICK_NAME[names[0].pick]} Autopilot` : 'Classic') : sc.id;
   const pol = policyOf(inputs, sc) || {};
@@ -393,14 +414,14 @@ export function traceFor(kind, sc, { inputs, plan, edited = new Set() } = {}) {
       : `acts = ${acts(sc.ownerActionsPermille)} (approvals + PR reviews + expected stops + deploy)`;
     out.inputs = (auto ? ['rates.stopPerTask', 'durations.ownerStopResponse'] : ['durations.classicGateWait', 'durations.classicPrWait']).map(IN);
   } else if (kind === 'merges') {
-    const same = sameVendor(inputs, sc);
+    const same = sameVendor(inputs, sc, plan);
     out.title = `Merges no person reviews · ${name}`;
     out.what = auto ? `${int(sc.unreviewedMerges)} pull requests are reviewed and merged by agents.${same ? ' The reviewer is the same vendor as the builder.' : ''}` : 'Every merge is reviewed by you.';
     out.eq = auto ? `merges = Shape review PRs + task PRs\n       = ${int(sc.unreviewedMerges)}\nreviewer: ${pol.review ?? NA} · builder: ${pol.build ?? NA}${same ? ' (same vendor)' : same === null ? ' (vendor not available)' : ''}` : 'merges without human review = 0';
     out.inputs = auto ? [`prices.${pol.review}`, `prices.${pol.build}`].filter((x, i, a) => a.indexOf(x) === i).map(IN) : [];
   } else if (kind === 'risk') {
     const pen = raw(fieldAt(inputs, 'rates.sameVendorReviewPenaltyPermille'));
-    const same = sameVendor(inputs, sc);
+    const same = sameVendor(inputs, sc, plan);
     const penalty = same && !isNA(pen) && !isNA(sc.unreviewedMerges) ? sc.unreviewedMerges * pen : 0;
     out.title = `Risk score · ${name}`;
     out.what = 'Lower is better. Extra attempts the work is expected to need, plus a penalty for each merge a same-vendor reviewer approves.';
@@ -430,13 +451,14 @@ export function traceFor(kind, sc, { inputs, plan, edited = new Set() } = {}) {
 // What the Choose region shows. → { recorded: decision | null, other: bool, refused: bool, scenario, note }
 export function chooseState({ plan, planSha, stop, decision, selected }) {
   const sel = byIdOf(plan, selected);
-  const balanced = picksOf(plan, 'autopilot').balanced;
-  const named = sel && sel.track === 'autopilot' && isNamed(plan, sel.id);
+  const run = runTrack(plan);
+  const balanced = picksOf(plan, run).balanced;
+  const named = sel && sel.track === run && isNamed(plan, sel.id);
   const scenario = named ? sel.id : balanced ? balanced.id : null;
   const recorded = decision && decision.planSha === planSha ? decision : null;
   return {
     recorded, other: !!decision && !recorded, refused: !!stop?.stopped, scenario,
-    note: sel && sel.track === 'autopilot' && !named ? `${sel.id} is not a named scenario, so the Autopilot command uses balanced. Pick fastest, balanced or cheapest to choose another.` : null,
+    note: sel && sel.track === run && !named ? `${sel.id} is not a named scenario, so the Autopilot command uses balanced. Pick fastest, balanced or cheapest to choose another.` : null,
   };
 }
 
@@ -492,8 +514,9 @@ export function start(doc, win) {
   };
   state.selected = defaultSelection(state.plan);
   const sel = () => byIdOf(state.plan, state.selected);
-  const autoShown = () => { const x = sel(); return x && x.track === 'autopilot' && isNamed(state.plan, x.id) ? x : picksOf(state.plan, 'autopilot').balanced || null; };
-  const autoAny = () => { const x = sel(); return x && x.track === 'autopilot' ? x : picksOf(state.plan, 'autopilot').balanced || null; };
+  const run = () => runTrack(state.plan);
+  const autoShown = () => { const x = sel(); return x && x.track === run() && isNamed(state.plan, x.id) ? x : picksOf(state.plan, run()).balanced || null; };
+  const autoAny = () => { const x = sel(); return x && x.track === run() ? x : picksOf(state.plan, run()).balanced || null; };
   const classic = () => picksOf(state.plan, 'classic').balanced || null;
 
   // ---- the trace drawer ----
@@ -615,7 +638,7 @@ export function start(doc, win) {
     };
     $('hand-time').replaceChildren(tbar('Classic', c), tbar('Autopilot', a),
       el('p', { class: 'tkey' }, el('i', { class: 'k-work' }), 'agent work', el('i', { class: 'k-wait' }), 'waiting for your deploy'));
-    const same = sameVendor(state.inputs, a);
+    const same = sameVendor(state.inputs, a, state.plan);
     const lim = limitText(a);
     const share = deployShare(a);
     $('hand-facts').replaceChildren(
@@ -631,11 +654,12 @@ export function start(doc, win) {
   // ---- the trade-off chart ----
   const niceMax = (x) => { if (!(x > 0)) return 1; const p = 10 ** Math.floor(Math.log10(x)); const m = x / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p; };
   function drawTrade() {
-    const pareto = new Set(['autopilot', 'classic'].flatMap((t) => state.plan.tracks?.[t]?.pareto || []));
+    const pareto = new Set(drawnTracks(state.plan).flatMap((t) => trackOf(state.plan, t)?.pareto || []));
     const X = (o) => (state.axis === 'time' ? o.timeMin : o.ownerActionsPermille);
     const Y = (o) => o.costMicroUsd?.total;
-    const all = (state.plan.scenarios || []).filter((o) => !isNA(X(o)) && !isNA(Y(o)));
-    const missing = (state.plan.scenarios || []).length - all.length;
+    const shown = drawnOf(state.plan);
+    const all = shown.filter((o) => !isNA(X(o)) && !isNA(Y(o)));
+    const missing = shown.length - all.length;
     if (!all.length) {
       $('trade').replaceChildren(el('p', { class: 'hint', text: `Not available: no option has a known ${state.axis === 'time' ? 'time' : 'number of your actions'} and cost, so there is nothing to draw. The inputs panel shows which values are not available.` }));
       $('explore-hint').textContent = ''; $('trade-legend').replaceChildren(); return;
@@ -671,7 +695,7 @@ export function start(doc, win) {
         onmouseleave: hideTip, onfocus: (e) => tip(e, [o.id, `${mins(o.timeMin)} · ${usd(Y(o))}`, `${acts(o.ownerActionsPermille)} actions · risk ${int(o.riskScore)}`]), onblur: hideTip,
       }));
     }
-    const named = [...new Set(['autopilot', 'classic'].flatMap((t) => PICKS.map((k) => state.plan.tracks?.[t]?.[k]).filter(Boolean)))].sort();
+    const named = [...new Set(drawnTracks(state.plan).flatMap((t) => PICKS.map((k) => trackOf(state.plan, t)?.[k]).filter(Boolean)))].sort();
     for (const id of named) {
       const o = all.find((x) => x.id === id);
       if (!o) continue;
@@ -701,7 +725,7 @@ export function start(doc, win) {
 
   // ---- the scenario cards ----
   function drawCards() {
-    const ap = picksOf(state.plan, 'autopilot');
+    const ap = picksOf(state.plan, run());
     const list = [...PICKS.filter((k) => ap[k]).map((k) => ({ t: 'autopilot', k, sc: ap[k] })), ...(classic() ? [{ t: 'classic', k: 'balanced', sc: classic() }] : [])];
     $('scenarios').replaceChildren(...list.map(({ t, k, sc }) => {
       const on = sc.id === state.selected;
@@ -812,7 +836,7 @@ export function start(doc, win) {
     body.replaceChildren(...[
       el('div', { class: 'choose-grid' },
         st.scenario ? cmd('Autopilot', `Agents run the goal with the scenario shown above. You are needed about ${acts(sc?.ownerActionsPermille)} times.`,
-          `yad auto choose ${DATA.goalId} --track autopilot --scenario ${st.scenario}`, st.refused) : el('p', { class: 'hint', text: 'The plan names no Autopilot scenario to choose.' }),
+          `yad auto choose ${DATA.goalId} --track autopilot --scope build --scenario ${st.scenario}`, st.refused) : el('p', { class: 'hint', text: 'The plan names no Autopilot scenario to choose.' }),
         cmd('Classic', 'You run the goal as today. The plan and your choice are recorded; normal yadflow work goes on.', `yad auto choose ${DATA.goalId} --track classic`, false)),
       st.note ? el('p', { class: 'choose-note', text: st.note }) : null,
       el('p', { class: 'choose-note', text: 'This page cannot choose for you. Only you can run yad auto choose: the guard refuses it from an agent. Run it in your terminal.' }),
