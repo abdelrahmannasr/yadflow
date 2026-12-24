@@ -116,10 +116,20 @@ const OBJ = [(o) => o.timeMin, (o) => o.costMicroUsd.total, (o) => o.riskScore];
 const beats = (fs_, p, o) => fs_.every((f) => f(p) <= f(o)) && fs_.some((f) => f(p) < f(o));
 const tie = (fs_, p, o) => fs_.every((f) => f(p) === f(o));
 
+// The track keys, while they are renamed (EP-autopilot-run-S05 R16a): v1's set or v2's, until T09 holds only v2's.
+const V1_TRACKS = ['autopilot', 'classic'];
+const V2_TRACKS = ['autopilot-build', 'autopilot-full', 'classic'];
+function trackKeys(p, where) {
+  const k = keys(p.tracks);
+  assert.ok([V1_TRACKS, V2_TRACKS].some((want) => want.join() === k.join()), `${where}: the tracks are ${V1_TRACKS.join(', ')} or ${V2_TRACKS.join(', ')}, not ${k.join(', ')}`);
+  return k;
+}
+// The Autopilot tracks of a plan: v1's autopilot, or v2's autopilot-build and autopilot-full.
+const autopilotTracks = (p) => trackKeys(p, 'the plan').filter((t) => t !== 'classic');
+
 // The tracks row, checked from the scenarios alone.
 function assertTracks(p, where) {
-  assert.deepEqual(keys(p.tracks), ['autopilot', 'classic'], where);
-  for (const track of ['autopilot', 'classic']) {
+  for (const track of trackKeys(p, where)) {
     const t = p.tracks[track];
     const at = `${where} ${track}`;
     assert.deepEqual(keys(t), ['balanced', 'cheapest', 'fastest', 'pareto'], at);
@@ -133,7 +143,7 @@ function assertTracks(p, where) {
   }
 }
 
-test('contract: the tracks — plan.json and the plan answer hold tracks.autopilot and tracks.classic, each exactly {fastest, cheapest, balanced, pareto}', () => {
+test('contract: the tracks — plan.json and the plan answer hold the Autopilot tracks and tracks.classic, each exactly {fastest, cheapest, balanced, pareto}', () => {
   assertTracks(M.plan(fixture('inputs.json'), { calibrationVersion: 1 }), 'the model');
   const s = product();
   try {
@@ -147,14 +157,37 @@ test('contract: the tracks — plan.json and the plan answer hold tracks.autopil
   } finally { s.done(); }
 });
 
+test('contract: the tracks — until T09 either key set passes (EP-autopilot-run-S05 R16a), and no other', () => {
+  const p = M.plan(fixture('inputs.json'), { calibrationVersion: 1 });
+  // The model's plan in both namings, from its run track (v1's autopilot, or v2's autopilot-build): v1 holds it as
+  // autopilot; v2 as autopilot-build, with a copy of it as autopilot-full.
+  const run = autopilotTracks(p)[0];
+  const as = (to) => (id) => (id.startsWith(`${run}/`) ? `${to}/${id.slice(run.length + 1)}` : id);
+  const copy = (to) => ({
+    scenarios: p.scenarios.filter((x) => x.track === run).map((x) => ({ ...x, id: as(to)(x.id), track: to })),
+    track: Object.fromEntries(Object.entries(p.tracks[run]).map(([k, v]) => [k, Array.isArray(v) ? v.map(as(to)) : as(to)(v)])),
+  });
+  const a = copy('autopilot'), b = copy('autopilot-build'), f = copy('autopilot-full');
+  const classic = p.scenarios.filter((x) => x.track === 'classic');
+  const v1 = { scenarios: [...a.scenarios, ...classic], tracks: { autopilot: a.track, classic: p.tracks.classic } };
+  const v2 = { scenarios: [...b.scenarios, ...f.scenarios, ...classic], tracks: { 'autopilot-build': b.track, 'autopilot-full': f.track, classic: p.tracks.classic } };
+  assertTracks(v1, 'v1');
+  assert.deepEqual(autopilotTracks(v1), ['autopilot']);
+  assertTracks(v2, 'v2');
+  assert.deepEqual(autopilotTracks(v2), ['autopilot-build', 'autopilot-full']);
+  assert.throws(() => assertTracks({ scenarios: v2.scenarios, tracks: { 'autopilot-build': b.track, classic: p.tracks.classic } }, 'half'), /the tracks are/);
+  assert.throws(() => assertTracks({ scenarios: [...v1.scenarios, ...f.scenarios], tracks: { ...v1.tracks, 'autopilot-full': f.track } }, 'mixed'), /the tracks are/);
+});
+
 test('contract: the tracks — a scenario with an objective "not available" is not in pareto', () => {
   const inp = fixture('inputs.json');
   inp.rates.sonnetReworkFactor.status = 'not-available'; // the Sonnet tiers' time, cost and risk become unknown
   const p = M.plan(inp, { calibrationVersion: 1 });
-  const unknown = p.scenarios.filter((x) => x.track === 'autopilot' && OBJ.some((f) => f(x) === NA)).map((x) => x.id);
+  const auto = p.scenarios.filter((x) => autopilotTracks(p).includes(x.track));
+  const unknown = auto.filter((x) => OBJ.some((f) => f(x) === NA));
   assert.ok(unknown.length > 0, 'the case has scenarios with an unknown objective');
-  assert.ok(p.scenarios.some((x) => x.track === 'autopilot' && OBJ.every((f) => typeof f(x) === 'number')), 'and known ones');
-  for (const id of unknown) assert.equal(p.tracks.autopilot.pareto.includes(id), false, id);
+  assert.ok(auto.some((x) => OBJ.every((f) => typeof f(x) === 'number')), 'and known ones');
+  for (const x of unknown) assert.equal(p.tracks[x.track].pareto.includes(x.id), false, x.id);
   assertTracks(p, 'not available');
 });
 
@@ -168,7 +201,7 @@ test('contract: the tracks — of two scenarios tied on every known objective, o
   const k2 = p.scenarios.find((x) => x.id === 'classic/classic-today/k2');
   assert.ok(tie(OBJ, k1, k2), 'the case is an exact tie');
   assert.deepEqual(p.tracks.classic.pareto, ['classic/classic-today/k1']);
-  for (const track of ['autopilot', 'classic']) {
+  for (const track of trackKeys(p, 'ties')) {
     for (const id of p.tracks[track].pareto) assert.match(id, /\/k1$/, `${track}: ${id}`);
   }
   assertTracks(p, 'ties');
