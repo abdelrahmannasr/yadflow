@@ -159,7 +159,7 @@ test('yad auto: its codes are not in the public catalog (docs/CLI.md, yad doctor
     assert.match(code, /^YAD-AUTO-[A-Z-]+$/);
     assert.equal(Object.hasOwn(CODES, code), false, code);
   }
-  assert.deepEqual(Object.keys(AUTO_CODES).sort(), ['YAD-AUTO-LOCKED', 'YAD-AUTO-NO-PLAN', 'YAD-AUTO-NOT-BUILT', 'YAD-AUTO-PREFLIGHT', 'YAD-AUTO-REPO', 'YAD-AUTO-SOURCE', 'YAD-AUTO-STOPPED', 'YAD-AUTO-TOO-LARGE']);
+  assert.deepEqual(Object.keys(AUTO_CODES).sort(), ['YAD-AUTO-CONFIRM', 'YAD-AUTO-DECISION', 'YAD-AUTO-LOCKED', 'YAD-AUTO-NO-PLAN', 'YAD-AUTO-NOT-BUILT', 'YAD-AUTO-PREFLIGHT', 'YAD-AUTO-REPO', 'YAD-AUTO-SCOPE', 'YAD-AUTO-SOURCE', 'YAD-AUTO-STOPPED', 'YAD-AUTO-TOO-LARGE']);
   assert.doesNotMatch(fs.readFileSync(new URL('../docs/CLI.md', import.meta.url), 'utf8'), /YAD-AUTO-|yad auto\b/);
 });
 
