@@ -150,12 +150,14 @@ export const CHIP = Object.freeze({
   provisional: 'provisional', proposal: 'proposal', 'not-available': 'not available', changed: 'changed here',
 });
 export const isInputNA = (f) => Model.isNotAvailable(f);
-// Every input with a status, in the inputs' own order: [path, field].
+// Every input with a status, in the inputs' own order: [path, field]. The `goal` is left out: its `epics` and
+// `covered` (EP-autopilot-run-S05 R10) are measured lists from the Product's ledger, not figures the page shows or
+// edits.
 export function inputEntries(inputs, key = null) {
   const out = [];
   const walk = (o, p) => {
     if (o && typeof o === 'object' && !Array.isArray(o) && 'status' in o) { out.push([p, o]); return; }
-    if (o && typeof o === 'object' && !Array.isArray(o)) for (const [k, x] of Object.entries(o)) walk(x, p ? `${p}.${k}` : k);
+    if (o && typeof o === 'object' && !Array.isArray(o)) for (const [k, x] of Object.entries(o)) if (p || k !== 'goal') walk(x, p ? `${p}.${k}` : k);
   };
   if (key) walk(inputs?.[key], key); else walk(inputs, '');
   return out;

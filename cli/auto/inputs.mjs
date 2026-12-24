@@ -2,14 +2,16 @@
 // model, `inputs.json`; architecture flow 1, steps 3 and 4).
 //
 // Every value input is `{ value, status, source }`:
-//   measured        a figure of the committed calibration (autopilot/calibration.json), p10/p50/p90 → a/m/b;
+//   measured        a figure of the committed calibration (autopilot/calibration.json), p10/p50/p90 → a/m/b; or
+//                   `goal.epics` and `goal.covered`, read from the Product's ledger (EP-autopilot-run-S05 R10);
 //   measured-proxy  measured, but from a nearby measure, which the source names (D12);
 //   derived         worked out from other inputs or the sizing table, which the source names;
 //   provisional     the values the owner approved on 2026-12-12, and two proposals written as provisional;
 //   published       the price table and the normal table;
 //   not-available   a figure the calibration does not have. Never a guess: the model then says "not available"
 //                   in every field it feeds (S02 R6).
-// The structure the model reads unwrapped (`goal`, `policies`, `classicPolicy`) stays as it is. No clock value is
+// The structure the model reads unwrapped (`goal`'s `source` and `items`, `policies`, `classicPolicy`) stays as it
+// is; `goal` also holds `epics` and `covered` in the value form above. No clock value is
 // written here: the same goal, calibration and readings give the same inputs, so the same sha256.
 import os from 'node:os';
 import { NA, breakdown, FORMULA_VERSION } from './model.mjs';
@@ -21,6 +23,7 @@ const CAL = 'autopilot/calibration.json';
 const APPROVED = 'owner-approved provisional value, 2026-12-12';
 const PROPOSAL = 'the EP-autopilot analysis\'s proposal, written as provisional until it can be measured';
 const READ_ON = '2026-12-12';
+const LEDGER = 'the Product\'s ledger';
 
 // The provisional values: the 8 the owner approved, and the two proposals (contract: `provisional`).
 const prov = (value, note, source = APPROVED) => ({ value, status: 'provisional', source, note });
@@ -152,7 +155,8 @@ export function checkProposals(proposals, items) {
 export const unknownAccepts = (proposals, accept) => [...new Set(accept || [])].filter((r) => !proposals.some((p) => p.ref === r)).sort();
 
 // ---- the inputs -----------------------------------------------------------------------------------------------
-// `goal`: S03's answer (`source`, `items`). `calibration`: the committed calibration, or null. `limits`: S04's
+// `goal`: S03's answer (`source`, `items`, and EP-autopilot-run-S05's `epics` and `covered`; a missing one reads as
+// none). `calibration`: the committed calibration, or null. `limits`: S04's
 // `planLimits` answer, or null. `proposals`: the planner's overrides; `accept`: the refs the owner accepted.
 export function buildInputs({ goal, calibration = null, limits = null, proposals = [], accept = [] }) {
   const cal = calibration && typeof calibration === 'object' ? calibration : null;
@@ -166,7 +170,12 @@ export function buildInputs({ goal, calibration = null, limits = null, proposals
   });
   const repo = goalRepo(items);
   const route = breakdown({ goal: { items } }).route;
-  const repos = new Set(['product', ...items.map((i) => i.repo).filter(Boolean)]);
+  // The ready epics and the covered items (EP-autopilot-run-S05 R10): only ids, refs and repo names go in.
+  const epics = (goal.epics ?? []).map(({ id, refs, stories }) => ({ id, refs: [...refs], stories: stories.map(({ id: sid, repo: r, ref }) => ({ id: sid, repo: r, ref })) }));
+  const covered = [...(goal.covered ?? [])];
+  // Intake names the Product repo `Product` (its source label); it is the one `product` here, so it counts once.
+  const repoName = (r) => (r === 'Product' ? 'product' : r);
+  const repos = new Set(['product', ...items.map((i) => i.repo), ...epics.flatMap((e) => e.stories.map((s) => s.repo))].filter(Boolean).map(repoName));
   const lanes = PROVISIONAL['resources.lanesPerRepo'];
   const task = (measure, status, extra) => (repo
     ? quantile(cal, ['build_task_prs', repo, measure], status, extra)
@@ -174,7 +183,12 @@ export function buildInputs({ goal, calibration = null, limits = null, proposals
   return {
     formulaVersion: FORMULA_VERSION,
     calibrationVersion: cal && cal.calibrationVersion !== undefined ? cal.calibrationVersion : NA,
-    goal: { source: goal.source, items },
+    goal: {
+      source: goal.source,
+      items,
+      epics: { value: epics, status: 'measured', source: LEDGER },
+      covered: { value: covered, status: 'measured', source: LEDGER },
+    },
     overrides,
     sizing: sizing(cal),
     durations: {

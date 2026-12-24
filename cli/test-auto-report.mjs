@@ -733,6 +733,21 @@ test('trust section: the live plan of the second run — every time shown, Autop
   assert.doesNotMatch(readView('page.css'), /no-cost/, 'no style of its own');
 });
 
+// EP-autopilot-run-S05 R10 (T04)
+test('trust section: the goal\'s epics and covered lists are not page inputs; the entries and counts are the same without them', () => {
+  const ledger = (value) => ({ value, status: 'measured', source: 'the Product\'s ledger' });
+  const lists = IN.buildInputs({ goal: { source: NINE, items: NINE_ITEMS, epics: [{ id: 'EP-a', refs: ['engine#730'], stories: [{ id: 'EP-a-S01', repo: 'site', ref: 'engine#730' }] }], covered: ['engine#730'] }, calibration: fixture('calibration.json') });
+  assert.deepEqual(lists.goal.epics.status, 'measured');
+  const bare = JSON.parse(JSON.stringify(lists));
+  bare.goal = { source: bare.goal.source, items: bare.goal.items };
+  const empty = { ...bare, goal: { ...bare.goal, epics: ledger([]), covered: ledger([]) } };
+  for (const i of [lists, empty]) {
+    assert.deepEqual(PG.inputEntries(i).map(([p]) => p), PG.inputEntries(bare).map(([p]) => p));
+    assert.ok(PG.inputEntries(i).every(([p]) => !p.startsWith('goal')));
+    assert.deepEqual(PG.sourceCounts(i), PG.sourceCounts(bare));
+  }
+});
+
 test('trust section: every input of the worked example has a plain name; one the table does not know shows its machine name', () => {
   const data = pageData();
   for (const [p] of PG.inputEntries(data.inputs)) assert.ok(PG.plainName(p), p);
