@@ -1,4 +1,6 @@
-// The Autopilot planning model (formulaVersion autopilot-model/1), for both tracks.
+// The Autopilot planning model (formulaVersion autopilot-model/2), for three tracks: classic, autopilot-build
+// and autopilot-full. autopilot-full is model v1's autopilot network, unchanged; autopilot-build is the same
+// network with no Shape activities (EP-autopilot-run-S05 R9, R10).
 //
 // Pure: it imports nothing, does no input or output, reads no clock, no locale and no random source,
 // and uses whole numbers only (minutes, tokens, per mille, micro-dollars), with every division rounded
@@ -11,7 +13,10 @@
 // k agents and per-repo lanes, F5 every k from 1 to kMax, F8 risk measures, F9 the Pareto set and the
 // fastest, cheapest and balanced scenarios.
 
-export const FORMULA_VERSION = 'autopilot-model/1';
+export const FORMULA_VERSION = 'autopilot-model/2';
+// The tracks, in the order they are computed. Scenario ids are <track>/<policy>/k<agents>.
+export const TRACKS = Object.freeze(['autopilot-build', 'autopilot-full', 'classic']);
+const isAutopilot = (track) => track !== 'classic';
 export const NA = 'not available';
 
 // Sizing table v1: the defaults when the inputs carry no calibrated sizing.
@@ -95,7 +100,8 @@ function network(inputs, wbs, track, pol, read) {
   const rework = R.rework || {};
   const acts = [];
   const add = (a) => { acts.push(a); return a.id; };
-  const auto = track === 'autopilot';
+  const auto = isAutopilot(track);
+  const shape = track !== 'autopilot-build'; // the Build-only track starts at the stories: no Shape activities
   const reworkOf = (step, tier) => {
     const base = read(rework[step], ['time', 'claude', 'openai', 'risk'], 0);
     return tier === 'sonnet' ? base * read(R.sonnetReworkFactor, ['time', 'claude', 'openai', 'risk'], 1) : base;
@@ -106,7 +112,7 @@ function network(inputs, wbs, track, pol, read) {
     return read(raw(all)[kind], ['time'], ZERO3);
   };
   const lastShape = {};
-  for (const e of wbs.epics) {
+  for (const e of shape ? wbs.epics : []) {
     let prev = null;
     for (const kind of STEPS[wbs.route]) {
       prev = add({ id: `${e.id}.${kind}`, kind: 'author', repo: 'product', agent: true, pred: prev ? [prev] : [],
@@ -119,11 +125,11 @@ function network(inputs, wbs, track, pol, read) {
   }
   const lastOfStory = [];
   for (const e of wbs.epics) for (const s of e.stories) {
-    let prev = lastShape[e.id];
+    let prev = lastShape[e.id] ?? null; // with no Shape before it, a story's first task has no predecessor
     for (let k = 1; k <= s.tasks; k++) {
       const tid = `${s.id}.T${k}`;
       const E = attempts(reworkOf('implement', pol.build) + (k === 1 ? reworkOf('tasks', pol.plan) : 0));
-      prev = add({ id: `${tid}.work`, kind: 'work', repo: s.repo, agent: true, pred: [prev],
+      prev = add({ id: `${tid}.work`, kind: 'work', repo: s.repo, agent: true, pred: prev ? [prev] : [],
         ...expectDur(read(D.taskWork, ['time'], ZERO3), E), E, cost: { task: { volume: T.perTaskPr, E } } });
       const rev = auto ? sum3(read(D.agentPrReview, ['time'], ZERO3), read(D.ci, ['time'], ZERO3)) : read(D.classicPrWait, ['time'], ZERO3);
       prev = add({ id: `${tid}.review`, kind: auto ? 'agent-review' : 'human-review', repo: null, agent: auto,
@@ -241,15 +247,16 @@ export function plan(inputs, calibration = null) {
   const repos = new Set(['product', ...wbs.epics.flatMap((e) => e.stories.map((s) => s.repo))]);
   const kMax = isNotAvailable(R.kMax) ? lanes * repos.size : raw(R.kMax);
   if (!wholeAtLeast1(kMax)) throw new Error('model: resources.kMax must be a whole number of at least 1');
-  const policies = { classic: [inputs.classicPolicy].filter(Boolean), autopilot: (inputs.policies || []).filter(Boolean) };
-  for (const track of ['autopilot', 'classic']) {
-    if (!policies[track].length) throw new Error(`model: the ${track} track needs at least one policy`);
+  // The Autopilot policies run on both Autopilot tracks.
+  const family = { classic: [inputs.classicPolicy].filter(Boolean), autopilot: (inputs.policies || []).filter(Boolean) };
+  for (const f of ['autopilot', 'classic']) {
+    if (!family[f].length) throw new Error(`model: the ${f} track needs at least one policy`);
   }
   const scenarios = [];
   const tracks = {};
-  for (const track of ['autopilot', 'classic']) {
+  for (const track of TRACKS) {
     const options = [];
-    for (const pol of policies[track]) {
+    for (const pol of family[isAutopilot(track) ? 'autopilot' : 'classic']) {
       const na = new Set();
       const read = reader(na);
       const acts = network(inputs, wbs, track, pol, read);
@@ -261,7 +268,7 @@ export function plan(inputs, calibration = null) {
       const P = inputs.prices || {};
       const vendor = (m) => (isNotAvailable(P[m]) ? null : raw(P[m]).vendor);
       let sameVendor = false;
-      if (track === 'autopilot') {
+      if (isAutopilot(track)) {
         if (vendor(pol.review) === null || vendor(pol.build) === null) na.add('risk');
         sameVendor = vendor(pol.review) !== null && vendor(pol.review) === vendor(pol.build);
       }
@@ -283,6 +290,9 @@ export function plan(inputs, calibration = null) {
         const limitOk = !na.has('limit') && pools.claude && hasTime && weekCap > 0 && fiveCap > 0;
         options.push({
           id: `${track}/${pol.id}/k${k}`, track, policy: pol.id, agents: k,
+          // R11: the Build track is an estimate while it is computed from guessed stories. No real story is read
+          // yet, so every autopilot-build scenario is one.
+          ...(track === 'autopilot-build' ? { estimate: true } : {}),
           timeMin,
           timeP90Min: hasTime && !na.has('p90') ? sch.makespan + fdiv(z.p90 * sigma6, 6000) : NA,
           costMicroUsd: { claude: pools.claude ? cost.claude : NA, openai: pools.openai ? cost.openai : NA, total },
@@ -290,7 +300,7 @@ export function plan(inputs, calibration = null) {
             ? { fiveHourPermille: fdiv(1000 * peakFiveHour(acts, sch.times, costOf), fiveCap), weekPermille: fdiv(1000 * cost.claude, weekCap) }
             : NA,
           ownerActionsPermille: na.has('owner') ? NA : ownerActs,
-          unreviewedMerges: track === 'autopilot' ? merges : 0,
+          unreviewedMerges: isAutopilot(track) ? merges : 0,
           riskScore: na.has('risk') ? NA : extraAttempts + (sameVendor ? merges * penalty : 0),
           hardStopAt: {
             timeMin: hasTime && !na.has('ceiling') ? fdiv(sch.makespan * ceil, 1000) : NA,

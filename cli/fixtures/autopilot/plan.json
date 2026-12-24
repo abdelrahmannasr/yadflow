@@ -70,9 +70,1566 @@
     "tasksPerStory": 2
   },
   "calibrationVersion": 1,
-  "formulaVersion": "autopilot-model/1",
+  "formulaVersion": "autopilot-model/2",
   "inputsSha": "e9c21d39cca697905087dc83f5fcd268330b7f3f71375e159764e474214347b9",
   "scenarios": [
+    {
+      "agents": 1,
+      "costMicroUsd": {
+        "claude": 156430305,
+        "openai": 0,
+        "total": 156430305
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 312860610,
+        "timeMin": 14340
+      },
+      "id": "autopilot-build/P1-frontier/k1",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 9522,
+      "timeMin": 7170,
+      "timeP90Min": 9628,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 2,
+      "costMicroUsd": {
+        "claude": 156430305,
+        "openai": 0,
+        "total": 156430305
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 312860610,
+        "timeMin": 10610
+      },
+      "id": "autopilot-build/P1-frontier/k2",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 9522,
+      "timeMin": 5305,
+      "timeP90Min": 7763,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 3,
+      "costMicroUsd": {
+        "claude": 156430305,
+        "openai": 0,
+        "total": 156430305
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 312860610,
+        "timeMin": 9360
+      },
+      "id": "autopilot-build/P1-frontier/k3",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 9522,
+      "timeMin": 4680,
+      "timeP90Min": 7138,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 4,
+      "costMicroUsd": {
+        "claude": 156430305,
+        "openai": 0,
+        "total": 156430305
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 312860610,
+        "timeMin": 9096
+      },
+      "id": "autopilot-build/P1-frontier/k4",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 9522,
+      "timeMin": 4548,
+      "timeP90Min": 7006,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 5,
+      "costMicroUsd": {
+        "claude": 156430305,
+        "openai": 0,
+        "total": 156430305
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 312860610,
+        "timeMin": 9096
+      },
+      "id": "autopilot-build/P1-frontier/k5",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 9522,
+      "timeMin": 4548,
+      "timeP90Min": 7006,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 6,
+      "costMicroUsd": {
+        "claude": 156430305,
+        "openai": 0,
+        "total": 156430305
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 312860610,
+        "timeMin": 9030
+      },
+      "id": "autopilot-build/P1-frontier/k6",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P1-frontier",
+      "riskScore": 9522,
+      "timeMin": 4515,
+      "timeP90Min": 6973,
+      "timeline": [
+        {
+          "critical": true,
+          "finish": 210,
+          "id": "E1-S1.T1.review",
+          "kind": "agent-review",
+          "start": 177
+        },
+        {
+          "critical": true,
+          "finish": 238,
+          "id": "E1-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 210
+        },
+        {
+          "critical": true,
+          "finish": 177,
+          "id": "E1-S1.T1.work",
+          "kind": "work",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 736,
+          "id": "E1-S1.T2.review",
+          "kind": "agent-review",
+          "start": 703
+        },
+        {
+          "critical": true,
+          "finish": 764,
+          "id": "E1-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 736
+        },
+        {
+          "critical": true,
+          "finish": 703,
+          "id": "E1-S1.T2.work",
+          "kind": "work",
+          "start": 531
+        },
+        {
+          "critical": true,
+          "finish": 210,
+          "id": "E1-S2.T1.review",
+          "kind": "agent-review",
+          "start": 177
+        },
+        {
+          "critical": true,
+          "finish": 238,
+          "id": "E1-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 210
+        },
+        {
+          "critical": true,
+          "finish": 177,
+          "id": "E1-S2.T1.work",
+          "kind": "work",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 736,
+          "id": "E1-S2.T2.review",
+          "kind": "agent-review",
+          "start": 703
+        },
+        {
+          "critical": true,
+          "finish": 764,
+          "id": "E1-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 736
+        },
+        {
+          "critical": true,
+          "finish": 703,
+          "id": "E1-S2.T2.work",
+          "kind": "work",
+          "start": 531
+        },
+        {
+          "critical": true,
+          "finish": 210,
+          "id": "E1-S3.T1.review",
+          "kind": "agent-review",
+          "start": 177
+        },
+        {
+          "critical": true,
+          "finish": 238,
+          "id": "E1-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 210
+        },
+        {
+          "critical": true,
+          "finish": 177,
+          "id": "E1-S3.T1.work",
+          "kind": "work",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 736,
+          "id": "E1-S3.T2.review",
+          "kind": "agent-review",
+          "start": 703
+        },
+        {
+          "critical": true,
+          "finish": 764,
+          "id": "E1-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 736
+        },
+        {
+          "critical": true,
+          "finish": 703,
+          "id": "E1-S3.T2.work",
+          "kind": "work",
+          "start": 531
+        },
+        {
+          "critical": true,
+          "finish": 387,
+          "id": "E1-S4.T1.review",
+          "kind": "agent-review",
+          "start": 354
+        },
+        {
+          "critical": true,
+          "finish": 415,
+          "id": "E1-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 387
+        },
+        {
+          "critical": true,
+          "finish": 354,
+          "id": "E1-S4.T1.work",
+          "kind": "work",
+          "start": 177
+        },
+        {
+          "critical": true,
+          "finish": 908,
+          "id": "E1-S4.T2.review",
+          "kind": "agent-review",
+          "start": 875
+        },
+        {
+          "critical": true,
+          "finish": 936,
+          "id": "E1-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 908
+        },
+        {
+          "critical": true,
+          "finish": 875,
+          "id": "E1-S4.T2.work",
+          "kind": "work",
+          "start": 703
+        },
+        {
+          "critical": true,
+          "finish": 387,
+          "id": "E1-S5.T1.review",
+          "kind": "agent-review",
+          "start": 354
+        },
+        {
+          "critical": true,
+          "finish": 415,
+          "id": "E1-S5.T1.stop",
+          "kind": "owner-stop",
+          "start": 387
+        },
+        {
+          "critical": true,
+          "finish": 354,
+          "id": "E1-S5.T1.work",
+          "kind": "work",
+          "start": 177
+        },
+        {
+          "critical": true,
+          "finish": 908,
+          "id": "E1-S5.T2.review",
+          "kind": "agent-review",
+          "start": 875
+        },
+        {
+          "critical": true,
+          "finish": 936,
+          "id": "E1-S5.T2.stop",
+          "kind": "owner-stop",
+          "start": 908
+        },
+        {
+          "critical": true,
+          "finish": 875,
+          "id": "E1-S5.T2.work",
+          "kind": "work",
+          "start": 703
+        },
+        {
+          "critical": true,
+          "finish": 387,
+          "id": "E2-S1.T1.review",
+          "kind": "agent-review",
+          "start": 354
+        },
+        {
+          "critical": true,
+          "finish": 415,
+          "id": "E2-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 387
+        },
+        {
+          "critical": true,
+          "finish": 354,
+          "id": "E2-S1.T1.work",
+          "kind": "work",
+          "start": 177
+        },
+        {
+          "critical": true,
+          "finish": 908,
+          "id": "E2-S1.T2.review",
+          "kind": "agent-review",
+          "start": 875
+        },
+        {
+          "critical": true,
+          "finish": 936,
+          "id": "E2-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 908
+        },
+        {
+          "critical": true,
+          "finish": 875,
+          "id": "E2-S1.T2.work",
+          "kind": "work",
+          "start": 703
+        },
+        {
+          "critical": true,
+          "finish": 564,
+          "id": "E2-S2.T1.review",
+          "kind": "agent-review",
+          "start": 531
+        },
+        {
+          "critical": true,
+          "finish": 592,
+          "id": "E2-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 564
+        },
+        {
+          "critical": true,
+          "finish": 531,
+          "id": "E2-S2.T1.work",
+          "kind": "work",
+          "start": 354
+        },
+        {
+          "critical": true,
+          "finish": 1080,
+          "id": "E2-S2.T2.review",
+          "kind": "agent-review",
+          "start": 1047
+        },
+        {
+          "critical": true,
+          "finish": 1108,
+          "id": "E2-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 1080
+        },
+        {
+          "critical": true,
+          "finish": 1047,
+          "id": "E2-S2.T2.work",
+          "kind": "work",
+          "start": 875
+        },
+        {
+          "critical": true,
+          "finish": 564,
+          "id": "E2-S3.T1.review",
+          "kind": "agent-review",
+          "start": 531
+        },
+        {
+          "critical": true,
+          "finish": 592,
+          "id": "E2-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 564
+        },
+        {
+          "critical": true,
+          "finish": 531,
+          "id": "E2-S3.T1.work",
+          "kind": "work",
+          "start": 354
+        },
+        {
+          "critical": true,
+          "finish": 1080,
+          "id": "E2-S3.T2.review",
+          "kind": "agent-review",
+          "start": 1047
+        },
+        {
+          "critical": true,
+          "finish": 1108,
+          "id": "E2-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 1080
+        },
+        {
+          "critical": true,
+          "finish": 1047,
+          "id": "E2-S3.T2.work",
+          "kind": "work",
+          "start": 875
+        },
+        {
+          "critical": true,
+          "finish": 564,
+          "id": "E2-S4.T1.review",
+          "kind": "agent-review",
+          "start": 531
+        },
+        {
+          "critical": true,
+          "finish": 592,
+          "id": "E2-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 564
+        },
+        {
+          "critical": true,
+          "finish": 531,
+          "id": "E2-S4.T1.work",
+          "kind": "work",
+          "start": 354
+        },
+        {
+          "critical": true,
+          "finish": 1080,
+          "id": "E2-S4.T2.review",
+          "kind": "agent-review",
+          "start": 1047
+        },
+        {
+          "critical": true,
+          "finish": 1108,
+          "id": "E2-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 1080
+        },
+        {
+          "critical": true,
+          "finish": 1047,
+          "id": "E2-S4.T2.work",
+          "kind": "work",
+          "start": 875
+        },
+        {
+          "critical": true,
+          "finish": 4515,
+          "id": "Z.deploy",
+          "kind": "owner-deploy",
+          "start": 1108
+        }
+      ],
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 1,
+      "costMicroUsd": {
+        "claude": 94305636,
+        "openai": 6885360,
+        "total": 101190996
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 202381992,
+        "timeMin": 14448
+      },
+      "id": "autopilot-build/P2-tiered/k1",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 7224,
+      "timeP90Min": 9683,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 2,
+      "costMicroUsd": {
+        "claude": 94305636,
+        "openai": 6885360,
+        "total": 101190996
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 202381992,
+        "timeMin": 10664
+      },
+      "id": "autopilot-build/P2-tiered/k2",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 5332,
+      "timeP90Min": 7791,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 3,
+      "costMicroUsd": {
+        "claude": 94305636,
+        "openai": 6885360,
+        "total": 101190996
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 202381992,
+        "timeMin": 9396
+      },
+      "id": "autopilot-build/P2-tiered/k3",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 4698,
+      "timeP90Min": 7157,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 4,
+      "costMicroUsd": {
+        "claude": 94305636,
+        "openai": 6885360,
+        "total": 101190996
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 202381992,
+        "timeMin": 9132
+      },
+      "id": "autopilot-build/P2-tiered/k4",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 4566,
+      "timeP90Min": 7025,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 5,
+      "costMicroUsd": {
+        "claude": 94305636,
+        "openai": 6885360,
+        "total": 101190996
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 202381992,
+        "timeMin": 9132
+      },
+      "id": "autopilot-build/P2-tiered/k5",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 4566,
+      "timeP90Min": 7025,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 6,
+      "costMicroUsd": {
+        "claude": 94305636,
+        "openai": 6885360,
+        "total": 101190996
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 202381992,
+        "timeMin": 9066
+      },
+      "id": "autopilot-build/P2-tiered/k6",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P2-tiered",
+      "riskScore": 837,
+      "timeMin": 4533,
+      "timeP90Min": 6992,
+      "timeline": [
+        {
+          "critical": true,
+          "finish": 213,
+          "id": "E1-S1.T1.review",
+          "kind": "agent-review",
+          "start": 180
+        },
+        {
+          "critical": true,
+          "finish": 241,
+          "id": "E1-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 213
+        },
+        {
+          "critical": true,
+          "finish": 180,
+          "id": "E1-S1.T1.work",
+          "kind": "work",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 748,
+          "id": "E1-S1.T2.review",
+          "kind": "agent-review",
+          "start": 715
+        },
+        {
+          "critical": true,
+          "finish": 776,
+          "id": "E1-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 748
+        },
+        {
+          "critical": true,
+          "finish": 715,
+          "id": "E1-S1.T2.work",
+          "kind": "work",
+          "start": 540
+        },
+        {
+          "critical": true,
+          "finish": 213,
+          "id": "E1-S2.T1.review",
+          "kind": "agent-review",
+          "start": 180
+        },
+        {
+          "critical": true,
+          "finish": 241,
+          "id": "E1-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 213
+        },
+        {
+          "critical": true,
+          "finish": 180,
+          "id": "E1-S2.T1.work",
+          "kind": "work",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 748,
+          "id": "E1-S2.T2.review",
+          "kind": "agent-review",
+          "start": 715
+        },
+        {
+          "critical": true,
+          "finish": 776,
+          "id": "E1-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 748
+        },
+        {
+          "critical": true,
+          "finish": 715,
+          "id": "E1-S2.T2.work",
+          "kind": "work",
+          "start": 540
+        },
+        {
+          "critical": true,
+          "finish": 213,
+          "id": "E1-S3.T1.review",
+          "kind": "agent-review",
+          "start": 180
+        },
+        {
+          "critical": true,
+          "finish": 241,
+          "id": "E1-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 213
+        },
+        {
+          "critical": true,
+          "finish": 180,
+          "id": "E1-S3.T1.work",
+          "kind": "work",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 748,
+          "id": "E1-S3.T2.review",
+          "kind": "agent-review",
+          "start": 715
+        },
+        {
+          "critical": true,
+          "finish": 776,
+          "id": "E1-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 748
+        },
+        {
+          "critical": true,
+          "finish": 715,
+          "id": "E1-S3.T2.work",
+          "kind": "work",
+          "start": 540
+        },
+        {
+          "critical": true,
+          "finish": 393,
+          "id": "E1-S4.T1.review",
+          "kind": "agent-review",
+          "start": 360
+        },
+        {
+          "critical": true,
+          "finish": 421,
+          "id": "E1-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 393
+        },
+        {
+          "critical": true,
+          "finish": 360,
+          "id": "E1-S4.T1.work",
+          "kind": "work",
+          "start": 180
+        },
+        {
+          "critical": true,
+          "finish": 923,
+          "id": "E1-S4.T2.review",
+          "kind": "agent-review",
+          "start": 890
+        },
+        {
+          "critical": true,
+          "finish": 951,
+          "id": "E1-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 923
+        },
+        {
+          "critical": true,
+          "finish": 890,
+          "id": "E1-S4.T2.work",
+          "kind": "work",
+          "start": 715
+        },
+        {
+          "critical": true,
+          "finish": 393,
+          "id": "E1-S5.T1.review",
+          "kind": "agent-review",
+          "start": 360
+        },
+        {
+          "critical": true,
+          "finish": 421,
+          "id": "E1-S5.T1.stop",
+          "kind": "owner-stop",
+          "start": 393
+        },
+        {
+          "critical": true,
+          "finish": 360,
+          "id": "E1-S5.T1.work",
+          "kind": "work",
+          "start": 180
+        },
+        {
+          "critical": true,
+          "finish": 923,
+          "id": "E1-S5.T2.review",
+          "kind": "agent-review",
+          "start": 890
+        },
+        {
+          "critical": true,
+          "finish": 951,
+          "id": "E1-S5.T2.stop",
+          "kind": "owner-stop",
+          "start": 923
+        },
+        {
+          "critical": true,
+          "finish": 890,
+          "id": "E1-S5.T2.work",
+          "kind": "work",
+          "start": 715
+        },
+        {
+          "critical": true,
+          "finish": 393,
+          "id": "E2-S1.T1.review",
+          "kind": "agent-review",
+          "start": 360
+        },
+        {
+          "critical": true,
+          "finish": 421,
+          "id": "E2-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 393
+        },
+        {
+          "critical": true,
+          "finish": 360,
+          "id": "E2-S1.T1.work",
+          "kind": "work",
+          "start": 180
+        },
+        {
+          "critical": true,
+          "finish": 923,
+          "id": "E2-S1.T2.review",
+          "kind": "agent-review",
+          "start": 890
+        },
+        {
+          "critical": true,
+          "finish": 951,
+          "id": "E2-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 923
+        },
+        {
+          "critical": true,
+          "finish": 890,
+          "id": "E2-S1.T2.work",
+          "kind": "work",
+          "start": 715
+        },
+        {
+          "critical": true,
+          "finish": 573,
+          "id": "E2-S2.T1.review",
+          "kind": "agent-review",
+          "start": 540
+        },
+        {
+          "critical": true,
+          "finish": 601,
+          "id": "E2-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 573
+        },
+        {
+          "critical": true,
+          "finish": 540,
+          "id": "E2-S2.T1.work",
+          "kind": "work",
+          "start": 360
+        },
+        {
+          "critical": true,
+          "finish": 1098,
+          "id": "E2-S2.T2.review",
+          "kind": "agent-review",
+          "start": 1065
+        },
+        {
+          "critical": true,
+          "finish": 1126,
+          "id": "E2-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 1098
+        },
+        {
+          "critical": true,
+          "finish": 1065,
+          "id": "E2-S2.T2.work",
+          "kind": "work",
+          "start": 890
+        },
+        {
+          "critical": true,
+          "finish": 573,
+          "id": "E2-S3.T1.review",
+          "kind": "agent-review",
+          "start": 540
+        },
+        {
+          "critical": true,
+          "finish": 601,
+          "id": "E2-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 573
+        },
+        {
+          "critical": true,
+          "finish": 540,
+          "id": "E2-S3.T1.work",
+          "kind": "work",
+          "start": 360
+        },
+        {
+          "critical": true,
+          "finish": 1098,
+          "id": "E2-S3.T2.review",
+          "kind": "agent-review",
+          "start": 1065
+        },
+        {
+          "critical": true,
+          "finish": 1126,
+          "id": "E2-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 1098
+        },
+        {
+          "critical": true,
+          "finish": 1065,
+          "id": "E2-S3.T2.work",
+          "kind": "work",
+          "start": 890
+        },
+        {
+          "critical": true,
+          "finish": 573,
+          "id": "E2-S4.T1.review",
+          "kind": "agent-review",
+          "start": 540
+        },
+        {
+          "critical": true,
+          "finish": 601,
+          "id": "E2-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 573
+        },
+        {
+          "critical": true,
+          "finish": 540,
+          "id": "E2-S4.T1.work",
+          "kind": "work",
+          "start": 360
+        },
+        {
+          "critical": true,
+          "finish": 1098,
+          "id": "E2-S4.T2.review",
+          "kind": "agent-review",
+          "start": 1065
+        },
+        {
+          "critical": true,
+          "finish": 1126,
+          "id": "E2-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 1098
+        },
+        {
+          "critical": true,
+          "finish": 1065,
+          "id": "E2-S4.T2.work",
+          "kind": "work",
+          "start": 890
+        },
+        {
+          "critical": true,
+          "finish": 4533,
+          "id": "Z.deploy",
+          "kind": "owner-deploy",
+          "start": 1126
+        }
+      ],
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 1,
+      "costMicroUsd": {
+        "claude": 73548000,
+        "openai": 6885360,
+        "total": 80433360
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 160866720,
+        "timeMin": 14538
+      },
+      "id": "autopilot-build/P3-lean/k1",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 7269,
+      "timeP90Min": 9728,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 2,
+      "costMicroUsd": {
+        "claude": 73548000,
+        "openai": 6885360,
+        "total": 80433360
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 160866720,
+        "timeMin": 10714
+      },
+      "id": "autopilot-build/P3-lean/k2",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 5357,
+      "timeP90Min": 7816,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 3,
+      "costMicroUsd": {
+        "claude": 73548000,
+        "openai": 6885360,
+        "total": 80433360
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 160866720,
+        "timeMin": 9426
+      },
+      "id": "autopilot-build/P3-lean/k3",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 4713,
+      "timeP90Min": 7172,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 4,
+      "costMicroUsd": {
+        "claude": 73548000,
+        "openai": 6885360,
+        "total": 80433360
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 160866720,
+        "timeMin": 9162
+      },
+      "id": "autopilot-build/P3-lean/k4",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 4581,
+      "timeP90Min": 7040,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 5,
+      "costMicroUsd": {
+        "claude": 73548000,
+        "openai": 6885360,
+        "total": 80433360
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 160866720,
+        "timeMin": 9162
+      },
+      "id": "autopilot-build/P3-lean/k5",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 4581,
+      "timeP90Min": 7040,
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
+    {
+      "agents": 6,
+      "costMicroUsd": {
+        "claude": 73548000,
+        "openai": 6885360,
+        "total": 80433360
+      },
+      "estimate": true,
+      "hardStopAt": {
+        "costMicroUsd": 160866720,
+        "timeMin": 9096
+      },
+      "id": "autopilot-build/P3-lean/k6",
+      "limitShare": "not available",
+      "ownerActionsPermille": 4600,
+      "policy": "P3-lean",
+      "riskScore": 1098,
+      "timeMin": 4548,
+      "timeP90Min": 7007,
+      "timeline": [
+        {
+          "critical": true,
+          "finish": 218,
+          "id": "E1-S1.T1.review",
+          "kind": "agent-review",
+          "start": 185
+        },
+        {
+          "critical": true,
+          "finish": 246,
+          "id": "E1-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 218
+        },
+        {
+          "critical": true,
+          "finish": 185,
+          "id": "E1-S1.T1.work",
+          "kind": "work",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 763,
+          "id": "E1-S1.T2.review",
+          "kind": "agent-review",
+          "start": 730
+        },
+        {
+          "critical": true,
+          "finish": 791,
+          "id": "E1-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 763
+        },
+        {
+          "critical": true,
+          "finish": 730,
+          "id": "E1-S1.T2.work",
+          "kind": "work",
+          "start": 555
+        },
+        {
+          "critical": true,
+          "finish": 218,
+          "id": "E1-S2.T1.review",
+          "kind": "agent-review",
+          "start": 185
+        },
+        {
+          "critical": true,
+          "finish": 246,
+          "id": "E1-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 218
+        },
+        {
+          "critical": true,
+          "finish": 185,
+          "id": "E1-S2.T1.work",
+          "kind": "work",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 763,
+          "id": "E1-S2.T2.review",
+          "kind": "agent-review",
+          "start": 730
+        },
+        {
+          "critical": true,
+          "finish": 791,
+          "id": "E1-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 763
+        },
+        {
+          "critical": true,
+          "finish": 730,
+          "id": "E1-S2.T2.work",
+          "kind": "work",
+          "start": 555
+        },
+        {
+          "critical": true,
+          "finish": 218,
+          "id": "E1-S3.T1.review",
+          "kind": "agent-review",
+          "start": 185
+        },
+        {
+          "critical": true,
+          "finish": 246,
+          "id": "E1-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 218
+        },
+        {
+          "critical": true,
+          "finish": 185,
+          "id": "E1-S3.T1.work",
+          "kind": "work",
+          "start": 0
+        },
+        {
+          "critical": true,
+          "finish": 763,
+          "id": "E1-S3.T2.review",
+          "kind": "agent-review",
+          "start": 730
+        },
+        {
+          "critical": true,
+          "finish": 791,
+          "id": "E1-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 763
+        },
+        {
+          "critical": true,
+          "finish": 730,
+          "id": "E1-S3.T2.work",
+          "kind": "work",
+          "start": 555
+        },
+        {
+          "critical": true,
+          "finish": 403,
+          "id": "E1-S4.T1.review",
+          "kind": "agent-review",
+          "start": 370
+        },
+        {
+          "critical": true,
+          "finish": 431,
+          "id": "E1-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 403
+        },
+        {
+          "critical": true,
+          "finish": 370,
+          "id": "E1-S4.T1.work",
+          "kind": "work",
+          "start": 185
+        },
+        {
+          "critical": true,
+          "finish": 938,
+          "id": "E1-S4.T2.review",
+          "kind": "agent-review",
+          "start": 905
+        },
+        {
+          "critical": true,
+          "finish": 966,
+          "id": "E1-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 938
+        },
+        {
+          "critical": true,
+          "finish": 905,
+          "id": "E1-S4.T2.work",
+          "kind": "work",
+          "start": 730
+        },
+        {
+          "critical": true,
+          "finish": 403,
+          "id": "E1-S5.T1.review",
+          "kind": "agent-review",
+          "start": 370
+        },
+        {
+          "critical": true,
+          "finish": 431,
+          "id": "E1-S5.T1.stop",
+          "kind": "owner-stop",
+          "start": 403
+        },
+        {
+          "critical": true,
+          "finish": 370,
+          "id": "E1-S5.T1.work",
+          "kind": "work",
+          "start": 185
+        },
+        {
+          "critical": true,
+          "finish": 938,
+          "id": "E1-S5.T2.review",
+          "kind": "agent-review",
+          "start": 905
+        },
+        {
+          "critical": true,
+          "finish": 966,
+          "id": "E1-S5.T2.stop",
+          "kind": "owner-stop",
+          "start": 938
+        },
+        {
+          "critical": true,
+          "finish": 905,
+          "id": "E1-S5.T2.work",
+          "kind": "work",
+          "start": 730
+        },
+        {
+          "critical": true,
+          "finish": 403,
+          "id": "E2-S1.T1.review",
+          "kind": "agent-review",
+          "start": 370
+        },
+        {
+          "critical": true,
+          "finish": 431,
+          "id": "E2-S1.T1.stop",
+          "kind": "owner-stop",
+          "start": 403
+        },
+        {
+          "critical": true,
+          "finish": 370,
+          "id": "E2-S1.T1.work",
+          "kind": "work",
+          "start": 185
+        },
+        {
+          "critical": true,
+          "finish": 938,
+          "id": "E2-S1.T2.review",
+          "kind": "agent-review",
+          "start": 905
+        },
+        {
+          "critical": true,
+          "finish": 966,
+          "id": "E2-S1.T2.stop",
+          "kind": "owner-stop",
+          "start": 938
+        },
+        {
+          "critical": true,
+          "finish": 905,
+          "id": "E2-S1.T2.work",
+          "kind": "work",
+          "start": 730
+        },
+        {
+          "critical": true,
+          "finish": 588,
+          "id": "E2-S2.T1.review",
+          "kind": "agent-review",
+          "start": 555
+        },
+        {
+          "critical": true,
+          "finish": 616,
+          "id": "E2-S2.T1.stop",
+          "kind": "owner-stop",
+          "start": 588
+        },
+        {
+          "critical": true,
+          "finish": 555,
+          "id": "E2-S2.T1.work",
+          "kind": "work",
+          "start": 370
+        },
+        {
+          "critical": true,
+          "finish": 1113,
+          "id": "E2-S2.T2.review",
+          "kind": "agent-review",
+          "start": 1080
+        },
+        {
+          "critical": true,
+          "finish": 1141,
+          "id": "E2-S2.T2.stop",
+          "kind": "owner-stop",
+          "start": 1113
+        },
+        {
+          "critical": true,
+          "finish": 1080,
+          "id": "E2-S2.T2.work",
+          "kind": "work",
+          "start": 905
+        },
+        {
+          "critical": true,
+          "finish": 588,
+          "id": "E2-S3.T1.review",
+          "kind": "agent-review",
+          "start": 555
+        },
+        {
+          "critical": true,
+          "finish": 616,
+          "id": "E2-S3.T1.stop",
+          "kind": "owner-stop",
+          "start": 588
+        },
+        {
+          "critical": true,
+          "finish": 555,
+          "id": "E2-S3.T1.work",
+          "kind": "work",
+          "start": 370
+        },
+        {
+          "critical": true,
+          "finish": 1113,
+          "id": "E2-S3.T2.review",
+          "kind": "agent-review",
+          "start": 1080
+        },
+        {
+          "critical": true,
+          "finish": 1141,
+          "id": "E2-S3.T2.stop",
+          "kind": "owner-stop",
+          "start": 1113
+        },
+        {
+          "critical": true,
+          "finish": 1080,
+          "id": "E2-S3.T2.work",
+          "kind": "work",
+          "start": 905
+        },
+        {
+          "critical": true,
+          "finish": 588,
+          "id": "E2-S4.T1.review",
+          "kind": "agent-review",
+          "start": 555
+        },
+        {
+          "critical": true,
+          "finish": 616,
+          "id": "E2-S4.T1.stop",
+          "kind": "owner-stop",
+          "start": 588
+        },
+        {
+          "critical": true,
+          "finish": 555,
+          "id": "E2-S4.T1.work",
+          "kind": "work",
+          "start": 370
+        },
+        {
+          "critical": true,
+          "finish": 1113,
+          "id": "E2-S4.T2.review",
+          "kind": "agent-review",
+          "start": 1080
+        },
+        {
+          "critical": true,
+          "finish": 1141,
+          "id": "E2-S4.T2.stop",
+          "kind": "owner-stop",
+          "start": 1113
+        },
+        {
+          "critical": true,
+          "finish": 1080,
+          "id": "E2-S4.T2.work",
+          "kind": "work",
+          "start": 905
+        },
+        {
+          "critical": true,
+          "finish": 4548,
+          "id": "Z.deploy",
+          "kind": "owner-deploy",
+          "start": 1141
+        }
+      ],
+      "track": "autopilot-build",
+      "unreviewedMerges": 18
+    },
     {
       "agents": 1,
       "costMicroUsd": {
@@ -84,14 +1641,14 @@
         "costMicroUsd": 380598578,
         "timeMin": 14724
       },
-      "id": "autopilot/P1-frontier/k1",
+      "id": "autopilot-full/P1-frontier/k1",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
       "riskScore": 11522,
       "timeMin": 7362,
       "timeP90Min": 9821,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -105,14 +1662,14 @@
         "costMicroUsd": 380598578,
         "timeMin": 10802
       },
-      "id": "autopilot/P1-frontier/k2",
+      "id": "autopilot-full/P1-frontier/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
       "riskScore": 11522,
       "timeMin": 5401,
       "timeP90Min": 7860,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -126,14 +1683,14 @@
         "costMicroUsd": 380598578,
         "timeMin": 9552
       },
-      "id": "autopilot/P1-frontier/k3",
+      "id": "autopilot-full/P1-frontier/k3",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
       "riskScore": 11522,
       "timeMin": 4776,
       "timeP90Min": 7235,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -147,14 +1704,14 @@
         "costMicroUsd": 380598578,
         "timeMin": 9288
       },
-      "id": "autopilot/P1-frontier/k4",
+      "id": "autopilot-full/P1-frontier/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
       "riskScore": 11522,
       "timeMin": 4644,
       "timeP90Min": 7103,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -168,14 +1725,14 @@
         "costMicroUsd": 380598578,
         "timeMin": 9288
       },
-      "id": "autopilot/P1-frontier/k5",
+      "id": "autopilot-full/P1-frontier/k5",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
       "riskScore": 11522,
       "timeMin": 4644,
       "timeP90Min": 7103,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -189,7 +1746,7 @@
         "costMicroUsd": 380598578,
         "timeMin": 9222
       },
-      "id": "autopilot/P1-frontier/k6",
+      "id": "autopilot-full/P1-frontier/k6",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
@@ -639,7 +2196,7 @@
           "start": 1204
         }
       ],
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -653,14 +2210,14 @@
         "costMicroUsd": 267059800,
         "timeMin": 14832
       },
-      "id": "autopilot/P2-tiered/k1",
+      "id": "autopilot-full/P2-tiered/k1",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
       "timeMin": 7416,
       "timeP90Min": 9875,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -674,14 +2231,14 @@
         "costMicroUsd": 267059800,
         "timeMin": 10856
       },
-      "id": "autopilot/P2-tiered/k2",
+      "id": "autopilot-full/P2-tiered/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
       "timeMin": 5428,
       "timeP90Min": 7887,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -695,14 +2252,14 @@
         "costMicroUsd": 267059800,
         "timeMin": 9588
       },
-      "id": "autopilot/P2-tiered/k3",
+      "id": "autopilot-full/P2-tiered/k3",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
       "timeMin": 4794,
       "timeP90Min": 7253,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -716,14 +2273,14 @@
         "costMicroUsd": 267059800,
         "timeMin": 9324
       },
-      "id": "autopilot/P2-tiered/k4",
+      "id": "autopilot-full/P2-tiered/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
       "timeMin": 4662,
       "timeP90Min": 7121,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -737,14 +2294,14 @@
         "costMicroUsd": 267059800,
         "timeMin": 9324
       },
-      "id": "autopilot/P2-tiered/k5",
+      "id": "autopilot-full/P2-tiered/k5",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
       "timeMin": 4662,
       "timeP90Min": 7121,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -758,7 +2315,7 @@
         "costMicroUsd": 267059800,
         "timeMin": 9258
       },
-      "id": "autopilot/P2-tiered/k6",
+      "id": "autopilot-full/P2-tiered/k6",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
@@ -1208,7 +2765,7 @@
           "start": 1222
         }
       ],
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -1222,14 +2779,14 @@
         "costMicroUsd": 194735704,
         "timeMin": 14922
       },
-      "id": "autopilot/P3-lean/k1",
+      "id": "autopilot-full/P3-lean/k1",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
       "timeMin": 7461,
       "timeP90Min": 9920,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -1243,14 +2800,14 @@
         "costMicroUsd": 194735704,
         "timeMin": 10906
       },
-      "id": "autopilot/P3-lean/k2",
+      "id": "autopilot-full/P3-lean/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
       "timeMin": 5453,
       "timeP90Min": 7912,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -1264,14 +2821,14 @@
         "costMicroUsd": 194735704,
         "timeMin": 9618
       },
-      "id": "autopilot/P3-lean/k3",
+      "id": "autopilot-full/P3-lean/k3",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
       "timeMin": 4809,
       "timeP90Min": 7268,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -1285,14 +2842,14 @@
         "costMicroUsd": 194735704,
         "timeMin": 9354
       },
-      "id": "autopilot/P3-lean/k4",
+      "id": "autopilot-full/P3-lean/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
       "timeMin": 4677,
       "timeP90Min": 7136,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -1306,14 +2863,14 @@
         "costMicroUsd": 194735704,
         "timeMin": 9354
       },
-      "id": "autopilot/P3-lean/k5",
+      "id": "autopilot-full/P3-lean/k5",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
       "timeMin": 4677,
       "timeP90Min": 7136,
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -1327,7 +2884,7 @@
         "costMicroUsd": 194735704,
         "timeMin": 9288
       },
-      "id": "autopilot/P3-lean/k6",
+      "id": "autopilot-full/P3-lean/k6",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
@@ -1777,7 +3334,7 @@
           "start": 1237
         }
       ],
-      "track": "autopilot",
+      "track": "autopilot-full",
       "unreviewedMerges": 22
     },
     {
@@ -2225,14 +3782,24 @@
     }
   ],
   "tracks": {
-    "autopilot": {
-      "balanced": "autopilot/P2-tiered/k6",
-      "cheapest": "autopilot/P3-lean/k6",
-      "fastest": "autopilot/P1-frontier/k6",
+    "autopilot-build": {
+      "balanced": "autopilot-build/P2-tiered/k6",
+      "cheapest": "autopilot-build/P3-lean/k6",
+      "fastest": "autopilot-build/P1-frontier/k6",
       "pareto": [
-        "autopilot/P1-frontier/k6",
-        "autopilot/P2-tiered/k6",
-        "autopilot/P3-lean/k6"
+        "autopilot-build/P1-frontier/k6",
+        "autopilot-build/P2-tiered/k6",
+        "autopilot-build/P3-lean/k6"
+      ]
+    },
+    "autopilot-full": {
+      "balanced": "autopilot-full/P2-tiered/k6",
+      "cheapest": "autopilot-full/P3-lean/k6",
+      "fastest": "autopilot-full/P1-frontier/k6",
+      "pareto": [
+        "autopilot-full/P1-frontier/k6",
+        "autopilot-full/P2-tiered/k6",
+        "autopilot-full/P3-lean/k6"
       ]
     },
     "classic": {
