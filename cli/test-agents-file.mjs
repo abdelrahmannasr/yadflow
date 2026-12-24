@@ -2167,16 +2167,20 @@ test('R2: yad report reads --confirm as before: one value, two values (the last)
     assert.match(empty.stderr + empty.stdout, /--confirm expects a value/);
     const none = run('--post');
     assert.match(none.stderr + none.stdout, /--post needs --confirm/);
-    // The last value is the one checked: a matching value first and a wrong one last is refused, nothing posted.
-    const posted = [];
-    const seams = { searcher: () => ({ ok: true, matches: [] }), interactive: false, opener: () => {}, authed: () => true, toolAuthed: () => true, filer: (p, repo, payload) => { posted.push(payload); return { ok: true, url: 'https://github.com/x/y/issues/9' }; } };
-    const preview = await runReport(D, { ...seams, message: 'an idea', kind: 'enhancement', argv: ['report', '-m', 'an idea', '--kind', 'enhancement', '--json'] });
-    const argv = ['report', '-m', 'an idea', '--kind', 'enhancement', '--post', '--confirm', preview.confirm, '--confirm', '0'.repeat(64)];
-    const wrongLast = await runReport(D, { ...seams, message: 'an idea', kind: 'enhancement', post: true, confirm: lastOf([preview.confirm, '0'.repeat(64)]), argv });
-    assert.equal(wrongLast.refused, 'confirm-mismatch');
-    assert.equal(posted.length, 0);
-    const rightLast = await runReport(D, { ...seams, message: 'an idea', kind: 'enhancement', post: true, confirm: lastOf(['0'.repeat(64), preview.confirm]), argv });
-    assert.equal(rightLast.filed, true);
+    // The CLI checks the LAST value. With no gh and no browser opener on PATH, a matching value hands back the
+    // prefilled link (nothing posted, nothing opened), and a wrong one is refused.
+    const bare = path.join(D, 'empty-path');
+    fs.mkdirSync(bare);
+    const cli = (...args) => spawnSync(process.execPath, [yadBin, 'report', '-m', 'an idea', '--kind', 'enhancement', ...args, '--json'],
+      { cwd: D, encoding: 'utf8', env: { HOME: D, PATH: bare, SDLC_NONINTERACTIVE: '1' } });
+    const { confirm } = JSON.parse(cli().stdout);
+    const rightLast = cli('--post', '--confirm', '0'.repeat(64), '--confirm', confirm);
+    assert.equal(rightLast.status, 0, rightLast.stderr);
+    assert.equal(JSON.parse(rightLast.stdout).filed, false);
+    assert.equal(JSON.parse(rightLast.stdout).refused, undefined, 'the last value matched');
+    const wrongLast = cli('--post', '--confirm', confirm, '--confirm', '0'.repeat(64));
+    assert.equal(wrongLast.status, 1);
+    assert.equal(JSON.parse(wrongLast.stdout).refused, 'confirm-mismatch');
   // A refusal sets process.exitCode, as the CLI needs; the test resets it, as the report tests above do.
   } finally { fs.rmSync(D, { recursive: true, force: true }); process.exitCode = 0; }
 });
