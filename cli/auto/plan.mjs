@@ -9,7 +9,7 @@ import { refuse, emitJSON, log, c, warn, readJSON, readPlainFile, run, forTermin
 import { productConfigPath } from '../manifest.mjs';
 import { actorName } from '../platform.mjs';
 import { plan as runModel, stableStringify, sha256, NA } from './model.mjs';
-import { readGoal, intakeLine } from './intake.mjs';
+import { readGoal, intakeLine, itemAuthors } from './intake.mjs';
 import { buildInputs, readPlanLimits, checkProposals, unknownAccepts } from './inputs.mjs';
 import { goalIdOk, recordDir, pagePath, writePlanRecord, writeDecision, readPlanRecord, readRunLog } from './record.mjs';
 import { CHECK_IDS } from './stops.mjs';
@@ -19,7 +19,26 @@ import { stopState } from './lock.mjs';
 import path from 'node:path';
 
 export const TRACKS = Object.freeze(['autopilot', 'classic']);
+export const SCOPES = Object.freeze(['build', 'full']);
 const PICKS = Object.freeze(['fastest', 'cheapest', 'balanced']);
+export const CHOOSE_USAGE = 'yad auto choose <goal-id> --track autopilot|classic [--scope build|full] [--scenario <id>] [--confirm <ref>…]';
+
+// The bridge while the tracks are renamed (EP-autopilot-run-S05 R16a; T09 removes it here). A v2 plan has the
+// tracks autopilot-build, autopilot-full and classic; a v1 plan has autopilot and classic. `trackOf` reads a track
+// by its key, and an `autopilot-…` key falls back to v1's `autopilot`.
+export function trackOf(plan, key) {
+  const tracks = plan?.tracks;
+  if (!tracks || typeof tracks !== 'object') return null;
+  if (Object.hasOwn(tracks, key)) return tracks[key];
+  return typeof key === 'string' && key.startsWith('autopilot-') && Object.hasOwn(tracks, 'autopilot') ? tracks.autopilot : null;
+}
+// The run track of a choice: autopilot-<scope> for --track autopilot, classic for --track classic.
+const runTrackOf = (track, scope) => (track === 'autopilot' ? `autopilot-${scope}` : 'classic');
+
+// A ref the --confirm hint can print bare: a repo label, `#` and a number, or an epic: goal's story ref. Every other
+// ref is quoted for the shell (a Product ref `#12` would start a comment; a tampered inputs.json could hold anything).
+const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._-]*(#[1-9][0-9]*|(@[A-Za-z0-9][A-Za-z0-9._-]*)?)$/;
+export const shellRef = (ref) => (SAFE_REF.test(ref) ? ref : `'${String(ref).replace(/'/g, "'\\''")}'`);
 
 // ---- formatting (the report page's rules, in whole numbers) -------------------------------------------------
 const group = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -155,10 +174,11 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
     ...(stopped === undefined ? {} : { stopped }),
   };
   if (json) { emitJSON({ ok: true, ...answer, warnings }); return answer; }
-  const by = (t) => result.scenarios.find((s) => s.id === result.tracks[t]?.balanced);
+  const by = (t) => result.scenarios.find((s) => s.id === trackOf(result, t)?.balanced);
   const stories = result.breakdown.epics.reduce((n, e) => n + e.stories.length, 0);
   log(`${c.green('✓')} planned ${goalId}: ${read.items.length} items → ${result.breakdown.epics.length} epics, ${stories} stories`);
-  log(`  Autopilot balanced ${by('autopilot') ? line(by('autopilot')) : NA}`);
+  // The run track (R16a): autopilot-build, or v1's autopilot through the bridge.
+  log(`  Autopilot balanced ${by('autopilot-build') ? line(by('autopilot-build')) : NA}`);
   log(`  Classic ${by('classic') ? line(by('classic')) : NA}`);
   if (answer.report) log(`  report: ${answer.report}`);
   log(`  next: yad auto choose ${goalId} --track autopilot|classic (you run it)`);
@@ -167,42 +187,105 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
   return answer;
 }
 
-// `yad auto choose <goal-id> --track autopilot|classic [--scenario <id>]` — the person's act.
+// A refusal whose terminal line starts with ✗ (the ui-design lines); its JSON `error` and `message` carry no ✗.
+function refuseLine(code, message, hint, extra, json) {
+  if (json) return refuse(message, hint, { code, json, message, ...extra });
+  process.exitCode = 1;
+  log(c.red(`✗ ${message}`));
+  if (hint) log(c.yellow(`  → ${hint}`));
+  return undefined;
+}
+
+// The goal's items as `plan` froze them in inputs.json (`goal.source`, `goal.items`), or null when they cannot be
+// read: no inputs.json, or no list of items that each have a ref (Owner decision 24). An empty list is not usable.
+function goalOfInputs(inputs) {
+  const g = inputs?.goal;
+  if (!g || typeof g !== 'object' || !Array.isArray(g.items) || !g.items.length) return null;
+  if (!g.items.every((i) => i && typeof i === 'object' && typeof i.ref === 'string' && i.ref)) return null;
+  return { source: g.source, items: g.items };
+}
+
+// `yad auto choose <goal-id> --track autopilot|classic [--scope build|full] [--scenario <id>] [--confirm <ref>…]` —
+// the person's act. The checks run in R6's order, and every refusal comes before the write.
+// `scope`: undefined when --scope was not given (an empty value is given). `confirm`: the --confirm refs.
 // `stopped`: stopState(root) (S07), or undefined before it is asked. `now` and `runner` are for tests.
-export function runChoose(root, goalId, { track, scenario, json = false, env = process.env, runner = run, now = Date.now(), stopped } = {}) {
-  const usage = 'usage: yad auto choose <goal-id> --track autopilot|classic [--scenario <id>]';
+export function runChoose(root, goalId, { track, scope, confirm = [], scenario, json = false, env = process.env, runner = run, now = Date.now(), stopped } = {}) {
+  const usage = `usage: ${CHOOSE_USAGE}`;
+  // 1. The goal id, --scenario with no value, and --track.
   if (typeof goalId !== 'string' || !goalId) return refuse('yad auto choose: name the goal id', usage, { code: null, json });
   if (scenario === '' || scenario === true) return refuse('yad auto choose: --scenario needs an id', 'name one the plan names: its fastest, cheapest or balanced scenario (`yad auto status` shows the plan)', { code: null, json });
   if (!TRACKS.includes(track)) return refuse(`yad auto choose: --track must be autopilot or classic${track ? ` (got ${forTerminal(track)})` : ''}`, usage, { code: null, json });
+  // 2. The mode (R1): named for autopilot, never guessed; classic has none.
+  const modes = '--scope build (you shape, agents build) or --scope full (agents do both)';
+  if (track === 'classic' && scope !== undefined) return refuseLine('YAD-AUTO-SCOPE', '--scope is for --track autopilot; classic has no mode', usage, { scope: typeof scope === 'string' ? forTerminal(scope) : null }, json);
+  if (track === 'autopilot' && scope === undefined) return refuseLine('YAD-AUTO-SCOPE', `say which mode: ${modes}`, null, { scope: null }, json);
+  if (track === 'autopilot' && !SCOPES.includes(scope)) {
+    const got = typeof scope === 'string' && scope ? forTerminal(scope) : null;
+    return refuseLine('YAD-AUTO-SCOPE', `--scope must be build or full (${got === null ? 'got an empty value' : `got ${got}`})`, modes, { scope: got }, json);
+  }
+  // 3. No plan.
   const rec = goalIdOk(goalId) ? readPlanRecord(root, goalId) : null;
   if (!rec) {
     return refuse(`${forTerminal(goalId)} has no plan yet`, `plan it first: yad auto plan <goal> --id ${goalIdOk(goalId) ? goalId : 'G-<name>'}`,
       { code: 'YAD-AUTO-NO-PLAN', json, message: `${forTerminal(goalId)} has no plan yet`, goalId: forTerminal(goalId) });
   }
-  const picks = rec.plan.tracks?.[track] ?? {};
+  // 3a. The goal's items, read from inputs.json, for both tracks (Owner decision 24).
+  const goal = goalOfInputs(rec.inputs);
+  if (!goal) return refuseLine('YAD-AUTO-DECISION', `the inputs of ${goalId} could not be read`, `yad auto plan <goal> --id ${goalId}, then choose again`, { goalId }, json);
+  // 5. The scenario, named on the run track.
+  const runTrack = runTrackOf(track, scope);
+  const picks = trackOf(rec.plan, runTrack) ?? {};
   const named = PICKS.map((k) => picks[k]).filter((x) => typeof x === 'string');
   const chosen = scenario ?? picks.balanced;
   if (!named.includes(chosen)) {
     const list = PICKS.filter((k) => typeof picks[k] === 'string').map((k) => `${k} ${picks[k]}`).join(', ');
-    return refuse(`yad auto choose: ${scenario ? `${forTerminal(scenario)} is not a named scenario of the ${track} track` : `the ${track} track names no balanced scenario`}`,
+    return refuse(`yad auto choose: ${scenario ? `${forTerminal(scenario)} is not a named scenario of the ${runTrack} track` : `the ${runTrack} track names no balanced scenario`}`,
       `choose one the plan names (D13): ${list || 'none'}`, { code: null, json });
   }
+  // 6. Whole numbers (R8), on both tracks.
+  const s = (Array.isArray(rec.plan.scenarios) ? rec.plan.scenarios : []).find((x) => x?.id === chosen);
+  const missing = [['timeMin', s?.timeMin], ['costMicroUsd.total', s?.costMicroUsd?.total]].filter(([, v]) => !Number.isSafeInteger(v)).map(([k]) => k);
+  if (missing.length) {
+    return refuseLine('YAD-AUTO-NO-PLAN', `${forTerminal(chosen)} cannot be chosen: its ${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} "not available"`,
+      'run `yad auto calibrate` and commit it, then plan the goal again', { goalId, scenario: forTerminal(chosen), fields: missing }, json);
+  }
+  // 7. Each --confirm names an item of the goal. From here on only the items' own refs are used.
+  const given = (Array.isArray(confirm) ? confirm : confirm == null ? [] : [confirm]).map((x) => (typeof x === 'string' ? x : String(x)));
+  const refs = goal.items.map((i) => i.ref);
+  const strays = [...new Set(given.filter((x) => !refs.includes(x)))];
+  if (strays.length) {
+    return refuse(`yad auto choose: --confirm ${strays.map(forTerminal).join(', ')} ${strays.length > 1 ? 'are not items' : 'is not an item'} of ${goalId}`,
+      `the goal's items: ${refs.map(forTerminal).join(', ')}`, { code: null, json, notInGoal: strays.map(forTerminal) });
+  }
+  const confirmedSet = new Set(given);
+  const confirmed = refs.filter((r, k) => confirmedSet.has(r) && refs.indexOf(r) === k);
+  // 8. Issue trust (R4), for autopilot only. A confirmed item is not read; rows match the items by position.
+  if (track === 'autopilot') {
+    const rows = itemAuthors(root, goal, { env, runner, skip: confirmed });
+    const unconfirmed = refs.filter((r, k) => !confirmedSet.has(r) && rows[k]?.mine !== true);
+    if (unconfirmed.length) {
+      const n = unconfirmed.length;
+      return refuseLine('YAD-AUTO-CONFIRM', `${n} ${n === 1 ? 'item was' : 'items were'} not written by you: ${unconfirmed.map(forTerminal).join(', ')}`,
+        `read them, then add ${unconfirmed.map((r) => `--confirm ${forTerminal(shellRef(r))}`).join(' ')}`, { goalId, unconfirmed }, json);
+    }
+  }
+  // 9. The decision.
   const cfg = readJSON(productConfigPath(root), {}) ?? {};
   const decision = {
-    goalId, track, scenario: chosen, planSha: rec.planSha,
+    goalId, track, ...(track === 'autopilot' ? { scope } : {}), scenario: chosen, planSha: rec.planSha, confirmed,
     choseBy: actorName(root, cfg.platform, { runner, env }),
     date: new Date(now).toISOString().slice(0, 10),
   };
   const file = writeDecision(root, goalId, decision);
-  const answer = { goalId, track, scenario: chosen, planSha: rec.planSha, decision: file, ...(stopped === undefined ? {} : { stopped }) };
+  const answer = { goalId, track, scope: track === 'autopilot' ? scope : null, scenario: chosen, planSha: rec.planSha, confirmed, decision: file, ...(stopped === undefined ? {} : { stopped }) };
   if (json) { emitJSON({ ok: true, ...answer }); return answer; }
-  log(`${c.green('✓')} chose ${track} for ${goalId}: ${chosen} (plan ${rec.planSha.slice(0, 12)})`);
+  log(`${c.green('✓')} chose ${track === 'autopilot' ? `autopilot · ${scope}` : track} for ${goalId}: ${chosen} (plan ${rec.planSha.slice(0, 12)})`);
   log(c.dim(`  decision: ${file} — commit it with the plan`));
   return answer;
 }
 
 // `yad auto status <goal-id>` (read). `lock` is lockState(root) and `stopped` stopState(root).stopped, from the
-// caller. `actuals` stays null: no run exists in this epic (the runner, in the next one, writes them). `checks`: the
+// caller. `actuals` and `run` stay null: no run exists yet (S09 fills `run`). `scope` is the decision's, or null. `checks`: the
 // W/S rule ids of the run log's warning and stop records, sorted, each once.
 export function runStatus(root, goalId, { lock, stopped = false, json = false } = {}) {
   if (typeof goalId !== 'string' || !goalId) return refuse('yad auto status: name the goal id', 'usage: yad auto status <goal-id>', { code: null, json });
@@ -214,14 +297,15 @@ export function runStatus(root, goalId, { lock, stopped = false, json = false } 
   // The W and S ids come from the rule table (S08), the one place they are written.
   const checks = [...new Set(readRunLog(root, goalId).filter((r) => (r.type === 'warning' || r.type === 'stop') && CHECK_IDS.includes(r.rule)).map((r) => r.rule))].sort();
   const answer = {
-    goalId, planSha: rec.planSha, decision: rec.decision, stopped: !!stopped,
-    lock: { flag: !!lock?.flag, env: !!lock?.env, token: !!lock?.token }, actuals: null, checks,
+    goalId, planSha: rec.planSha, decision: rec.decision, scope: SCOPES.includes(rec.decision?.scope) ? rec.decision.scope : null, stopped: !!stopped,
+    lock: { flag: !!lock?.flag, env: !!lock?.env, token: !!lock?.token }, actuals: null, checks, run: null,
   };
   const warnings = [];
   if (rec.decision && rec.decision.planSha !== rec.planSha) warnings.push(`the recorded choice was for another plan (${String(rec.decision.planSha).slice(0, 12)}): choose again`);
   if (json) { emitJSON({ ok: true, ...answer, warnings }); return answer; }
   log(`${c.bold(goalId)}  plan ${rec.planSha.slice(0, 12)}`);
-  log(`  choice: ${rec.decision ? `${rec.decision.track} · ${rec.decision.scenario} (${rec.decision.choseBy ?? 'unknown'}, ${rec.decision.date})` : 'none yet'}`);
+  const d = rec.decision;
+  log(`  choice: ${d ? `${forTerminal(String(d.track))}${answer.scope ? ` · ${answer.scope}` : ''} · ${forTerminal(String(d.scenario))} (${forTerminal(String(d.choseBy ?? 'unknown'))}, ${forTerminal(String(d.date))})` : 'none yet'}`);
   log(`  stopped: ${answer.stopped ? 'yes' : 'no'} · lock: ${['flag', 'env', 'token'].map((k) => `${k} ${answer.lock[k] ? 'on' : 'off'}`).join(', ')}`);
   log(`  actuals: none yet · checks: ${checks.length ? checks.join(', ') : 'none fired'}`);
   for (const w of warnings) warn(w);
