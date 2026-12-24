@@ -126,6 +126,9 @@ Words used below.
   1. the goal id, `--scenario` with no value, and `--track` (as today);
   2. `--scope` (R1);
   3. no plan: `YAD-AUTO-NO-PLAN` (as today);
+  3a. the goal's items cannot be read from `inputs.json`: `YAD-AUTO-DECISION` (Owner decision 24), for both
+      tracks, because both read the items (`--confirm` refs, and issue trust). It comes before step 4, so a missing
+      `inputs.json` gives this message, not the "older planner" one;
   4. an old plan (R7);
   5. `--scenario` not named on the run track: refused with no code (as today, with the run track's name);
   6. the scenario's time and cost (R8);
@@ -277,7 +280,7 @@ Words used below.
   - T09 removes the bridge from `plan.mjs`, and from then on `choose` refuses a v1 plan (R7). T13 removes it from
     the page. After T13, no reader knows v1's `autopilot` key.
   - At every merged task, the page's command and `choose` agree: the page writes `--scope build` from T06 on, and
-    `choose` accepts it (T06: the option is passed and not yet read; T07 on: it is read).
+    `choose` accepts it (T06: the option is passed and not yet read; T15 on: it is read).
 
 ### Outside the lock
 
@@ -296,10 +299,11 @@ in each. Say if one should change.
    - (b) the `@<repo>` suffix on a story id, only for a story that names more than one repo;
    - (c) `budgets: "not available"` on a named scenario whose cost or time is not known;
    - (d) the field name `unconfirmed` in the `YAD-AUTO-CONFIRM` answer ("lists them");
-   - (e) `YAD-AUTO-DECISION` for an `inputs.json` that does not match the plan's `inputsSha` ("an old plan").
+   - (e) `YAD-AUTO-DECISION` for an `inputs.json` that does not match the plan's `inputsSha` ("an old plan");
+   - (f) `YAD-AUTO-DECISION` for an `inputs.json` whose items cannot be read (Owner decision 24, T15).
 
    Recommended: take them as readings, with no trailer. The other way: amend and re-lock `contract.md` first. Then
-   T04 (a), T07 (d), T09 (e), T10 (b) and T11 (c) carry `Contract-Change: yes`.
+   T04 (a), T15 (d), T09 (e), T10 (b) and T11 (c) carry `Contract-Change: yes`.
 2. **Authors are read again at `choose`, not stored at `plan`.**
    - The other way: store them in `goal.json`. That changes its locked `refs` row, which this epic's contract does
      not supersede.
@@ -329,12 +333,13 @@ in each. Say if one should change.
    - the plan lines and the link page line (R14).
 8. **The whole-number check holds for both tracks**, as the contract's `choose` paragraph reads.
    - The effect: a goal planned with no calibration (cost "not available") cannot be chosen, even as classic.
+   - The owner confirmed this reading on 2026-12-24, for every track.
    - The other way: check only `--track autopilot`. That reading is narrower than the contract's words.
 9. **The track rename is split with a short-lived bridge (R16a), so every task keeps to 3 files and merges on its
    own.**
    - Each task is its own PR, as S02's were, so `main` after each one must make sense. The order does that:
      - the page writes `--scope build` from T06;
-     - `choose` reads the scope from T07;
+     - `choose` reads the scope from T15;
      - the flip in T08 also sets `estimate`, so no merged plan offers guessed Build numbers without the mark.
    - The bridge costs two clean-up tasks (T09, T13).
    - Between T08 and T12 the plan carries `estimate`, but no line says it yet. The data is right; only the words
@@ -409,6 +414,30 @@ in each. Say if one should change.
     - The message names the goal item the person typed that takes the epic, for example `(taken by app#1)`, so
       they can see why a story they did not name stops the plan.
     - The other way: treat the item as not covered.
+23. **`yad auto plan` refuses a goal with nothing left to build** (2026-12-24). When every item is covered and no
+    ready epic has a lane left to build, every track is empty: `classic` and `autopilot-full` plan no story (Owner
+    decision 12), and `autopilot-build` has no ready epic and no item left to guess for. So the refusal is about the
+    goal, not one track, and it comes before `inputs.json`, `plan.json` or the report is written.
+    - The message says "nothing left to build" and names each item with the epics it is linked to (shipped, or
+      with no lane left), so a wrong link is easy to see.
+    - It refuses with no code (`code: null`), as the goal-id refusals do. A new code would change the contract's
+      locked list of refusal codes, and no listed code means "nothing to build".
+    - `readGoal` refuses it (T14), because only it knows which epics each item is linked to. `yad auto plan`
+      already refuses before its first write when `readGoal` refuses, so nothing is left behind.
+    - Tests: the refusal, and a mixed goal (some items not covered) that still plans.
+    - The other way: plan zero work. That draws a report of zeros, and a run of it would stop at once on S11 (a
+      forecast of 0 fires it), so it only moves the same answer one step later.
+24. **`choose` refuses when it cannot read the goal's items** (2026-12-24). `choose` reads the items from
+    `inputs.json`. When that file is missing or has no usable `items`, an empty list would pass the issue-trust check
+    (R4). So it refuses with `YAD-AUTO-DECISION`: `the inputs of <goal-id> could not be read`, and writes no decision.
+    - The other way: treat it as a goal with no items. That would write a decision no check looked at.
+25. **The codes go in first, in their own task, T07** (2026-12-24). R1 adds three codes to `AUTO_CODES`, and
+    `cli/test-auto.mjs` pins that list exactly. That test is not one of T15's three files, so T07 adds the codes and
+    the pin, and merges before T15.
+    - The other way: T15 takes four files, past the atomic guard.
+    - The numbers were swapped the same day: the lane's `implement` step was already open for T07, and a step
+      open for one task closes only for that task. So the codes are T07, and the `choose` work is T15. T15 comes
+      right after T07, before T08 and T09, which build on it.
 
 ## Non-goals
 
@@ -439,7 +468,7 @@ Golden files:
 
 The test fakes:
 - The `choose` tests run with `YAD_PLATFORM_LOGIN=0` and a fake platform that sends no author (`test-auto-plan.mjs:309`,
-  `:313-331`, `cliProduct` `:533`). So from T07, every `--track autopilot` choose there must name each item with
+  `:313-331`, `cliProduct` `:533`). So from T15, every `--track autopilot` choose there must name each item with
   `--confirm`, or the fake must answer `gh api user` and an issue's `user.login`. The fakes live in the test file,
   so `cli/fixtures/autopilot/engine-nine.json` does not change.
 - No test may reach the real platform: an item named by `--confirm` is not read (R4), and every other read goes
@@ -454,7 +483,7 @@ These existing tests change on purpose:
 | Test | Why it changes | Task |
 |---|---|---|
 | every page test that pins the Autopilot track, its ids or its numbers (`test-auto-report.mjs:352-360`, `:404`, `:461`, `:466`, `:573`, `:842`); `keys(p.tracks)` (`test-auto-contract.mjs:121`, `:136`, `:157`), which accepts either key set until T09 | R16, R16a | T06 |
-| choose tests that pass `--track autopilot` with no `--scope`, the `decision.json` deep-equals, every `tracks.autopilot` read, and the terminal line's numbers, now read from the plan (`test-auto-plan.mjs:472-490`, `:567`, `:576-585`, `:595-603`, `:786`) | R1, R5, R16a | T07 |
+| choose tests that pass `--track autopilot` with no `--scope`, the `decision.json` deep-equals, every `tracks.autopilot` read, and the terminal line's numbers, now read from the plan (`test-auto-plan.mjs:472-490`, `:567`, `:576-585`, `:595-603`, `:786`) | R1, R5, R16a | T15 |
 | `formulaVersion` `autopilot-model/1` (`test-auto-model.mjs:237`) and the track pins of `test-auto-model.mjs` | R9 | T08 |
 | the plan's terminal lines (`test-auto-plan.mjs:576-585`); the contract test's key set, now exactly the three keys | R14, R9 | T09 |
 
@@ -525,30 +554,22 @@ page draws only the run track and `classic`, and its command reads `--track auto
 Plan says, and the contract tests accept either key set. Nothing the page shows changes on today's plan except the
 command. The whole suite passes.
 
-## T07 — `choose` takes the mode and the confirmations
+## T07 — the three `choose` codes
 **Files:**
 - `cli/auto.mjs`
-- `cli/auto/plan.mjs`
-- `cli/test-auto-plan.mjs`
+- `cli/test-auto.mjs`
 
-**Done when:** R1, R4, R5, R6 (without step 4), R8 and R15 hold, and `plan.mjs` reads every track through `trackOf`
-(R16a), its "Autopilot balanced" line reading the run track. Each has a CLI test: TC-26, TC-27 (both runs), TC-28,
-TC-29, a `--confirm` not in the goal, a confirmed item that is not read, a quoted `'#12'` in the hint, and the
-`status` line with `scope` and `run: null`. The tests in the Plan table for T07 are updated. The whole suite passes.
-
-**Notes from the T02 review (2026-12-23):**
-- Match `itemAuthors` rows to the goal's items by position, never by `row.ref`: that ref is printed through
-  `forTerminal`, so it can differ from the item's own ref.
-- Check `--confirm` values and build `skip` from the items' own refs, after R4's "is this ref an item of the goal?"
-  check, never from the text the person typed.
-- In the `--confirm` hint, quote every ref that does not match a safe pattern, not only a ref that starts with `#`:
-  a platform label is any text not ending in `#`, so a tampered `inputs.json` could put shell characters in it.
+**Done when:** `YAD-AUTO-SCOPE`, `YAD-AUTO-CONFIRM` and `YAD-AUTO-DECISION` are in `AUTO_CODES`, each with a one-line
+meaning, and the pin in `cli/test-auto.mjs` lists them (Owner decision 25). Nothing uses them yet. The whole suite
+passes.
 
 ## T08 — model v2: three tracks, and the estimate mark
 **Files:**
 - `cli/auto/model.mjs`
 - `cli/fixtures/autopilot/plan.json`
 - `cli/test-auto-model.mjs`
+
+**Starts after T15 has merged** (Owner decision 25).
 
 **Done when:** R9 holds, `autopilot-build` has no Shape activities, and every `autopilot-build` scenario carries
 `estimate: true` (no real stories are read yet, so all are guessed: R11). The worked-example test maps `autopilot`
@@ -561,6 +582,8 @@ page or their tests.
 - `cli/auto/plan.mjs`
 - `cli/test-auto-plan.mjs`
 - `cli/test-auto-contract.mjs`
+
+**Starts after T15 has merged** (Owner decision 25).
 
 **Done when:** `plan.mjs` reads only the v2 keys. `choose` refuses an old plan and an `inputs.json` that does not
 match (R7, step 4 of R6), with a test. The plan lines name the three tracks (R14, without the estimate words). The
@@ -583,9 +606,8 @@ or a ref not in `goal.items`) throws, as a malformed `goal.epics` does. The whol
 **Notes from the T03 review (2026-12-23):**
 - A missing `goal.covered` reads as `[]`, as a missing `goal.epics` reads as none: every item is then uncovered,
   which keeps v1's numbers for the frozen `inputs.json`.
-- **Open owner question, to settle before T10 is built:** a goal where every item is covered and no epic is ready
-  (every item is linked to a shipped epic) gives the model no stories at all. The spec does not yet say whether
-  `yad auto plan` refuses it ("nothing left to build") or the model plans zero work.
+- A goal where every item is covered and no ready epic has a lane left gives the model no stories at all:
+  `yad auto plan` refuses it with "nothing left to build" (Owner decision 23).
 
 ## T11 — per-activity budgets
 **Files:**
@@ -617,4 +639,46 @@ in the `--json` answer's `warnings`. Each has a CLI test. The whole suite passes
 `estimate: uses guessed stories` beside the shown Build scenario when it has `estimate` and not otherwise, and its
 "Chosen" banner shows the decision's scope, each with a test (TC-31, page half). R17 holds: the full suite passes,
 `npm run lint` is clean, and there is no new dependency.
+
+## T14 — `readGoal` refuses a goal with nothing left to build
+**Files:**
+- `cli/auto/intake.mjs`
+- `cli/test-auto-intake.mjs`
+- `cli/test-auto-plan.mjs`
+
+**Done when:** Owner decision 23 holds. `readGoal` refuses (`ok: false`, with a code, a message and a hint, as its
+other refusals) a goal where every item is covered and `epics` is empty. The message says "nothing left to build"
+and names each item with the epics it is linked to (shipped, or with no lane left). It has no code (Owner
+decision 23). It does not refuse when links could not be read (no
+item is covered then), when one item is not covered, or when a ready epic has a lane left. Tests: the refusal in
+an `epic:` goal and a platform goal, the mixed goal that still plans, and a CLI test that `yad auto plan` writes no
+`inputs.json`, `plan.json` or report for it. The whole suite passes.
+
+## T15 — `choose` takes the mode and the confirmations
+**Files:**
+- `cli/auto.mjs`
+- `cli/auto/plan.mjs`
+- `cli/test-auto-plan.mjs`
+
+**Done when:** R1, R4, R5, R6 (with step 3a, without step 4), R8 and R15 hold, and `plan.mjs` reads every track through `trackOf`
+(R16a), its "Autopilot balanced" line reading the run track. Each has a CLI test: TC-26, TC-27 (both runs), TC-28,
+TC-29, a `--confirm` not in the goal, a confirmed item that is not read, a quoted `'#12'` in the hint, and the
+`status` line with `scope` and `run: null`, and Owner decision 24 for both tracks (no `inputs.json`, and one with no
+usable `items`). The tests in the Plan table for T15 are updated. The whole suite passes.
+
+**Refusal texts the owner accepted (2026-12-24):**
+- An unknown scope: `--scope must be build or full (got <value>)`, or `(got an empty value)` for `--scope=`. An
+  empty value is given, not missing: it is refused, never read as "no scope".
+- R8: `<scenario> cannot be chosen: its timeMin is "not available"` (or `costMicroUsd.total`).
+- Owner decision 24: `the inputs of <goal-id> could not be read`.
+
+**Order:** T15 starts after T07 has merged, and comes before T08 and T09 (Owner decision 25).
+
+**Notes from the T02 review (2026-12-23):**
+- Match `itemAuthors` rows to the goal's items by position, never by `row.ref`: that ref is printed through
+  `forTerminal`, so it can differ from the item's own ref.
+- Check `--confirm` values and build `skip` from the items' own refs, after R4's "is this ref an item of the goal?"
+  check, never from the text the person typed.
+- In the `--confirm` hint, quote every ref that does not match a safe pattern, not only a ref that starts with `#`:
+  a platform label is any text not ending in `#`, so a tampered `inputs.json` could put shell characters in it.
 <!-- /yad:tasks -->

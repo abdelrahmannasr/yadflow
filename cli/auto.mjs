@@ -21,6 +21,10 @@ export const AUTO_CODES = Object.freeze({
   'YAD-AUTO-PREFLIGHT': 'a start condition of an Autopilot run is not met',
   'YAD-AUTO-NO-PLAN': 'the goal has no plan yet',
   'YAD-AUTO-NOT-BUILT': 'this yad auto action is not built yet',
+  // EP-autopilot-run-S05 (R1): the codes `yad auto choose` refuses with (T15 uses them).
+  'YAD-AUTO-SCOPE': 'the --scope given does not fit the --track (missing, unknown, or given for classic)',
+  'YAD-AUTO-CONFIRM': 'an item of the goal needs --confirm before it can be chosen',
+  'YAD-AUTO-DECISION': 'the plan or its inputs cannot be chosen as they are (an old plan, unreadable inputs)',
 });
 
 export const AUTO_ACTIONS = Object.freeze(['plan', 'choose', 'status', 'calibrate', 'stop']);
