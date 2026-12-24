@@ -119,7 +119,9 @@ const tooLargeUnread = (goal) => refusal('YAD-AUTO-TOO-LARGE',
 // Every item is covered and no ready epic it takes has a lane left (EP-autopilot-run-S05 Owner decision 23): each
 // track would be empty, so the goal is refused before anything is written. The message names each item with the
 // epics it takes, each shipped or with no lane left, so a wrong link is easy to see. `takes` is `[{ ref, epics }]`
-// and `shipped(epic)` tells the two apart; only refs and epic ids go in, through `said`.
+// and `shipped(epic)` tells the two apart; only refs and epic ids go in, through `said`. An `epic:` goal whose story
+// files all say `status: shipped` has no items, and `epicItems` refuses it first (YAD-AUTO-SOURCE): that refusal
+// is the older, locked one, so the two stay apart on purpose.
 const nothingLeft = (takes, shipped) => refusal('YAD-AUTO-NOTHING-LEFT',
   `nothing left to build: ${takes.map(({ ref, epics }) => `${said(ref)} takes ${epics.map((e) => `${said(e)} (${shipped(e) ? 'shipped' : 'no lane left'})`).join(', ')}`).join('; ')}`,
   'nothing was planned: if an item names the wrong epic, fix the item\'s link (`yad issues unlink`, then `link`); otherwise this goal has no work left');

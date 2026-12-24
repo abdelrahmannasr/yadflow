@@ -888,6 +888,9 @@ test('TC-88: no refusal when one item is not covered, when a ready epic has a la
     link(s.root, 'EP-a', [3]);
     link(s.root, 'EP-n', [4]);
     const run = (goal, n) => A.readGoal(s.root, goal, { env: s.env, runner: appIssues(n).runner });
+    // A goal with no items (a milestone with no open item) is not "every item covered": no refusal from this rule.
+    const empty = A.readGoal(s.root, 'gh-milestone:app/m', { env: s.env, runner: world({ gh: { 'acme/app': { issues: {}, milestones: [{ number: 1, title: 'm', issues: [] }] } } }).runner });
+    assert.deepEqual([empty.ok, empty.items, empty.epics, empty.covered], [true, [], [], []], JSON.stringify(empty));
     // app#2 linked to nothing: not covered.
     const unlinked = run('issues:app#1,app#2', 2);
     assert.equal(unlinked.ok, true, unlinked.message);
