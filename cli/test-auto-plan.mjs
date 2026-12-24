@@ -1287,6 +1287,38 @@ test('CLI: an inputs.json edited after the plan is YAD-AUTO-DECISION on both tra
   } finally { s.done(); }
 });
 
+// TC-91: the items issue trust reads are the bytes that matched inputsSha
+test('runChoose: an inputs.json whose items were edited is refused before any author is read; an inputsSha of another type or case never matches (TC-91)', () => {
+  const s = product();
+  try {
+    planIt(s);
+    const f = path.join(s.root, 'autopilot', 'G-engine-nine', 'inputs.json');
+    const kept = fs.readFileSync(f, 'utf8');
+    const EDITED = 'the inputs of G-engine-nine do not match its plan (inputsSha)';
+    const run = (o = {}) => { const fr = fakeRunner(s); const r = answer(() => P.runChoose(s.root, 'G-engine-nine', { json: true, env: s.env, now: NOW, runner: fr.runner, track: 'autopilot', scope: 'build', confirm: [], ...o })); return { r, gh: fr.calls.filter((c) => c[0] === 'gh') }; };
+    // An item's ref and repo swapped for one nobody confirmed.
+    const inputs = JSON.parse(kept);
+    inputs.goal.items[0] = { ...inputs.goal.items[0], ref: 'engine#999' };
+    fs.writeFileSync(f, stableStringify(inputs));
+    let { r, gh } = run({ confirm: ['engine#999'] });
+    assert.deepEqual([r.code, r.error], ['YAD-AUTO-DECISION', EDITED]);
+    assert.deepEqual(gh, [], 'no author is read for an edited inputs.json');
+    fs.writeFileSync(f, kept);
+    // inputsSha as a number, and the right hash in upper case.
+    const planFile = path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json');
+    const planKept = fs.readFileSync(planFile, 'utf8');
+    for (const bad of [() => 12345, (sha) => sha.toUpperCase()]) {
+      const p = JSON.parse(planKept);
+      p.inputsSha = bad(p.inputsSha);
+      fs.writeFileSync(planFile, stableStringify(p));
+      ({ r, gh } = run());
+      assert.deepEqual([r.code, r.error], ['YAD-AUTO-DECISION', EDITED], String(p.inputsSha));
+      assert.deepEqual(gh, []);
+    }
+    assert.equal(fs.existsSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'decision.json')), false);
+  } finally { process.exitCode = 0; s.done(); }
+});
+
 // R6, with step 4 in its place
 test('runChoose: the R6 order with step 4 — after the mode, the plan and the items; before the scenario and its numbers', () => {
   const s = product();

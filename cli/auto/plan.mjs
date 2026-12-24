@@ -205,10 +205,17 @@ function goalOfInputs(inputs) {
   return { source: g.source, items: g.items };
 }
 
-// The sha256 of a goal's inputs.json as it is on disk, or null when it cannot be read as a plain file.
-function inputsShaOnDisk(root, goalId) {
+// A goal's inputs.json, read once: `{ inputs, sha }`, where `inputs` is the parsed object (null when the file cannot
+// be read as a plain file, or is not a JSON object) and `sha` the sha256 of the same text (null when unread).
+// `choose` takes the goal's items (step 3a) and the hash it checks (step 4) from this one read, so the items that
+// issue trust reads (steps 7 and 8) are the bytes that matched the plan's inputsSha: a file swapped between two
+// reads cannot pass.
+function readInputsOnce(root, goalId) {
   const text = readPlainText(path.join(root, ...recordDir(goalId).split('/'), RECORD_FILES.inputs), { within: root });
-  return typeof text === 'string' ? sha256(text) : null;
+  if (typeof text !== 'string') return { inputs: null, sha: null };
+  let inputs = null;
+  try { const o = JSON.parse(text); inputs = o && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch { /* not JSON: unreadable */ }
+  return { inputs, sha: sha256(text) };
 }
 
 // `yad auto choose <goal-id> --track autopilot|classic [--scope build|full] [--scenario <id>] [--confirm <ref>…]` —
@@ -236,7 +243,8 @@ export function runChoose(root, goalId, { track, scope, confirm = [], scenario, 
       { code: 'YAD-AUTO-NO-PLAN', json, message: `${forTerminal(goalId)} has no plan yet`, goalId: forTerminal(goalId) });
   }
   // 3a. The goal's items, read from inputs.json, for both tracks (Owner decision 24).
-  const goal = goalOfInputs(rec.inputs);
+  const read = readInputsOnce(root, goalId);
+  const goal = goalOfInputs(read.inputs);
   const again = `yad auto plan <goal> --id ${goalId}, then choose again`;
   if (!goal) return refuseLine('YAD-AUTO-DECISION', `the inputs of ${goalId} could not be read`, again, { goalId }, json);
   // 4. An old plan (R7): made by another model version, or an inputs.json whose sha256 (of the file as it is on
@@ -246,7 +254,7 @@ export function runChoose(root, goalId, { track, scope, confirm = [], scenario, 
     const shown = typeof version === 'string' ? forTerminal(version) : 'no formula version';
     return refuseLine('YAD-AUTO-DECISION', `the plan of ${goalId} was made by an older planner (${shown})`, again, { goalId, formulaVersion: typeof version === 'string' ? shown : null }, json);
   }
-  if (typeof rec.plan.inputsSha !== 'string' || inputsShaOnDisk(root, goalId) !== rec.plan.inputsSha) {
+  if (typeof rec.plan.inputsSha !== 'string' || read.sha !== rec.plan.inputsSha) {
     return refuseLine('YAD-AUTO-DECISION', `the inputs of ${goalId} do not match its plan (inputsSha)`, again, { goalId }, json);
   }
   // 5. The scenario, named on the run track.
