@@ -193,8 +193,8 @@ Words used below.
     ledger" }`, always present.
   - The model's `breakdown` (the contract's shape, unchanged) holds the ready epics first, sorted by id, then the
     guessed epics `E1…` of the items that are not covered (not in `covered`), grouped as today. A real story is
-    `{ id, ref, repo, tasks }` with `id` the story id, or `<story-id>@<repo>` when the story names more than one
-    repo (as intake's refs do, `intake.mjs:216`). `route` is read from the items that are not covered. `tasks` is
+    `{ id, ref, repo, tasks }` with `id` the story id, or `<story-id>@<repo>` when the story has more than one
+    lane left to build (Owner decision 26). `route` is read from the items that are not covered. `tasks` is
     the sizing table's, for real stories too.
   - **What each track builds** (Owner decision 10):
     - `classic` and `autopilot-full`: every story of the breakdown. Shape activities only for guessed epics.
@@ -441,6 +441,15 @@ in each. Say if one should change.
     - The numbers were swapped the same day: the lane's `implement` step was already open for T07, and a step
       open for one task closes only for that task. So the codes are T07, and the `choose` work is T15. T15 comes
       right after T07, before T08 and T09, which build on it.
+26. **A real story's id takes `@<repo>` while it has more than one lane left to build** (2026-12-24). `goal.epics`
+    carries only the lanes left to build, each exactly `{id, repo, ref}` (the re-locked contract), so the model
+    cannot see every repo a story names. A story with two lanes left is `<story-id>@<repo>` for each; once one has
+    shipped, the other is the plain story id, while its `ref` stays as intake wrote it. This keeps the contract's
+    "only for a story that names more than one repo": a one-repo story never takes the suffix.
+    - So a lane's id can change when its sibling lane ships. S08 finds a lane by its story id and repo, never by
+      rebuilding the id from the story file.
+    - The other ways: intake sends each story's declared repos (a change to the locked `goal.epics` shape, so a
+      change epic), or the model reads the repo from `ref` (true only for an `epic:` goal).
 
 ## Non-goals
 
