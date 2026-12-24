@@ -582,6 +582,8 @@ test('the page helpers: formats, words and ranges', () => {
   assert.deepEqual(PG.diffWords(5, 'not available', 'risk'), { text: 'not available', note: null });
   assert.equal(PG.handWords({ ownerActionsPermille: 23000, timeMin: 200 }, { ownerActionsPermille: 23000, timeMin: 100 }).headline, 'Autopilot does not save you actions here. It is 100% slower.');
   assert.equal(PG.handWords(null, null).headline, 'Your actions on each track are not available.');
+  // Within 5% of classic's time: the headline's "about the same" tail, no longer pinned by the page test.
+  assert.equal(PG.handWords({ ownerActionsPermille: 4600, timeMin: 102 }, { ownerActionsPermille: 23000, timeMin: 100 }).headline, 'Autopilot saves 18.4 of your 23 actions. The time stays about the same.');
   assert.deepEqual([PG.rangeOf('resources.kMax'), PG.rangeOf('rates.rework.tasks'), PG.rangeOf('ceilingPermille'), PG.rangeOf('rates.sonnetReworkFactor')], [[1, 12], [0, 900], [1000, 5000], [1, 10]]);
   assert.equal(PG.unitOf('tokens.perTaskPr'), 'tokens');
   assert.equal(PG.traceFor('nope', {}), null);
@@ -1049,7 +1051,8 @@ test('plan --html: the report is saved as autopilot-plan, the answer\'s report i
     const t = planHtml(s);
     const line = t.out.find((l) => l.startsWith('  report: '));
     assert.ok(line && line.slice(10).startsWith(path.join(s.reports, 'autopilot-plan') + path.sep) && fs.existsSync(line.slice(10)), t.out.join('\n'));
-    assert.ok(t.out.some((l) => /^ {2}next: yad auto choose G-engine-nine --track autopilot\|classic \(you run it\)$/.test(l)));
+    // The track words are R14's, which T09 changes in plan.mjs; test-auto-plan.mjs pins the whole line.
+    assert.ok(t.out.some((l) => /^ {2}next: yad auto choose G-engine-nine --track .+ \(you run it\)$/.test(l)));
     // Without --html, no report.
     assert.equal(said(() => A.runAuto(s.root, 'plan', { arg: NINE, id: 'G-engine-nine', env: s.env, home: s.home, runner: s.runner, now: NOW, json: true }), true).answer.report, null);
   } finally { s.done(); }
