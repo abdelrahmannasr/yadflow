@@ -629,7 +629,8 @@ test('CLI: without --json, the design\'s lines: planned, the three tracks, and t
     const lines = r.out.split('\n');
     assert.equal(lines[0], '✓ planned G-engine-nine: 9 items → 2 epics, 9 stories');
     // Each track by its own balanced scenario: Build has no Shape work, so it is shorter than Full.
-    assert.equal(lines[1], '  Build Autopilot balanced 3 d 3 h · $101.19 · 4.6 of your actions');
+    // No epic is ready, so Build is computed from guessed stories and says so (TC-31, the terminal half).
+    assert.equal(lines[1], '  Build Autopilot balanced 3 d 3 h · $101.19 · 4.6 of your actions · estimate: uses guessed stories');
     assert.equal(lines[2], '  Full Autopilot balanced 3 d 5 h · $133.53 · 4.6 of your actions');
     assert.notEqual(lines[1].slice('  Build '.length), lines[2].slice('  Full '.length), 'two tracks, two numbers');
     assert.match(lines[3], /^ {2}Classic 3 d 5 h · \$\d[\d,]*\.\d\d · 23 of your actions$/, "classic 23, as the design says");
@@ -1428,5 +1429,54 @@ test('runPlan: a goal with one item not covered still plans, and so does one who
     assert.equal(unread.ok, true, JSON.stringify(unread));
     assert.deepEqual(tree(path.join(s.root, 'autopilot', 'G-unread')), ['goal.json', 'inputs.json', 'plan.json']);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.root, 'autopilot', 'G-unread', 'inputs.json'), 'utf8')).goal.covered.value, []);
+  } finally { s.done(); }
+});
+
+// ---- EP-autopilot-run-S05 T12: the estimate words and the links note ------------------------------------------
+
+// TC-31, the terminal half: the words follow the scenario's `estimate`, both ways.
+test('CLI: the Build Autopilot line says "estimate: uses guessed stories" only when its scenario has estimate (TC-31)', unix, () => {
+  const s = cliProduct();
+  try {
+    // No epic is ready: the Build scenario has estimate, and the line ends with the words.
+    const g = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine', '--json']).json();
+    assert.equal(g.scenarios.find((x) => x.id === g.tracks['autopilot-build'].balanced).estimate, true);
+    const t = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine']);
+    assert.equal(t.out.split('\n')[1], '  Build Autopilot balanced 3 d 3 h · $101.19 · 4.6 of your actions · estimate: uses guessed stories');
+    assert.equal(t.out.match(/estimate/g).length, 1, 'only the Build line');
+    // Then a ready epic with its one lane left to build, linked to engine#730: Build holds that lane, not a guess.
+    builtEpic(s, 'EP-live', 'skipped', [730]);
+    fs.rmSync(path.join(s.root, 'epics', 'EP-live', '.sdlc', 'build-state'), { recursive: true });
+    const goal = 'issues:engine#730,engine#780';
+    const a = s.yad(['auto', 'plan', goal, '--id', 'G-live', '--json']).json();
+    assert.equal(a.ok, true, JSON.stringify(a));
+    const build = a.scenarios.find((x) => x.id === a.tracks['autopilot-build'].balanced);
+    assert.equal(Object.hasOwn(build, 'estimate'), false, 'an epic is ready: no estimate');
+    const r = s.yad(['auto', 'plan', goal, '--id', 'G-live']);
+    assert.equal(r.status, 0, r.out + r.err);
+    const line = r.out.split('\n')[1];
+    assert.match(line, /^ {2}Build Autopilot balanced .* of your actions$/);
+    assert.doesNotMatch(r.out, /estimate/);
+  } finally { s.done(); }
+});
+
+test('CLI: yad auto plan prints readGoal\'s links note as a warning, and puts it in the --json warnings', unix, () => {
+  const s = cliProduct();
+  try {
+    const note = 'the issue links of EP-x could not be read, so the plan guesses the stories of every item';
+    const goal = 'issues:engine#730,engine#735';
+    // The links are read: no note.
+    const ok = s.yad(['auto', 'plan', goal, '--id', 'G-read', '--json']).json();
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    assert.deepEqual(ok.warnings, []);
+    // One epic's links file is broken: the note, in the JSON warnings and on the terminal.
+    fs.mkdirSync(path.join(s.root, 'epics', 'EP-x', '.sdlc'), { recursive: true });
+    fs.writeFileSync(path.join(s.root, 'epics', 'EP-x', '.sdlc', 'issue-links.json'), '{ broken');
+    const r = s.yad(['auto', 'plan', goal, '--id', 'G-unread', '--json']);
+    assert.equal(r.status, 0, r.out + r.err);
+    assert.deepEqual(r.json().warnings, [note]);
+    const t = s.yad(['auto', 'plan', goal, '--id', 'G-unread']);
+    assert.equal(t.status, 0, t.out + t.err);
+    assert.equal(t.out.split('\n').filter((l) => l === `  ! ${note}`).length, 1, t.out + t.err);
   } finally { s.done(); }
 });

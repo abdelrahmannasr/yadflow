@@ -142,7 +142,8 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
     return refuse(`yad auto plan: no proposed override for ${unknown.join(', ')}`,
       proposals.length ? `the proposed overrides: ${[...new Set(proposals.map((p) => p.ref))].join(', ')}` : 'this goal has no proposed override', { code: null, json });
   }
-  const warnings = [];
+  // The goal's own warning first: its issue links could not be read, so Build guesses every item's stories (T12).
+  const warnings = typeof read.note === 'string' && read.note ? [read.note] : [];
   const { calibration, why } = readCalibration(root);
   if (why) warnings.push(why);
   const limits = readPlanLimits({ ...(home ? { home } : {}), now, ...(io ? { io } : {}) });
@@ -176,8 +177,9 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
   const by = (t) => result.scenarios.find((s) => s.id === trackOf(result, t)?.balanced);
   const stories = result.breakdown.epics.reduce((n, e) => n + e.stories.length, 0);
   log(`${c.green('✓')} planned ${goalId}: ${read.items.length} items → ${result.breakdown.epics.length} epics, ${stories} stories`);
-  // The three tracks (R14), each by its balanced scenario.
-  log(`  Build Autopilot balanced ${by('autopilot-build') ? line(by('autopilot-build')) : NA}`);
+  // The three tracks (R14), each by its balanced scenario. Build from guessed stories says so (R11, TC-31).
+  const build = by('autopilot-build');
+  log(`  Build Autopilot balanced ${build ? line(build) : NA}${build?.estimate === true ? ' · estimate: uses guessed stories' : ''}`);
   log(`  Full Autopilot balanced ${by('autopilot-full') ? line(by('autopilot-full')) : NA}`);
   log(`  Classic ${by('classic') ? line(by('classic')) : NA}`);
   if (answer.report) log(`  report: ${answer.report}`);
