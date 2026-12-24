@@ -25,6 +25,8 @@ export const AUTO_CODES = Object.freeze({
   'YAD-AUTO-SCOPE': 'the --scope given does not fit the --track (missing, unknown, or given for classic)',
   'YAD-AUTO-CONFIRM': 'an item of the goal needs --confirm before it can be chosen',
   'YAD-AUTO-DECISION': 'the plan or its inputs cannot be chosen as they are (an old plan, unreadable inputs)',
+  // EP-autopilot-run-contract (AD19): `yad auto plan` refuses a goal with nothing left to build (S05 T14 uses it).
+  'YAD-AUTO-NOTHING-LEFT': 'every item of the goal is covered, and no ready epic it takes has a lane left to build',
 });
 
 export const AUTO_ACTIONS = Object.freeze(['plan', 'choose', 'status', 'calibrate', 'stop']);
