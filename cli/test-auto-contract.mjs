@@ -524,3 +524,168 @@ test('contract: calibration.json holds only calibrationVersion, createdAt, the p
     assert.equal(text.includes('bad name'), false, 'a name the registry refuses is no key');
   } finally { p.done(); }
 });
+
+// ---- EP-autopilot-run-contract-S01 T02: the inputs.json rows re-locked on 2026-12-24 -----------------------
+// `goal.epics`, `goal.covered` and the `@<repo>` story id (AD20). Each test goes through the real path: a temp
+// Product with ready epics (a ledger at ready-for-build), story files, build-state lanes and issue links, then
+// `readGoal` and `P.runPlan`, then the inputs.json the plan wrote.
+
+// The input statuses the contract names (`inputs.json`: every model input as `{value, status, source}`).
+const INPUT_STATUSES = ['measured', 'measured-proxy', 'derived', 'provisional', 'proposal', 'published', 'not-available'];
+
+// The contract's input form: exactly {value, status, source}, a status it names and a source in words.
+function assertInputForm(v, where) {
+  assert.deepEqual(keys(v), ['source', 'status', 'value'], where);
+  assert.ok(INPUT_STATUSES.includes(v.status), `${where}: status ${v.status}`);
+  assert.equal(typeof v.source, 'string', where);
+  assert.ok(v.source.length > 0, where);
+}
+
+// The contract product, with a second GitHub repo `site` connected.
+function twoRepoProduct() {
+  const s = product();
+  fs.writeFileSync(path.join(s.root, '.sdlc', 'repos.json'), JSON.stringify({ repos: [
+    { name: 'engine', platform: 'github', git_url: 'git@github.com:acme/engine.git' },
+    { name: 'site', platform: 'github', git_url: 'git@github.com:acme/site.git' },
+  ] }));
+  return s;
+}
+// An epic with its stories (each `{repos, status}`), its ledger at ready-for-build (or still in Shape).
+function epicAt(root, epic, stories, { ready = true } = {}) {
+  const dir = path.join(root, 'epics', epic);
+  fs.mkdirSync(path.join(dir, 'stories'), { recursive: true });
+  fs.mkdirSync(path.join(dir, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'epic.md'), `---\nid: ${epic}\ntype: feature\n---\n\n# ${epic}\n`);
+  stories.forEach((st, i) => {
+    const id = `${epic}-S0${i + 1}`;
+    fs.writeFileSync(path.join(dir, 'stories', `${id}.md`), `---\nid: ${id}\nepic: ${epic}\nstatus: ${st.status ?? 'approved'}\nrepos: [${st.repos.join(', ')}]\npriority: P1\n---\n\n## Story\n`);
+  });
+  const state = ready
+    ? { steps: [{ id: 'stories', type: 'author', status: 'done' }], currentStep: 'ready-for-build' }
+    : { steps: [{ id: 'epic', type: 'author', status: 'in_progress' }], currentStep: 'epic' };
+  fs.writeFileSync(path.join(dir, '.sdlc', 'state.json'), JSON.stringify(state));
+  return dir;
+}
+// A story's build-state: each repo `shipped` or `open`.
+function laneState(dir, story, repos) {
+  fs.mkdirSync(path.join(dir, '.sdlc', 'build-state'), { recursive: true });
+  const lane = (v) => (v === 'skipped' ? { status: 'skipped' } : { currentStep: 'spec', steps: [{ id: 'spec', status: v === 'shipped' ? 'done' : 'in_progress' }] });
+  fs.writeFileSync(path.join(dir, '.sdlc', 'build-state', `${story}.json`), JSON.stringify({ story, repos: Object.fromEntries(Object.entries(repos).map(([r, v]) => [r, lane(v)])) }));
+}
+// The acme/engine issues linked to an epic (`yad issues link`).
+function linkIssues(root, epic, numbers) {
+  fs.mkdirSync(path.join(root, 'epics', epic, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'epics', epic, '.sdlc', 'issue-links.json'), JSON.stringify({ items: numbers.map((number) => ({ platform: 'github', host: 'github.com', repo: 'acme/engine', number, url: `https://github.com/acme/engine/issues/${number}` })) }));
+}
+const planGoal = (s, goal, id) => answer(() => P.runPlan(s.root, goal, { id, json: true, env: s.env, home: s.home, runner: githubRunner(s), now: NOW }));
+const readInputs = (s, id) => JSON.parse(fs.readFileSync(path.join(s.root, 'autopilot', id, 'inputs.json'), 'utf8'));
+
+// TC-84's Product: engine#730 and engine#772 take the ready epic EP-b; engine#735 takes the ready epic EP-a;
+// engine#772 also takes EP-s, which is shipped; engine#780 is linked to nothing, so it is not covered. EP-a's
+// EP-a-S02 lane in engine is marked shipped. EP-b's links and a story's repos are written out of order.
+// engine#784 takes EP-z, a ready epic whose every lane is skipped: still in Build, so covered, with no lane left. engine#785
+// takes EP-a and EP-q, which is still in Shape: not every epic it takes is ready, so it is not covered.
+function tc84Product() {
+  const s = twoRepoProduct();
+  epicAt(s.root, 'EP-b', [{ repos: ['engine'] }, { repos: ['site', 'engine'] }]);
+  const a = epicAt(s.root, 'EP-a', [{ repos: ['engine'] }, { repos: ['site', 'engine'] }]);
+  laneState(a, 'EP-a-S02', { engine: 'shipped', site: 'open' });
+  const shipped = epicAt(s.root, 'EP-s', [{ repos: ['engine'] }]);
+  laneState(shipped, 'EP-s-S01', { engine: 'shipped' });
+  linkIssues(s.root, 'EP-b', [772, 730]);
+  linkIssues(s.root, 'EP-s', [772]);
+  const z = epicAt(s.root, 'EP-z', [{ repos: ['engine'] }]);
+  laneState(z, 'EP-z-S01', { engine: 'skipped' });
+  linkIssues(s.root, 'EP-z', [784]);
+  epicAt(s.root, 'EP-q', [{ repos: ['engine'] }], { ready: false });
+  linkIssues(s.root, 'EP-a', [735, 785]);
+  linkIssues(s.root, 'EP-q', [785]);
+  return s;
+}
+const TC84_GOAL = 'issues:engine#730,engine#735,engine#772,engine#780,engine#784,engine#785';
+
+test('contract: inputs.json goal.epics — {value, status, source}; only the ready epics with a lane left, sorted by id, each exactly {id, refs, stories}, stories {id, repo, ref} by id then repo; a shipped lane is left out (TC-84)', () => {
+  const s = tc84Product();
+  try {
+    const a = planGoal(s, TC84_GOAL, 'G-tc-eighty-four');
+    assert.equal(a.ok, true, JSON.stringify(a));
+    const inputs = readInputs(s, 'G-tc-eighty-four');
+    // The goal's item order, as the plan recorded it.
+    assert.deepEqual(inputs.goal.items.map((i) => i.ref), ['engine#730', 'engine#735', 'engine#772', 'engine#780', 'engine#784', 'engine#785']);
+    assertInputForm(inputs.goal.epics, 'goal.epics');
+    assert.deepEqual(inputs.goal.epics.value, [
+      { id: 'EP-a', refs: ['engine#735'], stories: [
+        { id: 'EP-a-S01', repo: 'engine', ref: 'engine#735' },
+        { id: 'EP-a-S02', repo: 'site', ref: 'engine#735' },
+      ] },
+      { id: 'EP-b', refs: ['engine#730', 'engine#772'], stories: [
+        { id: 'EP-b-S01', repo: 'engine', ref: 'engine#730' },
+        { id: 'EP-b-S02', repo: 'engine', ref: 'engine#730' },
+        { id: 'EP-b-S02', repo: 'site', ref: 'engine#730' },
+      ] },
+    ]);
+    for (const e of inputs.goal.epics.value) {
+      assert.deepEqual(keys(e), ['id', 'refs', 'stories'], e.id);
+      for (const st of e.stories) assert.deepEqual(keys(st), ['id', 'ref', 'repo'], `${e.id} ${st.id}`);
+    }
+    // The shipped epic, and the lane marked shipped, are not in it.
+    assert.equal(JSON.stringify(inputs.goal.epics.value).includes('EP-s'), false);
+    // A ready epic whose every lane is skipped has no lane left to build, so it is not in it either.
+    assert.equal(JSON.stringify(inputs.goal.epics.value).includes('EP-z'), false);
+    assert.equal(inputs.goal.epics.value[0].stories.some((st) => st.id === 'EP-a-S02' && st.repo === 'engine'), false);
+  } finally { s.done(); }
+});
+
+test('contract: inputs.json goal.covered — {value, status, source}; the covered items\' refs in the goal\'s item order, and [] when none is covered (TC-85)', () => {
+  const s = tc84Product();
+  try {
+    assert.equal(planGoal(s, TC84_GOAL, 'G-tc-eighty-five').ok, true);
+    const covered = readInputs(s, 'G-tc-eighty-five').goal.covered;
+    assertInputForm(covered, 'goal.covered');
+    // engine#772 is covered (EP-b is ready, EP-s shipped); engine#784 too (EP-z is ready, with nothing left);
+    // engine#780 takes no epic; engine#785 takes EP-q, still in Shape, so not every epic it takes is ready.
+    assert.deepEqual(covered.value, ['engine#730', 'engine#735', 'engine#772', 'engine#784']);
+    // A goal where no item is covered: one item linked to nothing, one linked to an epic still in Shape.
+    epicAt(s.root, 'EP-n', [{ repos: ['engine'] }], { ready: false });
+    linkIssues(s.root, 'EP-n', [781]);
+    assert.equal(planGoal(s, 'issues:engine#780,engine#781', 'G-tc-none-covered').ok, true);
+    const none = readInputs(s, 'G-tc-none-covered').goal;
+    assertInputForm(none.covered, 'goal.covered');
+    assert.deepEqual(none.covered.value, []);
+    assertInputForm(none.epics, 'goal.epics');
+    assert.deepEqual(none.epics.value, []);
+  } finally { s.done(); }
+});
+
+// The breakdown's own story ids are still the guessed E<n>-S<n> until EP-autopilot-run-S05 T10 puts the ready epics'
+// real stories in it, so only the refs it carries are pinned here.
+test('contract: inputs.json goal.epics and the @<repo> story id — in an epic: goal a story naming two repos is <story-id>@<repo> per repo, one naming one repo its plain id: on the items, goal.epics and the breakdown refs (TC-86)', () => {
+  const s = twoRepoProduct();
+  try {
+    epicAt(s.root, 'EP-pay', [{ repos: ['site', 'engine'] }, { repos: ['engine'] }]);
+    // readGoal: the items.
+    const r = A.readGoal(s.root, 'epic:EP-pay', { env: s.env, runner: githubRunner(s) });
+    assert.equal(r.ok, true, r.message);
+    assert.deepEqual(r.items.map((i) => [i.ref, i.repo]), [['EP-pay-S01@engine', 'engine'], ['EP-pay-S01@site', 'site'], ['EP-pay-S02', 'engine']]);
+    // The plan: inputs.json's items and goal.epics, and plan.json's breakdown.
+    const a = planGoal(s, 'epic:EP-pay', 'G-tc-eighty-six');
+    assert.equal(a.ok, true, JSON.stringify(a));
+    const inputs = readInputs(s, 'G-tc-eighty-six');
+    assert.deepEqual(inputs.goal.items.map((i) => i.ref), ['EP-pay-S01@engine', 'EP-pay-S01@site', 'EP-pay-S02']);
+    assert.deepEqual(inputs.goal.epics.value, [{
+      id: 'EP-pay',
+      refs: ['EP-pay-S01@engine', 'EP-pay-S01@site', 'EP-pay-S02'],
+      stories: [
+        { id: 'EP-pay-S01', repo: 'engine', ref: 'EP-pay-S01@engine' },
+        { id: 'EP-pay-S01', repo: 'site', ref: 'EP-pay-S01@site' },
+        { id: 'EP-pay-S02', repo: 'engine', ref: 'EP-pay-S02' },
+      ],
+    }]);
+    const b = JSON.parse(fs.readFileSync(path.join(s.root, 'autopilot', 'G-tc-eighty-six', 'plan.json'), 'utf8')).breakdown;
+    assert.deepEqual(b.epics.flatMap((e) => e.stories.map((st) => [st.ref, st.repo])), [
+      ['EP-pay-S01@engine', 'engine'],
+      ['EP-pay-S01@site', 'site'],
+      ['EP-pay-S02', 'engine'],
+    ]);
+  } finally { s.done(); }
+});
