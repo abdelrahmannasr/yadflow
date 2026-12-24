@@ -569,7 +569,7 @@ function epicAt(root, epic, stories, { ready = true } = {}) {
 // A story's build-state: each repo `shipped` or `open`.
 function laneState(dir, story, repos) {
   fs.mkdirSync(path.join(dir, '.sdlc', 'build-state'), { recursive: true });
-  const lane = (v) => ({ currentStep: 'spec', steps: [{ id: 'spec', status: v === 'shipped' ? 'done' : 'in_progress' }] });
+  const lane = (v) => (v === 'skipped' ? { status: 'skipped' } : { currentStep: 'spec', steps: [{ id: 'spec', status: v === 'shipped' ? 'done' : 'in_progress' }] });
   fs.writeFileSync(path.join(dir, '.sdlc', 'build-state', `${story}.json`), JSON.stringify({ story, repos: Object.fromEntries(Object.entries(repos).map(([r, v]) => [r, lane(v)])) }));
 }
 // The acme/engine issues linked to an epic (`yad issues link`).
@@ -583,6 +583,8 @@ const readInputs = (s, id) => JSON.parse(fs.readFileSync(path.join(s.root, 'auto
 // TC-84's Product: engine#730 and engine#772 take the ready epic EP-b; engine#735 takes the ready epic EP-a;
 // engine#772 also takes EP-s, which is shipped; engine#780 is linked to nothing, so it is not covered. EP-a's
 // EP-a-S02 lane in engine is marked shipped. EP-b's links and a story's repos are written out of order.
+// engine#784 takes EP-z, a ready epic whose every lane is skipped: still in Build, so covered, with no lane left. engine#785
+// takes EP-a and EP-q, which is still in Shape: not every epic it takes is ready, so it is not covered.
 function tc84Product() {
   const s = twoRepoProduct();
   epicAt(s.root, 'EP-b', [{ repos: ['engine'] }, { repos: ['site', 'engine'] }]);
@@ -591,11 +593,16 @@ function tc84Product() {
   const shipped = epicAt(s.root, 'EP-s', [{ repos: ['engine'] }]);
   laneState(shipped, 'EP-s-S01', { engine: 'shipped' });
   linkIssues(s.root, 'EP-b', [772, 730]);
-  linkIssues(s.root, 'EP-a', [735]);
   linkIssues(s.root, 'EP-s', [772]);
+  const z = epicAt(s.root, 'EP-z', [{ repos: ['engine'] }]);
+  laneState(z, 'EP-z-S01', { engine: 'skipped' });
+  linkIssues(s.root, 'EP-z', [784]);
+  epicAt(s.root, 'EP-q', [{ repos: ['engine'] }], { ready: false });
+  linkIssues(s.root, 'EP-a', [735, 785]);
+  linkIssues(s.root, 'EP-q', [785]);
   return s;
 }
-const TC84_GOAL = 'issues:engine#730,engine#735,engine#772,engine#780';
+const TC84_GOAL = 'issues:engine#730,engine#735,engine#772,engine#780,engine#784,engine#785';
 
 test('contract: inputs.json goal.epics — {value, status, source}; only the ready epics with a lane left, sorted by id, each exactly {id, refs, stories}, stories {id, repo, ref} by id then repo; a shipped lane is left out (TC-84)', () => {
   const s = tc84Product();
@@ -604,7 +611,7 @@ test('contract: inputs.json goal.epics — {value, status, source}; only the rea
     assert.equal(a.ok, true, JSON.stringify(a));
     const inputs = readInputs(s, 'G-tc-eighty-four');
     // The goal's item order, as the plan recorded it.
-    assert.deepEqual(inputs.goal.items.map((i) => i.ref), ['engine#730', 'engine#735', 'engine#772', 'engine#780']);
+    assert.deepEqual(inputs.goal.items.map((i) => i.ref), ['engine#730', 'engine#735', 'engine#772', 'engine#780', 'engine#784', 'engine#785']);
     assertInputForm(inputs.goal.epics, 'goal.epics');
     assert.deepEqual(inputs.goal.epics.value, [
       { id: 'EP-a', refs: ['engine#735'], stories: [
@@ -623,6 +630,8 @@ test('contract: inputs.json goal.epics — {value, status, source}; only the rea
     }
     // The shipped epic, and the lane marked shipped, are not in it.
     assert.equal(JSON.stringify(inputs.goal.epics.value).includes('EP-s'), false);
+    // A ready epic whose every lane is skipped has no lane left to build, so it is not in it either.
+    assert.equal(JSON.stringify(inputs.goal.epics.value).includes('EP-z'), false);
     assert.equal(inputs.goal.epics.value[0].stories.some((st) => st.id === 'EP-a-S02' && st.repo === 'engine'), false);
   } finally { s.done(); }
 });
@@ -633,8 +642,9 @@ test('contract: inputs.json goal.covered — {value, status, source}; the covere
     assert.equal(planGoal(s, TC84_GOAL, 'G-tc-eighty-five').ok, true);
     const covered = readInputs(s, 'G-tc-eighty-five').goal.covered;
     assertInputForm(covered, 'goal.covered');
-    // engine#772 is covered (EP-b is ready, EP-s shipped); engine#780 takes no epic.
-    assert.deepEqual(covered.value, ['engine#730', 'engine#735', 'engine#772']);
+    // engine#772 is covered (EP-b is ready, EP-s shipped); engine#784 too (EP-z is ready, with nothing left);
+    // engine#780 takes no epic; engine#785 takes EP-q, still in Shape, so not every epic it takes is ready.
+    assert.deepEqual(covered.value, ['engine#730', 'engine#735', 'engine#772', 'engine#784']);
     // A goal where no item is covered: one item linked to nothing, one linked to an epic still in Shape.
     epicAt(s.root, 'EP-n', [{ repos: ['engine'] }], { ready: false });
     linkIssues(s.root, 'EP-n', [781]);
