@@ -2137,3 +2137,52 @@ test('the guard reads an option before gh\'s, glab\'s or git\'s command words bo
     assert.equal(agentGuardDecision(line).allow, true, line);
   }
 });
+
+// ---- EP-autopilot-run-S05 T05 (R2): `--confirm` is a list flag; `yad report` still takes one value ------------
+
+const { LIST_FLAGS: listFlags, VALUE_FLAGS: valueFlags, lastOf } = await import('./argv-flags.mjs');
+const { yadWords } = await import('./agent-guard.mjs');
+
+test('R2: --confirm moved to the list flags, and a list gives back its last value', () => {
+  assert.equal(listFlags.has('--confirm'), true);
+  assert.equal(valueFlags.has('--confirm'), false);
+  assert.equal(valueFlags.has('--scope'), true, '--scope stays a value flag');
+  assert.equal(lastOf(['a', 'b']), 'b');
+  assert.equal(lastOf(['a']), 'a');
+  assert.equal(lastOf(undefined), undefined);
+  assert.equal(lastOf('x'), 'x');
+});
+
+test('R2: yad report reads --confirm as before: one value, two values (the last), or --confirm=<v>', async () => {
+  const D = tmp();
+  try {
+    const yadBin = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin/yad.mjs');
+    const run = (...args) => spawnSync(process.execPath, [yadBin, 'report', '-m', 'an idea', ...args], { cwd: D, encoding: 'utf8', env: { ...process.env, HOME: D } });
+    for (const args of [['--confirm', 'a'], ['--confirm', 'a', '--confirm', 'b'], ['--confirm=a']]) {
+      const r = run(...args);
+      assert.notEqual(r.status, 0, args.join(' '));
+      assert.match(r.stderr + r.stdout, /--confirm is for --post/, args.join(' '));
+    }
+    const empty = run('--post', '--confirm=');
+    assert.match(empty.stderr + empty.stdout, /--confirm expects a value/);
+    const none = run('--post');
+    assert.match(none.stderr + none.stdout, /--post needs --confirm/);
+    // The last value is the one checked: a matching value first and a wrong one last is refused, nothing posted.
+    const posted = [];
+    const seams = { searcher: () => ({ ok: true, matches: [] }), interactive: false, opener: () => {}, authed: () => true, toolAuthed: () => true, filer: (p, repo, payload) => { posted.push(payload); return { ok: true, url: 'https://github.com/x/y/issues/9' }; } };
+    const preview = await runReport(D, { ...seams, message: 'an idea', kind: 'enhancement', argv: ['report', '-m', 'an idea', '--kind', 'enhancement', '--json'] });
+    const argv = ['report', '-m', 'an idea', '--kind', 'enhancement', '--post', '--confirm', preview.confirm, '--confirm', '0'.repeat(64)];
+    const wrongLast = await runReport(D, { ...seams, message: 'an idea', kind: 'enhancement', post: true, confirm: lastOf([preview.confirm, '0'.repeat(64)]), argv });
+    assert.equal(wrongLast.refused, 'confirm-mismatch');
+    assert.equal(posted.length, 0);
+    const rightLast = await runReport(D, { ...seams, message: 'an idea', kind: 'enhancement', post: true, confirm: lastOf(['0'.repeat(64), preview.confirm]), argv });
+    assert.equal(rightLast.filed, true);
+  // A refusal sets process.exitCode, as the CLI needs; the test resets it, as the report tests above do.
+  } finally { fs.rmSync(D, { recursive: true, force: true }); process.exitCode = 0; }
+});
+
+test('R2: the agent guard reads --confirm and --scope the same way, as a flag with its value', () => {
+  assert.deepEqual(yadWords(['report', '--confirm', 'gate', '--confirm', 'approve', '--post']), { words: ['report'], flags: ['confirm', 'confirm', 'post'], help: false });
+  assert.deepEqual(yadWords(['auto', 'choose', 'g1', '--scope', 'build', '--confirm=x']).words, ['auto', 'choose']);
+  assert.deepEqual(yadWords(['check', '--scope=changed']), { words: ['check'], flags: ['scope'], help: false });
+});

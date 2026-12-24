@@ -5,7 +5,7 @@ import path from 'node:path';
 import { VERSION } from '../cli/manifest.mjs';
 import { c, log, warn, proseToStderr, closePrompts, askYesNo, refuse, beginJSON, inJSON, emitJSON, jsonEmitted, jsonFailure, stripAnsi, isPlainObject, forTerminal, nodeSupport, nodeEndOfLife, ENVELOPE_KEYS, setProductRoot, refuseLinkedSettings } from '../cli/lib.mjs';
 import { runLedgerGuardHook, runStagedLedgerGuard, runAgentGuardHook } from '../cli/hook.mjs';
-import { VALUE_FLAGS, LIST_FLAGS } from '../cli/argv-flags.mjs';
+import { VALUE_FLAGS, LIST_FLAGS, lastOf } from '../cli/argv-flags.mjs';
 
 const helpText = (profiles, autoText = '') => `${c.bold('yad')} — setup, review-gate & build helpers for the SDLC Workflow module  ${c.dim('v' + VERSION)}
 
@@ -724,7 +724,9 @@ function parseArgs(argv) {
     else if (a === '--json') o.json = true;
     else if (a === '-h' || a === '--help') o.help = true;
     else if (a === '-v' || a === '--version') o.version = true;
-    else if (a.startsWith('--scope=')) o.scope = a.slice('--scope='.length);
+    // EP-autopilot-run-S05 (R2): `scopeGiven` tells "not given" from a value; the `all` default stays for check and update.
+    else if (a.startsWith('--scope=')) { o.scope = a.slice('--scope='.length); o.scopeGiven = true; }
+    else if (a === '--scope') { o.scope = takeValue(argv, ++i, a); o.scopeGiven = true; }
     else if (a === '-m' || a === '--message') o.message = takeValue(argv, ++i, a);
     // Repeatable (`yad build trust … --signal a=true --signal b=false`, `yad build ship … --approver x --approver y`).
     else if (LIST_FLAGS.has(a)) (o[a.slice(2)] ||= []).push(takeValue(argv, ++i, a));
@@ -1172,6 +1174,8 @@ async function main() {
       // E158: an agent previews with --json, shows the person, and on their yes posts with --post --confirm.
       const kind = o.kind ?? 'bug';
       if (!commands.REPORT_KINDS.includes(kind)) { refuse(`yad report --kind takes ${commands.REPORT_KINDS.join(' or ')} (got: ${kind})`, REPORT_USAGE); break; }
+      // `--confirm` is a list flag (EP-autopilot-run-S05 R2): report takes the last value, as the single-value flag did.
+      o.confirm = lastOf(o.confirm);
       if (o.post && !o.confirm) { refuse('yad report --post needs --confirm <value>: the `confirm` its --json preview gave, after the person said yes to that text', REPORT_USAGE); break; }
       if (o.confirm && !o.post) { refuse('yad report --confirm is for --post', REPORT_USAGE); break; }
       result = await commands.runReport(o.dir, { message: o.message, kind, post: !!o.post, confirm: o.confirm ?? null });
@@ -1562,7 +1566,8 @@ async function main() {
       // EP-autopilot: hidden. Every action but `stop` refuses while the lock is off (cli/auto.mjs).
       // EP-autopilot-S05: the third word is the goal (`plan`) or the goal id (`choose`, `status`).
       result = commands.runAuto(o.dir, o._[1], { json: !!o.json, reason: o.reason ?? null, clear: !!o.clear, today,
-        arg: o._[2], extra: o._.slice(3), id: o.id, html: !!o.html, accept: o['accept-override'] ?? [], track: o.track, scenario: o.scenario });
+        arg: o._[2], extra: o._.slice(3), id: o.id, html: !!o.html, accept: o['accept-override'] ?? [], track: o.track, scenario: o.scenario,
+        scope: o.scopeGiven ? o.scope : undefined, confirm: o.confirm ?? [] });
       break;
     }
     case 'reports': {
