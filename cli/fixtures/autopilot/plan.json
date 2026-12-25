@@ -185,6 +185,152 @@
     },
     {
       "agents": 6,
+      "budgets": {
+        "E1-S1.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S1.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S1.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S1.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S2.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S2.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S2.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S2.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S3.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S3.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S3.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S3.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S4.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S4.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S4.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S4.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S5.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S5.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S5.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S5.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S1.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S1.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S1.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S1.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S2.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S2.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S2.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S2.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S3.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S3.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S3.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S3.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S4.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S4.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S4.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S4.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        }
+      },
       "costMicroUsd": {
         "claude": 156430305,
         "openai": 0,
@@ -704,6 +850,152 @@
     },
     {
       "agents": 6,
+      "budgets": {
+        "E1-S1.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S1.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S1.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S1.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E1-S2.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S2.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S2.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S2.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E1-S3.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S3.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S3.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S3.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E1-S4.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S4.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S4.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S4.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E1-S5.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S5.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S5.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S5.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E2-S1.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S1.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E2-S1.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S1.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E2-S2.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S2.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E2-S2.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S2.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E2-S3.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S3.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E2-S3.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S3.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E2-S4.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S4.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E2-S4.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S4.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        }
+      },
       "costMicroUsd": {
         "claude": 94305636,
         "openai": 6885360,
@@ -1223,6 +1515,152 @@
     },
     {
       "agents": 6,
+      "budgets": {
+        "E1-S1.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S1.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S1.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S1.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E1-S2.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S2.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S2.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S2.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E1-S3.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S3.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S3.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S3.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E1-S4.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S4.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S4.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S4.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E1-S5.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S5.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S5.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S5.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E2-S1.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S1.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E2-S1.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S1.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E2-S2.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S2.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E2-S2.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S2.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E2-S3.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S3.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E2-S3.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S3.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E2-S4.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S4.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E2-S4.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S4.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        }
+      },
       "costMicroUsd": {
         "claude": 73548000,
         "openai": 6885360,
@@ -1737,6 +2175,184 @@
     },
     {
       "agents": 6,
+      "budgets": {
+        "E1-S1.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S1.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S1.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S1.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S2.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S2.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S2.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S2.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S3.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S3.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S3.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S3.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S4.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S4.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S4.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S4.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S5.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S5.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S5.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E1-S5.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1.epic": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E1.epic-review": {
+          "costMicroUsd": 765040,
+          "timeMin": 23
+        },
+        "E1.stories": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E1.stories-review": {
+          "costMicroUsd": 765040,
+          "timeMin": 23
+        },
+        "E2-S1.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S1.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S1.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S1.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S2.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S2.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S2.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S2.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S3.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S3.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S3.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S3.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S4.T1.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S4.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S4.T2.review": {
+          "costMicroUsd": 765040,
+          "timeMin": 33
+        },
+        "E2-S4.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2.epic": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E2.epic-review": {
+          "costMicroUsd": 765040,
+          "timeMin": 23
+        },
+        "E2.stories": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E2.stories-review": {
+          "costMicroUsd": 765040,
+          "timeMin": 23
+        }
+      },
       "costMicroUsd": {
         "claude": 190299289,
         "openai": 0,
@@ -2306,6 +2922,184 @@
     },
     {
       "agents": 6,
+      "budgets": {
+        "E1-S1.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S1.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S1.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S1.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E1-S2.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S2.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S2.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S2.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E1-S3.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S3.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S3.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S3.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E1-S4.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S4.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S4.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S4.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E1-S5.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S5.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E1-S5.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S5.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E1.epic": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E1.epic-review": {
+          "costMicroUsd": 382520,
+          "timeMin": 23
+        },
+        "E1.stories": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E1.stories-review": {
+          "costMicroUsd": 382520,
+          "timeMin": 23
+        },
+        "E2-S1.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S1.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E2-S1.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S1.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E2-S2.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S2.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E2-S2.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S2.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E2-S3.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S3.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E2-S3.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S3.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E2-S4.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S4.T1.work": {
+          "costMicroUsd": 5306791,
+          "timeMin": 180
+        },
+        "E2-S4.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S4.T2.work": {
+          "costMicroUsd": 5171613,
+          "timeMin": 175
+        },
+        "E2.epic": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E2.epic-review": {
+          "costMicroUsd": 382520,
+          "timeMin": 23
+        },
+        "E2.stories": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E2.stories-review": {
+          "costMicroUsd": 382520,
+          "timeMin": 23
+        }
+      },
       "costMicroUsd": {
         "claude": 125114460,
         "openai": 8415440,
@@ -2875,6 +3669,184 @@
     },
     {
       "agents": 6,
+      "budgets": {
+        "E1-S1.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S1.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S1.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S1.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E1-S2.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S2.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S2.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S2.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E1-S3.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S3.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S3.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S3.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E1-S4.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S4.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S4.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S4.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E1-S5.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S5.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E1-S5.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E1-S5.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E1.epic": {
+          "costMicroUsd": 3851103,
+          "timeMin": 25
+        },
+        "E1.epic-review": {
+          "costMicroUsd": 382520,
+          "timeMin": 23
+        },
+        "E1.stories": {
+          "costMicroUsd": 3851103,
+          "timeMin": 25
+        },
+        "E1.stories-review": {
+          "costMicroUsd": 382520,
+          "timeMin": 23
+        },
+        "E2-S1.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S1.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E2-S1.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S1.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E2-S2.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S2.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E2-S2.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S2.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E2-S3.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S3.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E2-S3.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S3.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E2-S4.T1.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S4.T1.work": {
+          "costMicroUsd": 4193834,
+          "timeMin": 185
+        },
+        "E2-S4.T2.review": {
+          "costMicroUsd": 382520,
+          "timeMin": 33
+        },
+        "E2-S4.T2.work": {
+          "costMicroUsd": 3978166,
+          "timeMin": 175
+        },
+        "E2.epic": {
+          "costMicroUsd": 3851103,
+          "timeMin": 25
+        },
+        "E2.epic-review": {
+          "costMicroUsd": 382520,
+          "timeMin": 23
+        },
+        "E2.stories": {
+          "costMicroUsd": 3851103,
+          "timeMin": 25
+        },
+        "E2.stories-review": {
+          "costMicroUsd": 382520,
+          "timeMin": 23
+        }
+      },
       "costMicroUsd": {
         "claude": 88952412,
         "openai": 8415440,
@@ -3381,6 +4353,96 @@
     },
     {
       "agents": 3,
+      "budgets": {
+        "E1-S1.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S1.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S2.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S2.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S3.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S3.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S4.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S4.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1-S5.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E1-S5.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E1.epic": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E1.stories": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E2-S1.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S1.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S2.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S2.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S3.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S3.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2-S4.T1.work": {
+          "costMicroUsd": 8025660,
+          "timeMin": 177
+        },
+        "E2-S4.T2.work": {
+          "costMicroUsd": 7825405,
+          "timeMin": 172
+        },
+        "E2.epic": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        },
+        "E2.stories": {
+          "costMicroUsd": 7702206,
+          "timeMin": 25
+        }
+      },
       "costMicroUsd": {
         "claude": 173468409,
         "openai": 0,

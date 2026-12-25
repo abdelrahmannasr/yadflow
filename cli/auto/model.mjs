@@ -368,17 +368,18 @@ export function plan(inputs, calibration = null) {
             timeMin: hasTime && !na.has('ceiling') ? fdiv(sch.makespan * ceil, 1000) : NA,
             costMicroUsd: total !== NA && !na.has('ceiling') ? fdiv(total * ceil, 1000) : NA,
           },
-          _times: sch.times, _crit: c.critical, _acts: acts, _hasTime: hasTime,
+          _times: sch.times, _crit: c.critical, _acts: acts, _hasTime: hasTime, _costOf: costOf,
         });
       }
     }
     const named = rank(options);
     for (const o of options.slice().sort(byId)) {
-      const { _times, _crit, _acts, _hasTime, ...s } = o;
+      const { _times, _crit, _acts, _hasTime, _costOf, ...s } = o;
       if (Object.values(named.picks).includes(o.id)) {
         s.timeline = _acts.map((a) => (_hasTime
           ? { id: a.id, kind: a.kind, start: _times[a.id].s, finish: _times[a.id].f, critical: _crit.has(a.id) }
           : { id: a.id, kind: a.kind, start: NA, finish: NA, critical: NA }));
+        s.budgets = budgetsOf(s, _acts, _times, _costOf);
       }
       scenarios.push(s);
     }
@@ -394,6 +395,27 @@ export function plan(inputs, calibration = null) {
     scenarios: scenarios.sort(byId),
     tracks,
   };
+}
+
+// R12: a named scenario's per-activity budgets, one per agent activity, sorted by id (the activities already are).
+// "not available" when its time or total cost is not known. The guard checks the sums against the scenario's total
+// cost and its work time (finish − start over the agents' timeline kinds); on valid inputs it cannot fire.
+const AGENT_KINDS = ['author', 'work', 'agent-gate', 'agent-review'];
+function budgetsOf(s, acts, times, costOf) {
+  if (!Number.isSafeInteger(s.timeMin) || !Number.isSafeInteger(s.costMicroUsd.total)) return NA;
+  const budgets = {};
+  let cost = 0, time = 0;
+  for (const a of acts.filter((x) => x.agent)) {
+    const c = costOf(a);
+    budgets[a.id] = { costMicroUsd: c.claude + c.openai, timeMin: a.d };
+    cost += budgets[a.id].costMicroUsd;
+    time += a.d;
+  }
+  const work = acts.filter((a) => AGENT_KINDS.includes(a.kind)).reduce((n, a) => n + times[a.id].f - times[a.id].s, 0);
+  if (cost !== s.costMicroUsd.total || time !== work) {
+    throw new Error(`model: the budgets of ${s.id} do not sum to its cost and work time`);
+  }
+  return budgets;
 }
 
 // F9. The objectives are time, total cost and risk. The ranked set is the options known on every objective
