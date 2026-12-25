@@ -664,9 +664,7 @@ test('contract: inputs.json goal.covered — {value, status, source}; the covere
   } finally { s.done(); }
 });
 
-// The breakdown's own story ids are still the guessed E<n>-S<n> until EP-autopilot-run-S05 T10 puts the ready epics'
-// real stories in it, so only the refs it carries are pinned here.
-test('contract: inputs.json goal.epics and the @<repo> story id — in an epic: goal a story naming two repos is <story-id>@<repo> per repo, one naming one repo its plain id: on the items, goal.epics and the breakdown refs (TC-86)', () => {
+test('contract: inputs.json goal.epics and the @<repo> story id — in an epic: goal a story naming two repos is <story-id>@<repo> per repo, one naming one repo its plain id: on the items, goal.epics and the breakdown (TC-86)', () => {
   const s = twoRepoProduct();
   try {
     epicAt(s.root, 'EP-pay', [{ repos: ['site', 'engine'] }, { repos: ['engine'] }]);
@@ -689,10 +687,15 @@ test('contract: inputs.json goal.epics and the @<repo> story id — in an epic: 
       ],
     }]);
     const b = JSON.parse(fs.readFileSync(path.join(s.root, 'autopilot', 'G-tc-eighty-six', 'plan.json'), 'utf8')).breakdown;
-    assert.deepEqual(b.epics.flatMap((e) => e.stories.map((st) => [st.ref, st.repo])), [
-      ['EP-pay-S01@engine', 'engine'],
-      ['EP-pay-S01@site', 'site'],
-      ['EP-pay-S02', 'engine'],
-    ]);
+    // A story id takes @<repo> while it has more than one lane left to build (Owner decision 26), so the
+    // breakdown names each lane by its own id, the same as its ref.
+    assert.deepEqual(b.epics, [{
+      id: 'EP-pay',
+      stories: [
+        { id: 'EP-pay-S01@engine', ref: 'EP-pay-S01@engine', repo: 'engine', tasks: 2 },
+        { id: 'EP-pay-S01@site', ref: 'EP-pay-S01@site', repo: 'site', tasks: 2 },
+        { id: 'EP-pay-S02', ref: 'EP-pay-S02', repo: 'engine', tasks: 2 },
+      ],
+    }]);
   } finally { s.done(); }
 });
