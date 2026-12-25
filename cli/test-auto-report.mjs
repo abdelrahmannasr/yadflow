@@ -320,9 +320,9 @@ const NINE_ITEMS = Object.entries(fixture('engine-nine.json').issues).map(([n, x
 }));
 const NINE = `issues:${NINE_ITEMS.map((i) => i.ref).join(',')}`;
 // The page's data, as report.mjs writes it, for the 9 engine issues and the worked example's calibration.
-function pageData({ calibration = fixture('calibration.json'), limits = null, stop = null, decision = null, edit = null } = {}) {
+function pageData({ calibration = fixture('calibration.json'), limits = null, stop = null, decision = null, edit = null, epics = [] } = {}) {
   // A copy: buildInputs may share its default fields between calls, and `edit` changes them in place.
-  const inputs = JSON.parse(JSON.stringify(IN.buildInputs({ goal: { source: NINE, items: NINE_ITEMS }, calibration, limits })));
+  const inputs = JSON.parse(JSON.stringify(IN.buildInputs({ goal: { source: NINE, items: NINE_ITEMS, epics }, calibration, limits })));
   if (edit) edit(inputs);
   const planText = M.stableStringify(M.plan(inputs));
   const planSha = M.sha256(planText);
@@ -339,12 +339,11 @@ function pageDom(data, { run = true } = {}) {
   const api = run ? PG.start(doc, win) : null;
   return { doc, win, api, $: (id) => doc.getElementById(id), text: (id) => doc.getElementById(id).textContent };
 }
-// The tracks, read the way the page reads them while they are renamed (EP-autopilot-run-S05 R16a): the run track is
-// autopilot-build when the plan has it, else v1's autopilot. So the flip to v2 (T08) moves no pin here.
-const RUN = (plan) => (Object.hasOwn(plan.tracks || {}, 'autopilot-build') ? 'autopilot-build' : 'autopilot');
-const runOf = (plan) => plan.tracks[RUN(plan)];
+// The tracks the page draws (EP-autopilot-run-S05 R16): Build Autopilot, the run track, and classic.
+const RUN = 'autopilot-build';
+const runOf = (plan) => plan.tracks[RUN];
 // The scenarios the page draws: the run track's and classic's, never autopilot-full's.
-const drawnOf = (plan) => plan.scenarios.filter((s) => s.track === RUN(plan) || s.track === 'classic');
+const drawnOf = (plan) => plan.scenarios.filter((s) => s.track === RUN || s.track === 'classic');
 const reOf = (text) => new RegExp(text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'));
 // The headline's numbers: the actions the run track's balanced scenario saves against classic's, and classic's own.
 // The run track's balanced scenario: the one the page shows first.
@@ -473,7 +472,7 @@ test('TC-39: the tracks are compared on time, cost and risk; a dot selects an op
   assert.equal(p.api.state.axis, 'acts');
   assert.match(p.text('explore-hint'), /Your actions separate the tracks/);
   // A plain option on the chart (one no scenario names): the Autopilot command still uses balanced, with the note.
-  const plain = data.plan.scenarios.find((s) => s.track === RUN(data.plan) && !PG.isNamed(data.plan, s.id));
+  const plain = data.plan.scenarios.find((s) => s.track === RUN && !PG.isNamed(data.plan, s.id));
   const dot = p.doc.querySelectorAll('#trade circle').find((c) => c.getAttribute('data-id') === plain.id);
   dot.focus();
   dot.dispatchEvent(ev('keydown', { key: 'Enter' }));
@@ -587,9 +586,8 @@ test('the page helpers: formats, words and ranges', () => {
   assert.deepEqual([PG.rangeOf('resources.kMax'), PG.rangeOf('rates.rework.tasks'), PG.rangeOf('ceilingPermille'), PG.rangeOf('rates.sonnetReworkFactor')], [[1, 12], [0, 900], [1000, 5000], [1, 10]]);
   assert.equal(PG.unitOf('tokens.perTaskPr'), 'tokens');
   assert.equal(PG.traceFor('nope', {}), null);
-  const nine = pageData().plan;
-  assert.equal(PG.sameVendor({ policies: [{ id: 'x', build: 'a', review: 'b' }], prices: {} }, { track: RUN(nine), policy: 'x' }, nine), null);
-  assert.equal(PG.sameVendor({ policies: [{ id: 'x', build: 'a', review: 'a' }], prices: {} }, { track: 'classic', policy: 'x' }, nine), false);
+  assert.equal(PG.sameVendor({ policies: [{ id: 'x', build: 'a', review: 'b' }], prices: {} }, { track: RUN, policy: 'x' }), null);
+  assert.equal(PG.sameVendor({ policies: [{ id: 'x', build: 'a', review: 'a' }], prices: {} }, { track: 'classic', policy: 'x' }), false);
   assert.equal(PG.defaultSelection({ scenarios: [{ id: 'classic/x/k1', track: 'classic' }], tracks: {} }), 'classic/x/k1');
   assert.equal(PG.defaultSelection({ scenarios: [], tracks: {} }), null);
   assert.equal(PG.valueText({ value: 'not available', status: 'not-available' }), 'not available');
@@ -597,56 +595,72 @@ test('the page helpers: formats, words and ranges', () => {
   assert.equal(PG.editable({ value: { a: 1, m: 2, b: 3 }, status: 'measured' }), true);
 });
 
-// ---- EP-autopilot-run-S05 R16 and R16a (T06): the page reads the tracks through the bridge ----------------------
-// The live plan in both namings, from its run track: v1 holds it as autopilot; v2 as autopilot-build, with a copy of
-// it as autopilot-full (fewer actions, so a page that drew it would show it). Either way the live plan is named today.
-function shapes(plan) {
-  const run = RUN(plan);
-  const rename = (to) => (id) => (typeof id === 'string' && id.startsWith(`${run}/`) ? `${to}/${id.slice(run.length + 1)}` : id);
-  const track = (to) => Object.fromEntries(Object.entries(plan.tracks[run]).map(([k, v]) => [k, Array.isArray(v) ? v.map(rename(to)) : rename(to)(v)]));
-  const auto = (to, extra = {}) => plan.scenarios.filter((x) => x.track === run).map((x) => ({ ...JSON.parse(JSON.stringify(x)), id: rename(to)(x.id), track: to, ...extra }));
-  const classic = plan.scenarios.filter((x) => x.track === 'classic');
-  return {
-    v1: { ...plan, scenarios: [...auto('autopilot'), ...classic], tracks: { autopilot: track('autopilot'), classic: plan.tracks.classic } },
-    v2: { ...plan, scenarios: [...auto('autopilot-build'), ...auto('autopilot-full', { ownerActionsPermille: 1 }), ...classic],
-      tracks: { 'autopilot-build': track('autopilot-build'), 'autopilot-full': track('autopilot-full'), classic: plan.tracks.classic } },
-  };
-}
+// ---- EP-autopilot-run-S05 R16 (T13): the page reads autopilot-build only, says the estimate, shows the scope -----
+// One ready epic for one of the nine items: the Build track then uses its real story, so it is no estimate.
+const READY = [{ id: 'EP-ready', refs: ['engine#730'], stories: [{ id: 'EP-ready-S01', repo: 'engine', ref: 'engine#730' }] }];
+const handSub = (p) => p.doc.querySelectorAll('#hand-chart .hrow .who small').map((x) => x.textContent);
 
-test('R16a: trackOf reads a track by its key, and an autopilot- key falls back to v1\'s autopilot; runTrack names the run track', () => {
+test('R16: the bridge is gone — the page reads autopilot-build only, and a v1 plan\'s autopilot is not read', () => {
+  for (const name of ['runTrack', 'drawnTracks']) assert.equal(Object.hasOwn(PG, name), false, name);
+  assert.equal(PG.RUN_TRACK, 'autopilot-build');
+  assert.deepEqual(PG.DRAWN_TRACKS, ['autopilot-build', 'classic']);
   const v1 = { tracks: { autopilot: { balanced: 'a' }, classic: { balanced: 'c' } } };
-  const v2 = { tracks: { 'autopilot-build': { balanced: 'b' }, 'autopilot-full': { balanced: 'f' }, classic: { balanced: 'c' } } };
-  assert.deepEqual([PG.trackOf(v1, 'autopilot-build'), PG.trackOf(v1, 'autopilot-full'), PG.trackOf(v1, 'autopilot'), PG.trackOf(v1, 'classic')], [{ balanced: 'a' }, { balanced: 'a' }, { balanced: 'a' }, { balanced: 'c' }]);
-  assert.deepEqual([PG.trackOf(v2, 'autopilot-build'), PG.trackOf(v2, 'autopilot-full'), PG.trackOf(v2, 'autopilot')], [{ balanced: 'b' }, { balanced: 'f' }, null]);
-  assert.equal(PG.trackOf(v1, 'other'), null, 'only an autopilot- key falls back');
+  assert.deepEqual([PG.trackOf(v1, 'autopilot-build'), PG.trackOf(v1, 'autopilot-full'), PG.trackOf(v1, 'autopilot'), PG.trackOf(v1, 'classic')], [null, null, { balanced: 'a' }, { balanced: 'c' }]);
   assert.equal(PG.trackOf({}, 'classic'), null);
   assert.equal(PG.trackOf(null, 'autopilot-build'), null);
-  assert.deepEqual([PG.runTrack(v1), PG.runTrack(v2), PG.runTrack({}), PG.runTrack(null)], ['autopilot', 'autopilot-build', 'autopilot', 'autopilot']);
-  const { v1: n1, v2: n2 } = shapes(pageData().plan);
-  assert.deepEqual([RUN(n1), RUN(n2)], [PG.runTrack(n1), PG.runTrack(n2)], 'the tests\' helper and the page agree');
-  assert.deepEqual(shapes(n2), shapes(n1), 'the helper reads either naming');
+  assert.equal(PG.trackOf({ tracks: {} }, 'toString'), null, 'only the plan\'s own keys');
+  const v1Plan = { scenarios: [{ id: 'autopilot/x/k1', track: 'autopilot' }, { id: 'classic/x/k1', track: 'classic' }], tracks: { autopilot: { balanced: 'autopilot/x/k1' }, classic: { balanced: 'classic/x/k1' } } };
+  assert.deepEqual(PG.drawnOf(v1Plan).map((s) => s.id), ['classic/x/k1']);
+  assert.equal(PG.defaultSelection(v1Plan), 'classic/x/k1');
 });
 
-test('R16: on a v2 plan the page draws autopilot-build and classic only, the same as v1 autopilot, and never autopilot-full', () => {
+test('R16: the live plan has three tracks; the page draws autopilot-build and classic only, never autopilot-full', () => {
   const data = pageData();
-  const { v1: plan1, v2: plan2 } = shapes(data.plan);
-  const v1 = pageDom({ ...data, plan: plan1 });
-  const v2Data = { ...data, plan: plan2 };
-  const p = pageDom(v2Data);
+  assert.deepEqual(Object.keys(data.plan.tracks), ['autopilot-build', 'autopilot-full', 'classic']);
+  const p = pageDom(data);
   const ids = (q) => p.doc.querySelectorAll(q).map((n) => n.getAttribute('data-id'));
-  assert.equal(p.doc.querySelectorAll('#trade circle').length, drawnOf(v2Data.plan).length);
-  assert.equal(drawnOf(v2Data.plan).length, drawnOf(plan1).length, 'the two drawn tracks hold as many scenarios as v1');
-  for (const q of ['#trade circle', '#scenarios .sc']) assert.deepEqual(ids(q).filter((id) => id.startsWith('autopilot-full/')), [], q);
-  assert.ok(ids('#scenarios .sc').includes(v2Data.plan.tracks['autopilot-build'].balanced));
-  assert.equal(p.api.state.selected, v2Data.plan.tracks['autopilot-build'].balanced, 'Build\'s balanced is shown first');
-  assert.match(p.text('choose-body'), reOf(`yad auto choose G-engine-nine --track autopilot --scope build --scenario ${v2Data.plan.tracks['autopilot-build'].balanced}`));
-  // The whole page reads as on v1, apart from the ids that name the track: its text, and every dot's label.
-  const v1Ids = (t) => t.replaceAll('autopilot-build/', 'autopilot/');
+  // Counts and ids come from the plan, so a change to the policies or the k range moves them with it.
+  assert.ok(data.plan.scenarios.some((s) => s.track === 'autopilot-full'), 'the plan has Full scenarios, which the page leaves out');
+  assert.equal(p.doc.querySelectorAll('#trade circle').length, drawnOf(data.plan).length, 'one dot per Build and classic scenario');
+  assert.equal(drawnOf(data.plan).length, 24, 'today: 18 Build options and 6 classic ones');
+  for (const q of ['#trade circle', '#scenarios .sc']) assert.deepEqual(ids(q).filter((id) => !/^(autopilot-build|classic)\//.test(id)), [], q);
+  const cards = [...new Set([...PG.PICKS.map((k) => runOf(data.plan)[k]), data.plan.tracks.classic.balanced])];
+  assert.deepEqual([...ids('#scenarios .sc')].sort(), cards.sort());
+  assert.ok(ids('#scenarios .sc').includes('autopilot-build/P2-tiered/k6'), 'one literal anchor');
+  assert.equal(p.api.state.selected, 'autopilot-build/P2-tiered/k6', 'Build\'s balanced is shown first');
+  assert.match(p.text('choose-body'), /yad auto choose G-engine-nine --track autopilot --scope build --scenario autopilot-build\/P2-tiered\/k6/);
   const shown = (n) => (n.nodeType === 3 ? n.data : ['script', 'style'].includes(n.localName) ? '' : n.childNodes.map(shown).join(''));
   assert.equal(shown(p.doc.body).includes('autopilot-full'), false);
-  assert.equal(v1Ids(shown(p.doc.body)), shown(v1.doc.body));
-  const labels = (x) => x.doc.querySelectorAll('#trade circle').map((c) => c.getAttribute('aria-label'));
-  assert.deepEqual(labels(p).map(v1Ids), labels(v1));
+});
+
+test('TC-31 (page half): the shown Build scenario says "estimate: uses guessed stories" when it has estimate, and not otherwise', () => {
+  const guessed = pageDom(pageData());
+  assert.equal(guessed.api.state.plan.scenarios.find((s) => s.id === 'autopilot-build/P2-tiered/k6').estimate, true);
+  assert.deepEqual(handSub(guessed), ['today', 'balanced · estimate: uses guessed stories']);
+  // Another Build scenario shown: the words stay beside it.
+  guessed.doc.querySelectorAll('#scenarios .sc').find((b) => b.getAttribute('data-id') === guessed.api.state.plan.tracks['autopilot-build'].fastest).click();
+  assert.deepEqual(handSub(guessed), ['today', 'fastest · estimate: uses guessed stories']);
+  const real = pageDom(pageData({ epics: READY }));
+  assert.equal(real.api.state.plan.scenarios.some((s) => s.estimate), false, 'a ready epic: no scenario is an estimate');
+  assert.deepEqual(handSub(real), ['today', 'balanced']);
+  assert.equal(real.doc.body.textContent.includes('guessed stories'), false);
+  assert.equal(PG.estimateWords({ track: 'autopilot-build', estimate: true }), 'estimate: uses guessed stories');
+  assert.equal(PG.estimateWords({ track: 'autopilot-build' }), null);
+  assert.equal(PG.estimateWords({ track: 'classic', estimate: true }), null, 'only a Build scenario');
+  assert.equal(PG.estimateWords(null), null);
+});
+
+test('R16: the "Chosen" banner shows the decision\'s scope; classic and a decision with no scope read as before', () => {
+  const build = pageDom(pageData({ decision: (sha) => ({ goalId: 'G-engine-nine', track: 'autopilot', scope: 'build', scenario: 'autopilot-build/P2-tiered/k6', planSha: sha, choseBy: 'owner', date: '2026-12-24' }) }));
+  assert.match(build.text('report-states'), /^Chosen: autopilot · build · autopilot-build\/P2-tiered\/k6\.Recorded by owner on 2026-12-24/);
+  assert.match(build.text('choose-body'), /^Recorded: autopilot · build · autopilot-build\/P2-tiered\/k6by owner on 2026-12-24/);
+  const classic = pageDom(pageData({ decision: (sha) => ({ goalId: 'G-engine-nine', track: 'classic', scope: null, scenario: 'classic/classic-today/k3', planSha: sha, choseBy: 'owner', date: '2026-12-24' }) }));
+  assert.match(classic.text('report-states'), /^Chosen: classic · classic\/classic-today\/k3\.Recorded by owner/);
+  assert.deepEqual([
+    PG.choiceWords({ track: 'autopilot', scope: 'full', scenario: 'autopilot-full/P1/k2' }),
+    PG.choiceWords({ track: 'autopilot', scenario: 'x' }),
+    PG.choiceWords({ track: 'classic', scope: null, scenario: null }),
+  ], ['autopilot · full · autopilot-full/P1/k2', 'autopilot · x', 'classic']);
 });
 
 // ---- EP-autopilot-live-fixes-S02: the redrawn "How far to trust these numbers" ----------------------------------
@@ -735,7 +749,7 @@ test('trust section: the live plan — missing inputs grouped by what fills them
 
 test('trust section: the verdict has five states, decided in order', () => {
   const live = pageDom(liveData());
-  const a = PG.picksOf(live.api.state.plan, RUN(live.api.state.plan)).balanced, c = PG.picksOf(live.api.state.plan, 'classic').balanced;
+  const a = PG.picksOf(live.api.state.plan, RUN).balanced, c = PG.picksOf(live.api.state.plan, 'classic').balanced;
   assert.equal(verdict(live).textContent, `Not readyTime and cost cannot be shown yet.9 inputs have no data. The plan's time and cost are worked out from them, so they read "not available" instead of a guess. Your actions (${PG.acts(a.ownerActionsPermille)} against ${PG.acts(c.ownerActionsPermille)}) do not need them.`);
   assert.ok(verdict(live).classList.contains('not-ready'));
   const partly = pageDom(pageData());
@@ -766,7 +780,7 @@ const LIVE2_KNOWN = {
 };
 const live2Data = () => pageData({ edit: restate(LIVE.map((row) => (LIVE2_KNOWN[row[0]] ? [row[0], ...LIVE2_KNOWN[row[0]]] : row))) });
 // A plan of one Autopilot and one classic scenario; each says whether its time and its cost are "not available".
-const naPlan = (auto, classic) => ({ scenarios: [['autopilot', auto], ['classic', classic]].map(([track, [time, cost]]) => ({ id: track, track, timeMin: time ? M.NA : 100, costMicroUsd: { total: cost ? M.NA : 5 } })) });
+const naPlan = (auto, classic) => ({ scenarios: [['autopilot-build', auto], ['classic', classic]].map(([track, [time, cost]]) => ({ id: track, track, timeMin: time ? M.NA : 100, costMicroUsd: { total: cost ? M.NA : 5 } })) });
 
 test('trust section: the verdict\'s bold line names what is missing, and on which track', () => {
   const rows = [
@@ -793,10 +807,10 @@ test('trust section: the live plan of the second run — every time shown, Autop
   const p = pageDom(live2Data());
   const plan = p.api.state.plan;
   assert.ok(plan.scenarios.every((s) => !PG.isNA(s.timeMin)), 'every time is shown');
-  assert.ok(plan.scenarios.some((s) => s.track === RUN(plan) && PG.isNA(s.costMicroUsd.total)), 'Autopilot\'s cost is missing');
+  assert.ok(plan.scenarios.some((s) => s.track === RUN && PG.isNA(s.costMicroUsd.total)), 'Autopilot\'s cost is missing');
   assert.ok(plan.scenarios.filter((s) => s.track === 'classic').every((s) => !PG.isNA(s.costMicroUsd.total)), 'classic\'s cost is shown');
   assert.match(p.doc.querySelector('#accuracy .acc-missing h3').textContent, /^Missing 3$/);
-  const a = PG.picksOf(plan, RUN(plan)).balanced, c = PG.picksOf(plan, 'classic').balanced;
+  const a = PG.picksOf(plan, RUN).balanced, c = PG.picksOf(plan, 'classic').balanced;
   assert.equal(verdict(p).textContent, `No cost yetAutopilot's cost cannot be shown yet.Every time is shown. The cost is worked out from inputs that have no data, so it reads "not available" instead of a guess. What fills them is under Missing. Your actions (${PG.acts(a.ownerActionsPermille)} against ${PG.acts(c.ownerActionsPermille)}) do not need them.`);
   assert.ok(verdict(p).classList.contains('no-cost'));
   assert.equal(verdict(p).getAttribute('role'), 'status');
