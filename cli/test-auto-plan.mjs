@@ -635,6 +635,8 @@ test('CLI: without --json, the design\'s lines: planned, the three tracks, and t
     assert.notEqual(lines[1].slice('  Build '.length), lines[2].slice('  Full '.length), 'two tracks, two numbers');
     assert.match(lines[3], /^ {2}Classic 3 d 5 h · \$\d[\d,]*\.\d\d · 23 of your actions$/, "classic 23, as the design says");
     assert.equal(lines[4], '  next: yad auto choose G-engine-nine --track autopilot --scope build|full, or --track classic (you run it)');
+    // The record line (EP-autopilot-run-ui-update R1, typed from its ui-design.md section 0a).
+    assert.equal(lines[5], '  record: autopilot/G-engine-nine/ and docs/autopilot/G-engine-nine.md — commit them');
     assert.equal(lines.length, 7, 'and the record line, then the end');
     assert.doesNotMatch(r.out, /report:/, 'no report without one');
   } finally { s.done(); }
@@ -663,6 +665,29 @@ test('CLI: yad auto choose records the choice; a plain option is refused; no pla
     const none = s.yad(['auto', 'choose', 'G-none', '--track', 'classic', '--json']);
     assert.equal(none.status, 1);
     assert.equal(none.json().code, 'YAD-AUTO-NO-PLAN');
+  } finally { s.done(); }
+});
+
+// EP-autopilot-run-ui-update R2: choose's two success lines, typed from that epic's ui-design.md section 0b.
+test('CLI: without --json, yad auto choose prints the design\'s two lines: the choice, then the decision file', unix, () => {
+  const s = cliProduct();
+  try {
+    const { planSha } = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine', '--json']).json();
+    const sha = planSha.slice(0, 12);
+    const a = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scope', 'build', ...confirmAll()]);
+    assert.equal(a.status, 0, a.out + a.err);
+    assert.deepEqual(a.out.split('\n'), [
+      `✓ chose autopilot · build for G-engine-nine: autopilot-build/P2-tiered/k6 (plan ${sha})`,
+      '  decision: autopilot/G-engine-nine/decision.json — commit it with the plan',
+      '',
+    ]);
+    const c = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']);
+    assert.equal(c.status, 0, c.out + c.err);
+    assert.deepEqual(c.out.split('\n'), [
+      `✓ chose classic for G-engine-nine: classic/classic-today/k3 (plan ${sha})`,
+      '  decision: autopilot/G-engine-nine/decision.json — commit it with the plan',
+      '',
+    ]);
   } finally { s.done(); }
 });
 
