@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 process.env.YAD_NO_UPDATE_NOTIFIER = '1';
 process.env.YAD_PLATFORM_LOGIN = '0';
@@ -600,4 +600,83 @@ test('TC-60: earlier closes in runs count, a part of a block does not, and the l
     assert.ok(lines.includes('  EP-ap EP-ap-S01 in api: spec (T01) — closed on 2026-12-16 via agent by an agent: claude-code 2.1.0, claude-opus-5-5 (high), role build, run R1'));
     assert.ok(lines.includes('  … +1 more — yad status --json'), lines.join('\n'));
   } finally { fs.rmSync(P, { recursive: true, force: true }); }
+});
+
+// TC-25b (S04 R12, AD2): no CLI command takes `--actor`. Only the runner records who acted; a session never
+// names an actor. The scan runs on the real sources, and once more on a copy with each of its four points
+// broken, so a scan that stopped looking would fail here too. It checks the three build calls in bin/yad.mjs;
+// a flag reaches `o` only through the flag lists or a branch that names it, which points 1 and 4 cover.
+const isTestFile = (rel) => /(^|\/)test(-[^/]*)?\.(mjs|js)$/.test(rel);
+function sourcesOf(root) {
+  const out = [];
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      const r = `${rel}/${e.name}`;
+      if (e.isDirectory()) { if (e.name !== 'fixtures') walk(r); }
+      else if (/\.(mjs|js)$/.test(e.name) && !isTestFile(r)) out.push(r);
+    }
+  };
+  walk('bin');
+  walk('cli');
+  return out.sort();
+}
+// The source line that holds the one call `name(` in `src`; null when the call is missing or written twice.
+// Each build call fits on one line, so the line is the whole call, and a bracket in a string cannot cut it short.
+function callLine(src, name) {
+  const lines = src.split('\n').filter((l) => l.includes(`${name}(`));
+  return lines.length === 1 ? lines[0] : null;
+}
+let scanN = 0;
+// `o.actor`, `o?.actor`, `o['actor']`, `opts…` the same, and `const { actor } = o` (or `opts`).
+const READS_ACTOR = /\b(o|opts)\s*\??\.\s*actor\b|\b(o|opts)\s*(\?\.)?\[\s*['"`]actor['"`]\s*\]|\{[^}]*\bactor\b[^}]*\}\s*=\s*(o|opts)\b/;
+async function actorFlagProblems(root) {
+  const problems = [];
+  const flags = await import(`${pathToFileURL(path.join(root, 'cli/argv-flags.mjs')).href}?scan=${++scanN}`);
+  for (const set of ['VALUE_FLAGS', 'LIST_FLAGS']) if (flags[set].has('--actor')) problems.push(`${set} holds --actor`);
+  for (const rel of sourcesOf(root)) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+    if (READS_ACTOR.test(src)) problems.push(`${rel} reads an actor option`);
+    if (src.includes('--actor') && rel !== 'cli/agent-guard.mjs') problems.push(`${rel} names --actor`);
+  }
+  const yad = fs.readFileSync(path.join(root, 'bin/yad.mjs'), 'utf8');
+  for (const call of ['commands.buildStep', 'commands.buildTrust', 'commands.buildShip']) {
+    const args = callLine(yad, call);
+    if (args === null) problems.push(`bin/yad.mjs has not exactly one ${call} call`);
+    else if (/\bactor\b/.test(args)) problems.push(`bin/yad.mjs passes an actor to ${call}`);
+  }
+  const guard = fs.readFileSync(path.join(root, 'cli/agent-guard.mjs'), 'utf8');
+  if (!/a === '--actor' \|\| a\.startsWith\('--actor='\)/.test(guard)) problems.push('cli/agent-guard.mjs no longer refuses --actor');
+  return problems;
+}
+
+test('TC-25b: no CLI command takes --actor; the guard alone names it, to refuse it', async () => {
+  assert.ok(sourcesOf(ROOT).length > 100, 'the scan reads the CLI sources');
+  assert.deepEqual(await actorFlagProblems(ROOT), []);
+});
+
+test('TC-25b: the scan fails when any one of its points is broken', async () => {
+  const copy = tmp('yad-actor-scan-');
+  try {
+    fs.cpSync(path.join(ROOT, 'bin'), path.join(copy, 'bin'), { recursive: true });
+    fs.cpSync(path.join(ROOT, 'cli'), path.join(copy, 'cli'), { recursive: true, filter: (s) => path.relative(path.join(ROOT, 'cli'), s).split(path.sep)[0] !== 'fixtures' });
+    assert.deepEqual(await actorFlagProblems(copy), [], 'the clean copy passes');
+    const breaks = [
+      ['cli/argv-flags.mjs', "'--dir', ", "'--dir', '--actor', ", /VALUE_FLAGS holds --actor/],
+      ['cli/build.mjs', 'export ', 'const seen = (o) => o.actor;\nexport ', /cli\/build\.mjs reads an actor option/],
+      ['cli/gate.mjs', 'export ', 'const seen = (opts) => { const { actor } = opts; return actor; };\nexport ', /cli\/gate\.mjs reads an actor option/],
+      ['cli/ship.mjs', 'export ', "const seen = (o) => o?.['actor'];\nexport ", /cli\/ship\.mjs reads an actor option/],
+      ['bin/yad.mjs', "commands.buildTrust(o.dir, { story,", "commands.buildTrust(o.dir, { story, actor: null,", /passes an actor to commands\.buildTrust/],
+      ['cli/status.mjs', 'export ', "const HINT = 'use --actor';\nexport ", /cli\/status\.mjs names --actor/],
+      ['cli/agent-guard.mjs', "a === '--actor' || ", '', /no longer refuses --actor/],
+    ];
+    for (const [rel, from, to, want] of breaks) {
+      const file = path.join(copy, rel);
+      const clean = fs.readFileSync(file, 'utf8');
+      assert.ok(clean.includes(from), `${rel} still holds the text the break edits`);
+      fs.writeFileSync(file, clean.replace(from, to));
+      const problems = await actorFlagProblems(copy);
+      assert.ok(problems.some((p) => want.test(p)), `${rel}: ${problems.join('; ')}`);
+      fs.writeFileSync(file, clean);
+    }
+  } finally { fs.rmSync(copy, { recursive: true, force: true }); }
 });
