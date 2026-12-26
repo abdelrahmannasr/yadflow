@@ -2,7 +2,7 @@
 // engine issues. TC-29 to TC-36, TC-45, and the CLI half of TC-18 to TC-20.
 // Every case runs on a temp Product with its own HOME and env, and a fake `gh`: no test reaches the network,
 // the real home or this machine's session logs.
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1503,5 +1503,239 @@ test('CLI: yad auto plan prints readGoal\'s links note as a warning, and puts it
     const t = s.yad(['auto', 'plan', goal, '--id', 'G-unread']);
     assert.equal(t.status, 0, t.out + t.err);
     assert.equal(t.out.split('\n').filter((l) => l === `  ! ${note}`).length, 1, t.out + t.err);
+  } finally { s.done(); }
+});
+
+// ---- EP-autopilot-run-S06 T05: decisionState, the run's `decision` row (R6, Owner decision 19) ----------------
+
+const CHOOSE_STEP = ['`yad auto choose G-engine-nine --track autopilot --scope build`'];
+const AGAIN_STEP = ['`yad auto plan <goal> --id G-engine-nine`, then choose again'];
+const CALIBRATE = ['run `yad auto calibrate` and commit it, then plan the goal again'];
+// A planned Product with the person's Autopilot choice of the balanced build scenario. `dec` rewrites decision.json
+// from the one choose wrote; `replan` edits plan.json and records the choice for the edited plan, so check 6 does
+// not answer first; `reset` puts the three files back as plan and choose wrote them.
+function chosen() {
+  const s = product();
+  const plan = planIt(s);
+  const c = answer(() => P.runChoose(s.root, 'G-engine-nine', { track: 'autopilot', scope: 'build', confirm: NINE_REFS, json: true, env: s.env, now: NOW, runner: fakeRunner(s).runner }));
+  assert.equal(c.ok, true, JSON.stringify(c));
+  const kept = Object.fromEntries(['plan.json', 'inputs.json', 'decision.json'].map((f) => [f, readRec(s, f)]));
+  const file = (f) => path.join(s.root, 'autopilot', 'G-engine-nine', f);
+  const put = (f, text) => fs.writeFileSync(file(f), text);
+  const dec = (edit) => { const d = JSON.parse(kept['decision.json']); edit(d); put('decision.json', JSON.stringify(d)); };
+  const replan = (edit) => { editPlan(s, edit); dec((d) => { d.planSha = hex(readRec(s, 'plan.json')); }); };
+  const reset = () => { for (const [f, t] of Object.entries(kept)) put(f, t); };
+  return { ...s, plan, balanced: plan.tracks['autopilot-build'].balanced, file, put, dec, replan, reset, state: (id = 'G-engine-nine') => P.decisionState(s.root, id) };
+}
+const refused = (message, steps) => ({ ok: false, message, steps });
+
+test('decisionState: a good choice passes with its scope, scenario and planSha; full passes here too; nothing is written', () => {
+  const s = chosen();
+  try {
+    const files = tree(s.root).filter((f) => !f.startsWith('.git')).map((f) => [f, fs.statSync(path.join(s.root, f)).isFile() ? fs.readFileSync(path.join(s.root, f), 'utf8') : null]);
+    assert.deepEqual(s.state(), { ok: true, scope: 'build', scenario: s.balanced, planSha: s.plan.planSha, inputsSha: hex(readRec(s, 'inputs.json')) });
+    assert.equal(s.state().inputsSha, JSON.parse(readRec(s, 'plan.json')).inputsSha, 'the bytes read are the ones the plan hashed');
+    assert.deepEqual(tree(s.root).filter((f) => !f.startsWith('.git')).map((f) => [f, fs.statSync(path.join(s.root, f)).isFile() ? fs.readFileSync(path.join(s.root, f), 'utf8') : null]), files, 'nothing written');
+    // `full` passes the mode check; its scenario is read on the autopilot-full track (S08 refuses the scope).
+    const full = s.plan.tracks['autopilot-full'].balanced;
+    s.dec((d) => { d.scope = 'full'; d.scenario = full; });
+    assert.deepEqual(s.state(), { ok: true, scope: 'full', scenario: full, planSha: s.plan.planSha, inputsSha: hex(readRec(s, 'inputs.json')) });
+    // A build scenario under full is not named on that track.
+    s.dec((d) => { d.scope = 'full'; });
+    assert.deepEqual(s.state(), refused(`${s.balanced} cannot be run: it is not a named scenario of the autopilot-full track`, ['`yad auto choose G-engine-nine --track autopilot --scope full`']));
+  } finally { s.done(); }
+});
+
+test('decisionState: 1 — no plan, no decision.json, or one that cannot be read is "no choice is recorded"', () => {
+  const s = chosen();
+  try {
+    const none = refused('no choice is recorded for G-engine-nine', CHOOSE_STEP);
+    fs.rmSync(s.file('decision.json'));
+    assert.deepEqual(s.state(), none, 'no decision.json');
+    for (const text of ['{ broken', '[]', 'null', '"autopilot"']) {
+      s.put('decision.json', text);
+      assert.deepEqual(s.state(), none, text);
+    }
+    fs.rmSync(s.file('decision.json'));
+    fs.mkdirSync(s.file('decision.json'));
+    assert.deepEqual(s.state(), none, 'a folder');
+    fs.rmSync(s.file('decision.json'), { recursive: true });
+    s.reset();
+    s.put('plan.json', '{ broken');
+    assert.deepEqual(s.state(), none, 'a plan that does not parse');
+    assert.deepEqual(s.state('G-nothing'), refused('no choice is recorded for G-nothing', ['`yad auto choose G-nothing --track autopilot --scope build`']));
+  } finally { s.done(); }
+});
+
+test('decisionState: 2 and 3 — a classic choice, and a choice with no mode (AD13), each fail alone', () => {
+  const s = chosen();
+  try {
+    s.dec((d) => { d.track = 'classic'; });
+    assert.deepEqual(s.state(), refused('G-engine-nine was chosen for classic, not Autopilot', CHOOSE_STEP));
+    s.dec((d) => { delete d.track; });
+    assert.deepEqual(s.state(), refused('G-engine-nine was chosen for no track, not Autopilot', CHOOSE_STEP));
+    s.dec((d) => { d.track = ''; });
+    assert.deepEqual(s.state(), refused('G-engine-nine was chosen for no track, not Autopilot', CHOOSE_STEP), 'an empty track');
+    s.dec((d) => { d.track = 'auto\u001b[31mpilot'; });
+    assert.equal(s.state().message, 'G-engine-nine was chosen for auto [31mpilot, not Autopilot', 'a file value goes through forTerminal');
+    const noMode = refused('the choice for G-engine-nine has no mode (an older choice)', AGAIN_STEP);
+    s.dec((d) => { delete d.scope; });
+    assert.deepEqual(s.state(), noMode);
+    for (const scope of ['', 'Build', 'autopilot', null, 1]) {
+      s.dec((d) => { d.scope = scope; });
+      assert.deepEqual(s.state(), noMode, String(scope));
+    }
+  } finally { s.done(); }
+});
+
+test('decisionState: 4 and 5 — an old plan, and an inputs.json edited after the plan (Owner decision 19), each fail alone', () => {
+  const s = chosen();
+  try {
+    s.replan((p) => { p.formulaVersion = 'autopilot-model/1'; });
+    assert.deepEqual(s.state(), refused('the plan of G-engine-nine was made by an older planner (autopilot-model/1)', AGAIN_STEP));
+    s.replan((p) => { delete p.formulaVersion; });
+    assert.deepEqual(s.state(), refused('the plan of G-engine-nine was made by an older planner (no formula version)', AGAIN_STEP));
+    s.replan((p) => { p.formulaVersion = 'autopilot-model/\u00071'; });
+    assert.equal(s.state().message, 'the plan of G-engine-nine was made by an older planner (autopilot-model/ 1)', 'forTerminal');
+    s.reset();
+    const edited = refused('the inputs of G-engine-nine do not match its plan (inputsSha)', AGAIN_STEP);
+    // The same object in another form: the bytes on disk are what is hashed.
+    s.put('inputs.json', JSON.stringify(JSON.parse(readRec(s, 'inputs.json'))));
+    assert.deepEqual(s.state(), edited, 'inputs.json rewritten');
+    fs.rmSync(s.file('inputs.json'));
+    assert.deepEqual(s.state(), edited, 'inputs.json removed');
+    s.reset();
+    for (const sha of [undefined, 42, null]) {
+      s.replan((p) => { if (sha === undefined) delete p.inputsSha; else p.inputsSha = sha; });
+      assert.deepEqual(s.state(), edited, `inputsSha ${sha}`);
+    }
+    s.reset();
+    s.replan((p) => { p.inputsSha = p.inputsSha.toUpperCase(); });
+    assert.deepEqual(s.state(), edited, 'another case never matches');
+    // No inputs.json and no inputsSha: nothing matches, so an unread file never passes.
+    s.reset();
+    s.replan((p) => { p.inputsSha = null; });
+    fs.rmSync(s.file('inputs.json'));
+    assert.deepEqual(s.state(), edited, 'no inputs.json, inputsSha null');
+  } finally { s.done(); }
+});
+
+test('decisionState: 6 — a plan.json edited after the choice names both shas; a planSha that is not a string is "none"', () => {
+  const s = chosen();
+  try {
+    editPlan(s, (p) => { p.note = 'edited'; });
+    const now = hex(readRec(s, 'plan.json'));
+    assert.notEqual(now, s.plan.planSha);
+    assert.deepEqual(s.state(), refused(`the plan changed after you chose it (plan ${now.slice(0, 12)}, chosen ${s.plan.planSha.slice(0, 12)})`, AGAIN_STEP));
+    s.reset();
+    for (const sha of [42, null, '', undefined]) {
+      s.dec((d) => { if (sha === undefined) delete d.planSha; else d.planSha = sha; });
+      assert.deepEqual(s.state(), refused(`the plan changed after you chose it (plan ${s.plan.planSha.slice(0, 12)}, chosen none)`, AGAIN_STEP), String(sha));
+    }
+    s.dec((d) => { d.planSha = '\u001b]0;x\u0007'; });
+    assert.equal(s.state().message, `the plan changed after you chose it (plan ${s.plan.planSha.slice(0, 12)}, chosen  ]0;x )`, 'forTerminal');
+  } finally { s.done(); }
+});
+
+test('decisionState: 7 — a scenario with a number "not available", one not named on its track, and no scenario at all', () => {
+  const s = chosen();
+  try {
+    s.replan((p) => { p.scenarios.find((x) => x.id === s.balanced).timeMin = 'not available'; });
+    assert.deepEqual(s.state(), refused(`${s.balanced} cannot be run: its timeMin is "not available"`, CALIBRATE));
+    s.replan((p) => { const x = p.scenarios.find((y) => y.id === s.balanced); x.timeMin = -1; x.costMicroUsd.total = 1.5; });
+    assert.deepEqual(s.state(), refused(`${s.balanced} cannot be run: its timeMin and costMicroUsd.total are "not available"`, CALIBRATE));
+    s.reset();
+    const notNamed = (id) => refused(`${id} cannot be run: it is not a named scenario of the autopilot-build track`, CHOOSE_STEP);
+    const plain = s.plan.scenarios.find((x) => x.track === 'autopilot-build' && !Object.values(s.plan.tracks['autopilot-build']).includes(x.id)).id;
+    s.dec((d) => { d.scenario = plain; });
+    assert.deepEqual(s.state(), notNamed(plain), 'a plain option');
+    s.dec((d) => { d.scenario = s.plan.tracks.classic.balanced; });
+    assert.deepEqual(s.state(), notNamed(s.plan.tracks.classic.balanced), 'another track\'s scenario');
+    // No scenario is never read as the track's balanced one, as choose's default would.
+    for (const sc of [undefined, null, '', 3]) {
+      s.dec((d) => { if (sc === undefined) delete d.scenario; else d.scenario = sc; });
+      assert.deepEqual(s.state(), refused('the choice for G-engine-nine names no scenario', CHOOSE_STEP), String(sc));
+    }
+    s.dec((d) => { d.scenario = 'x\u001b[2Jy'; });
+    assert.equal(s.state().message, 'x [2Jy cannot be run: it is not a named scenario of the autopilot-build track', 'forTerminal');
+  } finally { s.done(); }
+});
+
+test('decisionState: R6\'s order when two checks would fail: 1, 2, 3, then 4 and 5 before 6, and 6 before 7', () => {
+  const s = chosen();
+  try {
+    const first = () => s.state().message;
+    s.dec((d) => { d.track = 'classic'; delete d.scope; });
+    assert.match(first(), /was chosen for classic/, '2 before 3');
+    s.dec((d) => { delete d.scope; });
+    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/1'; });
+    assert.match(first(), /has no mode/, '3 before 4');
+    // The plan edited, the choice not moved: 4 still answers before 6.
+    s.dec(() => {});
+    assert.match(first(), /older planner/, '4 before 5 and 6');
+    s.put('inputs.json', `${readRec(s, 'inputs.json')} `);
+    assert.match(first(), /older planner/, '4 before 5');
+    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/2'; });
+    assert.match(first(), /do not match its plan/, '5 before 6');
+    s.reset();
+    editPlan(s, (p) => { p.scenarios.find((x) => x.id === s.balanced).timeMin = 'not available'; });
+    assert.match(first(), /the plan changed after you chose it/, '6 before 7');
+  } finally { s.done(); }
+});
+
+test('decisionState: a goal id that is not one answers ok: false and reads nothing', () => {
+  const s = chosen();
+  const seen = [];
+  const keep = { lstat: fs.lstatSync, open: fs.openSync, read: fs.readFileSync };
+  const spies = [mock.method(fs, 'lstatSync', (...a) => { seen.push(a[0]); return keep.lstat(...a); }),
+    mock.method(fs, 'openSync', (...a) => { seen.push(a[0]); return keep.open(...a); }),
+    mock.method(fs, 'readFileSync', (...a) => { seen.push(a[0]); return keep.read(...a); })];
+  try {
+    const long = `G-${'a'.repeat(63)}`;
+    assert.equal(long.length, 65);
+    for (const id of ['../G-engine-nine', 'G-Engine-Nine', 'G-engine-nine/', '', undefined, 42, long]) {
+      seen.length = 0;
+      const r = P.decisionState(s.root, id);
+      assert.deepEqual(r, refused(`"${id === undefined ? 'undefined' : id}" is not a goal id`, ['a goal id is G- and lower-case words joined by -, at most 64 characters (G-engine-nine)']), String(id));
+      assert.deepEqual(seen, [], `nothing read for ${id}`);
+    }
+    assert.equal(P.decisionState(s.root, 'G-\u001b[31m').message, '"G- [31m" is not a goal id', 'forTerminal');
+    // The spies see a read for a good id, so the empty lists above mean something.
+    seen.length = 0;
+    assert.equal(P.decisionState(s.root, 'G-engine-nine').ok, true);
+    assert.ok(seen.length > 0);
+  } finally { for (const m of spies) m.mock.restore(); s.done(); }
+});
+
+test('decisionState and runChoose share checks 4, 5 and 7: each plan edit refuses both, for the same reason', () => {
+  const s = chosen();
+  try {
+    const choose = () => answer(() => P.runChoose(s.root, 'G-engine-nine', { track: 'autopilot', scope: 'build', scenario: s.balanced, confirm: NINE_REFS, json: true, env: s.env, now: NOW, runner: fakeRunner(s).runner }));
+    const cases = [
+      ['an old plan', () => s.replan((p) => { p.formulaVersion = 'autopilot-model/1'; }), /older planner \(autopilot-model\/1\)/],
+      ['edited inputs', () => s.put('inputs.json', `${readRec(s, 'inputs.json')}\n`), /do not match its plan \(inputsSha\)/],
+      ['a cost not available', () => s.replan((p) => { p.scenarios.find((x) => x.id === s.balanced).costMicroUsd.total = 'not available'; }), /its costMicroUsd\.total is "not available"/],
+    ];
+    for (const [name, edit, why] of cases) {
+      s.reset();
+      edit();
+      const d = s.state();
+      assert.equal(d.ok, false, name);
+      assert.match(d.message, why, name);
+      const c = choose();
+      assert.equal(c.ok, false, name);
+      assert.match(c.error, why, name);
+    }
+    // A classic-track scenario under autopilot-build: choose refuses it, and so does the row.
+    s.reset();
+    const classic = s.plan.tracks.classic.balanced;
+    const c = answer(() => P.runChoose(s.root, 'G-engine-nine', { track: 'autopilot', scope: 'build', scenario: classic, confirm: NINE_REFS, json: true, env: s.env, now: NOW, runner: fakeRunner(s).runner }));
+    assert.deepEqual([c.ok, c.error], [false, `yad auto choose: ${classic} is not a named scenario of the autopilot-build track`]);
+    s.dec((d) => { d.scenario = classic; });
+    assert.deepEqual(s.state(), refused(`${classic} cannot be run: it is not a named scenario of the autopilot-build track`, CHOOSE_STEP));
+    // Both pass on the files as plan and choose wrote them.
+    s.reset();
+    assert.equal(s.state().ok, true);
+    assert.equal(choose().ok, true);
   } finally { s.done(); }
 });
