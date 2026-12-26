@@ -8,9 +8,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readPlainBytes, readPlainFile, refuseLinkedWrite, removeFile, writeFileAtomic } from '../lib.mjs';
+import { isPlainObject, readPlainBytes, readPlainFile, refuseLinkedWrite, removeFile, writeFileAtomic } from '../lib.mjs';
 import { maskTrigger, unitIdOk } from './stops.mjs';
 import { stopFilePath } from './lock.mjs';
+import { RUNNER, actorBlock } from './actor.mjs';
 import { stableStringify, sha256 } from './model.mjs';
 
 export const RECORD_DIR = 'autopilot';
@@ -119,10 +120,9 @@ export const readRunLog = (root, goalId) => readRunLogFull(root, goalId).records
 // EP-autopilot-S08 — the run-log append (contract: Events, `run-log.jsonl`). Every line of a goal's run log is
 // written here, by yad only (the guard and the file-edit hook refuse an agent's write of the file). `warning`,
 // `stop` and `notice` came first (S08); EP-autopilot-run-S04 adds the runner's own records. A new record is
-// checked strictly: exactly the contract's fields, each valid, and nothing dropped (RUN_RECORDS below).
-// `step`, `review` and `merge` carry an actor and are not written yet: they come in S04 T04.
-export const RUN_LOG_TYPES = Object.freeze(['warning', 'stop', 'notice', 'start', 'session', 'pr', 'outcome', 'resume', 'end', 'summary']);
-const ACTOR_TYPES = Object.freeze(['step', 'review', 'merge']);
+// checked strictly: exactly the contract's fields, each valid, and nothing dropped (RUN_RECORDS below). `step`,
+// `review` and `merge` also carry the actor of the act, tied to the record's run and to its type.
+export const RUN_LOG_TYPES = Object.freeze(['warning', 'stop', 'notice', 'start', 'session', 'step', 'pr', 'review', 'merge', 'outcome', 'resume', 'end', 'summary']);
 export const NOTICE_CHANNELS = Object.freeze(['terminal', 'log', 'desktop']);
 // The longest trigger kept: a command or a path list, cut so a long line does not fill the log.
 export const TRIGGER_MAX = 200;
@@ -161,12 +161,32 @@ const bool = (v) => typeof v === 'boolean';
 const STOP_ID = /^stop-[1-9][0-9]*$/;
 export const VERDICTS = Object.freeze(['pass', 'changes', 'block']);
 export const END_NEXT = Object.freeze(['resume', 'checkpoint-push', 'records-pr', 'review-prs', 'release']);
+export const STEP_RESULTS = Object.freeze(['ok', 'error', 'timeout', 'max-turns', 'max-budget', 'rate-limited', 'stopped']);
+export const MERGE_METHODS = Object.freeze(['merge', 'squash', 'rebase']);
+// Owner decision 11: a merge lists every condition, in this order (a shorter list is a merge with one unchecked).
+export const MERGE_CONDITIONS = Object.freeze(['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M6b', 'M7', 'M8']);
+const storyIdOk = (v) => typeof v === 'string' && /^EP-[a-z0-9-]+-S0*[1-9][0-9]*$/.test(v);
+// The contract's unit steps (as unitIdOk). A step record may name pr, review or merge too: the contract lists all
+// seven, and the runner story (S08) decides which ones it writes as a step.
+const UNIT_STEP_WORDS = Object.freeze(['spec', 'tasks', 'implement', 'checks', 'pr', 'review', 'merge']);
+// Owner decision 13: usage is exactly {costMicroUsd, tokens, read}; tokens is a whole number even when not read.
+const usageOk = (v) => exact(v, ['costMicroUsd', 'tokens', 'read'], (x, k) => (k === 'read' ? bool(x) : whole(x)));
+// The actor, whole (actor.mjs), in ACTOR_KEYS order; its run and role are checked against the record in `agree`.
+// A one-read snapshot first, so a value cannot pass actorBlock's check and then be written as another.
+const actorOk = (v) => (isPlainObject(v) ? actorBlock(Object.fromEntries(Object.entries(v))) : null);
 // An object with exactly `keys`, each passing `ok`: rebuilt in that order, or null.
+// Each value is read once: the value checked is the value written.
 const exact = (v, keys, ok) => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
-  const have = Object.keys(v);
-  if (have.length !== keys.length || !keys.every((k) => have.includes(k) && ok(v[k], k))) return null;
-  return Object.fromEntries(keys.map((k) => [k, v[k]]));
+  if (Object.keys(v).length !== keys.length) return null;
+  const out = {};
+  for (const k of keys) {
+    if (!Object.hasOwn(v, k)) return null;
+    const x = v[k];
+    if (!ok(x, k)) return null;
+    out[k] = x;
+  }
+  return out;
 };
 // One field: [name, check, why], with `opt` when the contract marks it `?`. A check gives true, or the value to
 // write (a nested object rebuilt in its order); anything else refuses.
@@ -186,12 +206,44 @@ const RUN_RECORDS = {
     f('assistant', oneOf('claude-code', 'codex'), 'claude-code or codex'),
     f('assistantVersion', textOk, 'text'),
   ],
+  step: [
+    f('unit', unitIdOk, 'a unit id'),
+    f('epic', epicIdOk, 'an epic id'),
+    f('story', storyIdOk, 'a story id'),
+    f('repo', repoOk, 'a repo name'),
+    f('step', oneOf(...UNIT_STEP_WORDS), UNIT_STEP_WORDS.join(', ')),
+    f('actor', actorOk, 'a whole actor block'),
+    f('result', oneOf(...STEP_RESULTS), STEP_RESULTS.join(', ')),
+    f('halted', bool, 'true or false'),
+    f('usage', usageOk, 'exactly {costMicroUsd, tokens, read}: whole numbers and a boolean'),
+    f('denied', whole, 'a whole number'),
+    f('elapsedMin', whole, 'a whole number'),
+  ],
   pr: [
     f('unit', unitIdOk, 'a unit id'),
     f('repo', repoOk, 'a repo name'),
     f('pr', count1, 'a whole number of 1 or more'),
     f('branch', textOk, 'text'),
     f('sha', shaOk, 'a SHA'),
+  ],
+  review: [
+    f('unit', unitIdOk, 'a unit id'),
+    f('repo', repoOk, 'a repo name'),
+    f('pr', count1, 'a whole number of 1 or more'),
+    f('sha', shaOk, 'a SHA'),
+    f('verdict', oneOf(...VERDICTS), VERDICTS.join(', ')),
+    f('findings', whole, 'a whole number'),
+    f('actor', actorOk, 'a whole actor block'),
+    f('usage', usageOk, 'exactly {costMicroUsd, tokens, read}: whole numbers and a boolean'),
+  ],
+  merge: [
+    f('unit', unitIdOk, 'a unit id'),
+    f('repo', repoOk, 'a repo name'),
+    f('pr', count1, 'a whole number of 1 or more'),
+    f('sha', shaOk, 'a SHA'),
+    f('method', oneOf(...MERGE_METHODS), MERGE_METHODS.join(', ')),
+    f('conditions', (v) => (Array.isArray(v) && v.length === MERGE_CONDITIONS.length && MERGE_CONDITIONS.every((c, i) => Object.hasOwn(v, i) && v[i] === c) ? [...MERGE_CONDITIONS] : null), MERGE_CONDITIONS.join(', ')),
+    f('actor', actorOk, 'a whole actor block'),
   ],
   outcome: [
     f('repo', repoOk, 'a repo name'),
@@ -227,9 +279,27 @@ const RUN_RECORDS = {
     f('contractHashAfter', (v) => typeof v === 'string' && /^sha256:[0-9a-f]{64}$/.test(v), 'sha256:<64 hex>', true),
   ],
 };
-// Fields that must agree inside one record (Owner decisions 7 and 8).
+// Fields that must agree inside one record (Owner decisions 6, 7 and 8).
+// A unit names a story, its own repo and its own type (Owner decision 7).
+const unitOf = (r, type) => {
+  const [story, repo, step] = r.unit.split('/');
+  return !storyIdOk(story) ? 'its unit does not name a story' : repo !== r.repo ? 'its unit\'s repo is not its repo' : step !== type ? `its unit is not a ${type} unit` : null;
+};
+const WRITERS = ['claude-code', 'codex'];
+// R7: the actor's run is the record's run; the type fixes the role, and which assistant may act.
+const actorFits = (r, role, assistants) => (r.actor.run !== r.run ? 'its actor\'s run is not its run'
+  : r.actor.role !== role ? `its actor's role must be ${role}`
+    : !assistants.includes(r.actor.assistant) ? `its actor must be ${assistants.join(' or ')}` : null);
 const agree = {
-  pr: (r) => (r.unit.split('/')[1] !== r.repo ? 'its unit\'s repo is not its repo' : r.unit.split('/')[2] !== 'pr' ? 'its unit is not a pr unit' : null),
+  // A step's unit is its own story, repo and step. The runner runs the checks step itself (AD1): only there may
+  // its actor be yad-runner.
+  step: (r) => (r.unit !== `${r.story}/${r.repo}/${r.step}` ? 'its unit is not its story/repo/step'
+    : r.story.replace(/-S[0-9]+$/, '') !== r.epic ? 'its story is not of its epic'
+    : actorFits(r, 'build', r.step === 'checks' ? [...WRITERS, RUNNER] : WRITERS)),
+  session: (r) => (storyIdOk(r.unit.split('/')[0]) ? null : 'its unit does not name a story'),
+  pr: (r) => unitOf(r, 'pr'),
+  review: (r) => unitOf(r, 'review') ?? actorFits(r, 'review', WRITERS),
+  merge: (r) => unitOf(r, 'merge') ?? actorFits(r, 'merge', [RUNNER]),
   resume: (r) => ((r.choice === 'skip') !== ('unit' in r) ? 'it has a unit exactly when the choice is skip'
     : 'ceiling' in r && r.choice !== 'resume' ? 'it has a ceiling only when the choice is resume' : null),
 };
@@ -261,7 +331,6 @@ function runRecord(rec) {
 // The record as it is written, or a reason it is refused (a string).
 function runLogRecord(rec) {
   if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return 'not an object';
-  if (ACTOR_TYPES.includes(rec.type)) return `type ${JSON.stringify(rec.type)} is not written yet: step, review and merge records carry an actor, and come in EP-autopilot-run-S04 T04`;
   if (!RUN_LOG_TYPES.includes(rec.type)) return `type ${JSON.stringify(rec.type)} is not a run-log type (${RUN_LOG_TYPES.join(', ')})`;
   if (RUN_RECORDS[rec.type]) return runRecord(rec);
   if (rec.type === 'warning') {
