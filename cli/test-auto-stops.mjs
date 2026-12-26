@@ -657,11 +657,147 @@ test('TC-23: a field read once, own fields only, and arrays copied: the record r
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
-test('TC-23: step, review and merge are not written yet: they carry an actor and come in T04', () => {
+// ---- EP-autopilot-run-S04 T04 / TC-23: step, review and merge, each with its actor ----------------------------
+
+const actor = (role, assistant, more = {}) => (assistant === 'yad-runner'
+  ? { kind: 'agent', track: 'autopilot', run: RUN, role, assistant, assistantVersion: '4.17.0', model: null, effort: null, session: null, ...more }
+  : { kind: 'agent', track: 'autopilot', run: RUN, role, assistant, assistantVersion: '2.1.0', model: 'claude-opus-5-5', effort: 'high', session: 'sess-0001', ...more });
+const REC_USAGE = { costMicroUsd: 400000, tokens: 12000, read: true };
+const REC_STEP = { type: 'step', run: RUN, unit: UNIT, epic: 'EP-x', story: 'EP-x-S01', repo: 'api', step: 'implement', actor: actor('build', 'claude-code'), result: 'ok', halted: false, usage: REC_USAGE, denied: 0, elapsedMin: 7 };
+const REC_CHECKS = { ...REC_STEP, unit: 'EP-x-S01/api/checks', step: 'checks', actor: actor('build', 'yad-runner'), usage: { costMicroUsd: 0, tokens: 0, read: true }, elapsedMin: 2 };
+const REC_REVIEW = { type: 'review', run: RUN, unit: 'EP-x-S01/api/review', repo: 'api', pr: 12, sha: SHA40, verdict: 'changes', findings: 3, actor: actor('review', 'codex'), usage: { costMicroUsd: 90000, tokens: 3000, read: false } };
+const REC_MERGE = { type: 'merge', run: RUN, unit: 'EP-x-S01/api/merge', repo: 'api', pr: 12, sha: SHA40, method: 'squash', conditions: ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M6b', 'M7', 'M8'], actor: actor('merge', 'yad-runner') };
+const REC_ACTED = { step: REC_STEP, checks: REC_CHECKS, review: REC_REVIEW, merge: REC_MERGE };
+const ACTOR_ORDER = ['kind', 'track', 'run', 'role', 'assistant', 'assistantVersion', 'model', 'effort', 'session'];
+
+test('TC-23: step, review and merge are written with their actors and read back key for key', () => {
   const T = tmp();
   try {
-    for (const type of ['step', 'review', 'merge']) refused(T, { type, run: RUN }, /not written yet: step, review and merge records carry an actor/);
-    refused(T, { type: 'deploy', run: RUN }, /not a run-log type/);
+    // Given in another key order, the record and its actor are written in the contract's order.
+    const given = Object.values(REC_ACTED).map((r) => shuffle({ ...r, actor: shuffle(r.actor), ...(r.usage ? { usage: shuffle(r.usage) } : {}) }));
+    const wrote = given.map((r) => R.appendRunLog(T, 'G-x', r, { now: NOW }));
+    const { records, unreadable } = R.readRunLogFull(T, 'G-x');
+    assert.deepEqual(unreadable, []);
+    Object.values(REC_ACTED).forEach((rec, i) => {
+      const want = { t: '2026-12-16T09:00:00.000Z', goalId: 'G-x', ...rec };
+      assert.deepEqual(wrote[i], want, rec.type);
+      assert.deepEqual(records[i], want, `${rec.type} read back`);
+      assert.deepEqual(Object.keys(records[i]), Object.keys(want), `${rec.type} key order`);
+      assert.deepEqual(Object.keys(records[i].actor), ACTOR_ORDER, `${rec.type} actor key order`);
+    });
+    assert.deepEqual(Object.keys(records[0].usage), ['costMicroUsd', 'tokens', 'read']);
+    assert.equal(records[1].actor.model, null, 'the runner\'s nulls are written');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: step, review and merge with a field missing, or one extra field (also in usage and actor), are refused', () => {
+  const T = tmp();
+  try {
+    for (const rec of Object.values(REC_ACTED)) {
+      for (const k of Object.keys(rec).filter((x) => x !== 'type')) refused(T, omit(rec, k));
+      refused(T, { ...rec, extra: 1 }, /has no field "extra"/);
+      refused(T, { ...rec, actor: { ...rec.actor, extra: 1 } });
+      refused(T, { ...rec, actor: omit(rec.actor, 'session') });
+      if (rec.usage) {
+        refused(T, { ...rec, usage: { ...rec.usage, extra: 1 } });
+        refused(T, { ...rec, usage: omit(rec.usage, 'tokens') });
+      }
+    }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: the actor is tied to the record: its run, the role the type names, and who may act', () => {
+  const T = tmp();
+  try {
+    const bad = [
+      [{ ...REC_STEP, actor: actor('build', 'claude-code', { run: 'R-other' }) }, /actor's run is not its run/],
+      [{ ...REC_MERGE, actor: actor('merge', 'yad-runner', { run: 'R-other' }) }, /actor's run is not its run/],
+      [{ ...REC_MERGE, actor: actor('merge', 'claude-code') }, /actor must be yad-runner/],
+      [{ ...REC_STEP, actor: actor('review', 'claude-code') }, /role must be build/],
+      [{ ...REC_REVIEW, actor: actor('build', 'codex') }, /role must be review/],
+      [{ ...REC_REVIEW, actor: actor('review', 'yad-runner') }, /actor must be claude-code or codex/],
+      [{ ...REC_MERGE, actor: actor('build', 'yad-runner') }, /role must be merge/],
+      // The runner acts in a step only on the checks step, which it runs itself (AD1).
+      [{ ...REC_STEP, actor: actor('build', 'yad-runner') }, /actor must be claude-code or codex/],
+      [{ ...REC_STEP, actor: { ...actor('build', 'yad-runner'), model: 'x' } }, /whole actor block/],
+    ];
+    for (const [rec, want] of bad) refused(T, rec, want);
+    assert.equal(R.appendRunLog(T, 'G-x', { ...REC_CHECKS, actor: actor('build', 'codex') }, { now: NOW }).actor.assistant, 'codex', 'a writer may close checks too');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: a bad unit, result, usage, method or condition list is refused', () => {
+  const T = tmp();
+  try {
+    const bad = [
+      [{ ...REC_STEP, unit: 'EP-x-S02/api/implement' }, /unit is not its story\/repo\/step/],
+      [{ ...REC_STEP, unit: 'EP-x-S01/web/implement' }, /unit is not its story\/repo\/step/],
+      [{ ...REC_STEP, step: 'tasks' }, /unit is not its story\/repo\/step/],
+      [{ ...REC_STEP, step: 'deploy' }], [{ ...REC_STEP, story: 'EP-x' }], [{ ...REC_STEP, story: 'EP-x-S00', unit: 'EP-x-S00/api/implement' }], [{ ...REC_STEP, epic: 'x' }],
+      [{ ...REC_STEP, epic: 'EP-y' }, /story is not of its epic/],
+      [{ ...REC_REVIEW, unit: 'EP-x-S01\u001b[31m/api/review' }, /does not name a story/],
+      [{ ...REC_MERGE, unit: 'nope/api/merge' }, /does not name a story/],
+      [{ ...FULL.session, unit: 'x/api/implement' }, /does not name a story/],
+      [{ ...REC_STEP, result: 'crashed' }], [{ ...REC_STEP, halted: 'no' }], [{ ...REC_STEP, denied: -1 }], [{ ...REC_STEP, elapsedMin: 1.5 }],
+      [{ ...REC_STEP, usage: { ...REC_USAGE, read: 'no' } }], [{ ...REC_STEP, usage: { ...REC_USAGE, tokens: null } }], [{ ...REC_STEP, usage: null }],
+      [{ ...REC_REVIEW, unit: 'EP-x-S01/api/merge' }, /not a review unit/],
+      [{ ...REC_REVIEW, unit: 'EP-x-S01/web/review' }, /unit's repo is not its repo/],
+      [{ ...REC_REVIEW, verdict: 'ok' }], [{ ...REC_REVIEW, findings: 1.5 }], [{ ...REC_REVIEW, pr: 0 }], [{ ...REC_REVIEW, sha: 'abc' }],
+      [{ ...REC_MERGE, unit: 'EP-x-S01/api/review' }, /not a merge unit/],
+      [{ ...REC_MERGE, method: 'ff' }],
+      [{ ...REC_MERGE, conditions: REC_MERGE.conditions.filter((c) => c !== 'M6b') }],
+      [{ ...REC_MERGE, conditions: [...REC_MERGE.conditions].reverse() }],
+      [{ ...REC_MERGE, conditions: [...REC_MERGE.conditions, 'M9'] }],
+      // eslint-disable-next-line no-sparse-arrays
+      [{ ...REC_MERGE, conditions: ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', , 'M7', 'M8'] }],
+      [{ ...REC_STEP, usage: { ...REC_USAGE, costMicroUsd: -0 } }], [{ ...REC_STEP, usage: { ...REC_USAGE, tokens: -0 } }],
+      [{ ...REC_STEP, denied: -0 }], [{ ...REC_STEP, elapsedMin: -0 }], [{ ...REC_REVIEW, findings: -0 }],
+    ];
+    for (const [rec, want] of bad) refused(T, rec, want);
+    for (const method of ['merge', 'squash', 'rebase']) assert.equal(R.appendRunLog(T, 'G-x', { ...REC_MERGE, method }, { now: NOW }).method, method);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: actor and usage are read once and copied; every actor kind is written and read back', () => {
+  const T = tmp();
+  try {
+    // A nested value that changes between reads is written as the value that was checked.
+    let n = 0;
+    const usage = { costMicroUsd: 1, read: true, get tokens() { n++; return n === 1 ? 5 : 'BOGUS'; } };
+    assert.equal(R.appendRunLog(T, 'G-x', { ...REC_STEP, usage }, { now: NOW }).usage.tokens, 5);
+    let m = 0;
+    const who = { ...actor('build', 'claude-code') };
+    Object.defineProperty(who, 'model', { enumerable: true, get() { m++; return m === 1 ? 'ok' : 'bad\nline'; } });
+    assert.equal(R.appendRunLog(T, 'G-x', { ...REC_STEP, actor: who }, { now: NOW }).actor.model, 'ok');
+    // The caller's objects are copied: changing them after the write changes neither the record nor the file.
+    const rec = JSON.parse(JSON.stringify(REC_MERGE));
+    const out = R.appendRunLog(T, 'G-x', rec, { now: NOW });
+    rec.conditions.pop();
+    rec.actor.role = 'build';
+    const step = JSON.parse(JSON.stringify(REC_STEP));
+    const outStep = R.appendRunLog(T, 'G-x', step, { now: NOW });
+    step.usage.tokens = 99;
+    step.actor.session = 'other';
+    const back = R.readRunLogFull(T, 'G-x').records;
+    assert.deepEqual(back.at(-2), out);
+    assert.deepEqual(back.at(-1), outStep);
+    // Each actor kind through write and read: a codex step that is not checks, and a claude-code review.
+    for (const r of [{ ...REC_STEP, actor: actor('build', 'codex') }, { ...REC_REVIEW, actor: actor('review', 'claude-code') }]) {
+      const w = R.appendRunLog(T, 'G-x', r, { now: NOW });
+      assert.deepEqual(R.readRunLogFull(T, 'G-x').records.at(-1), w);
+    }
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: a step written here is counted by runTotals as before: cost, elapsedMin and a halt', () => {
+  const T = tmp();
+  try {
+    R.appendRunLog(T, 'G-x', REC_STEP, { now: NOW });
+    R.appendRunLog(T, 'G-x', { ...REC_CHECKS, result: 'error', halted: true }, { now: NOW });
+    R.appendRunLog(T, 'G-x', REC_REVIEW, { now: NOW });
+    R.appendRunLog(T, 'G-x', REC_MERGE, { now: NOW });
+    const totals = S.runTotals(R.readRunLogFull(T, 'G-x').records);
+    assert.deepEqual(totals, { costMicroUsd: 400000 + 0 + 90000, timeMin: 7 + 2, halts: { 'EP-x-S01/api': 1 }, unreadable: [] });
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
