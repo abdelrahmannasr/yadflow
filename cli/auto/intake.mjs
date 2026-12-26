@@ -22,7 +22,7 @@
 // refusal's terminal line) and writes the decision record.
 import fs from 'node:fs';
 import path from 'node:path';
-import { run, readJSON, forTerminal } from '../lib.mjs';
+import { run, readJSON, forTerminal, isPlainObject } from '../lib.mjs';
 import { productConfigPath } from '../manifest.mjs';
 import { productIdentity } from '../members.mjs';
 import { repoSources } from '../standup.mjs';
@@ -31,9 +31,10 @@ import { detectPlatform, hostFromGitUrl, plainHost, platformLogin } from '../pla
 import { repoPathFromGitUrl } from '../protection.mjs';
 import { ITEM_TYPES, MAX_ITEMS, PRIORITIES, labelRules, pick, pickType, platformMessage, readMilestoneItems } from '../issues.mjs';
 import { parseRef, readItem } from '../issues-write.mjs';
-import { buildNextActions, declaredRepos, epicRoot, FOUNDATION_EPIC, isValidEpicId, loadLedger, readFrontmatter, storyRetired, workItemType } from '../epic-state.mjs';
+import { buildNextActions, declaredRepos, epicRoot, FOUNDATION_EPIC, isValidEpicId, loadLedger, readFrontmatter, routeLacksStep, stepStatus, storyRetired, workItemType } from '../epic-state.mjs';
 import { allLinks, epicStage, itemKey } from '../issue-links.mjs';
 import { readRecord, roadmapRows } from '../foundation-publish.mjs';
+import { readPlanRecord } from './record.mjs';
 
 export const MAX_GOAL_ITEMS = 25;
 export const GOAL_FORMS = Object.freeze(['gh-milestone', 'gl-milestone', 'epic', 'phase', 'issues', 'items']);
@@ -430,4 +431,85 @@ export function itemAuthors(root, goal, { env = process.env, runner = run, skip 
     const owner = ownerOf(got.t);
     return { ref, author: got.author, mine: !!owner && owner.toLowerCase() === got.author.toLowerCase() };
   });
+}
+
+// ---- the ready epics, checked now (EP-autopilot-run-S06 R7) -----------------------------------------
+
+// A review step approved by a person (Owner decision 5): its status is `done` (not skipped, inherited or
+// deferred), its closing has no `actor` block (an agent's act, EP-autopilot-S09), and a merge closing names the
+// login that merged it, which is not a bot's. A closing by `yad gate advance` (`via: "approved"`, a Product with
+// no platform) names no merger and is a person's. A `done` step with no closing at all (one finished before
+// E18) has nothing that says an agent closed it, so it counts. A missing step is not approved.
+const BOT_LOGIN = /\[bot\]$/i;
+export function approvedByPerson(step) {
+  if (stepStatus(step) !== 'done') return false;
+  const closed = step.closed;
+  if (closed === undefined || closed === null) return true;
+  if (!isPlainObject(closed) || 'actor' in closed) return false;
+  // Only the two ways a person closes a review count: a local `yad gate advance` (`approved`) and a merge by
+  // a person. Any other `via` (`agent`, `auto`, an author step's, or none) is not approved. The record is not
+  // signed, so the real defence is the agent guard (`yad gate advance` is a person's act) and the rule that
+  // no one edits the ledger by hand.
+  if (closed.via === 'approved') return true;
+  if (closed.via !== 'merge') return false;
+  const by = closed.mergedBy;
+  return typeof by === 'string' && /^\S+$/.test(by) && !BOT_LOGIN.test(by);
+}
+
+// The goal's epics in a plan's inputs.json (`goal.epics`, in its `{ value }` form), each `{ id, stories }` with
+// a string id and a repo on every lane; null when the field is missing or has the wrong shape.
+function plannedEpics(inputs) {
+  const field = isPlainObject(inputs?.goal) ? inputs.goal.epics : undefined;
+  const list = isPlainObject(field) && 'value' in field ? field.value : field;
+  if (!Array.isArray(list)) return null;
+  const okLane = (s) => isPlainObject(s) && typeof s.repo === 'string' && s.repo !== '';
+  const okEpic = (e) => isPlainObject(e) && typeof e.id === 'string' && Array.isArray(e.stories) && e.stories.every(okLane);
+  return list.every(okEpic) ? list : null;
+}
+
+// Why one epic is not ready now, as a fixed word, or null when it is: its ledger cannot be read (`unreadable`),
+// its stage is not `in-build` (`stage`, the meaning `readyEpics` uses), or its stories or its test cases are not
+// approved by a person (`stories`, `test-cases`). The first that fails is the answer.
+function notReadyWhy(root, id) {
+  if (!isValidEpicId(id)) return 'unreadable';
+  let state;
+  // `loadLedger` also reads approvals.json and comments.json: a corrupt one makes the epic unreadable too,
+  // which fails closed.
+  try { state = loadLedger(epicRoot(root, id)).state; } catch { return 'unreadable'; }
+  if (!isPlainObject(state) || !Array.isArray(state.steps)) return 'unreadable';
+  const stage = epicStage(root, id);
+  if (stage === null) return 'unreadable';
+  if (stage !== 'in-build') return 'stage';
+  const step = (sid) => state.steps.find((s) => isPlainObject(s) && s.id === sid);
+  if (!approvedByPerson(step('stories-review'))) return 'stories';
+  // A route with no test-cases review (a `chore` or `spike` epic) skips that check (Owner decision 21). Only a
+  // route the epic records counts: with none, or one this release does not know, the check stays.
+  if (!routeLacksStep(state, 'test-cases-review') && !approvedByPerson(step('test-cases-review'))) return 'test-cases';
+  return null;
+}
+
+// The preflight's `ready` reader. The goal's epics are the ones its plan took (`goal.epics` in inputs.json, Owner
+// decision 4), each checked again now against its ledger. → `{ read: true, ready, notReady, repos }`: `ready` the
+// ready epic ids, sorted; `notReady` `[{ id, why }]`, sorted by id; `repos` the goal's code repos, the lanes of
+// every epic in `goal.epics`, ready now or not (Owner decision 20), each once, sorted. → `{ read: false, why }`
+// when the plan record, its inputs.json or its `goal.epics` cannot be read. Only ids, fixed words and repo
+// names go in. It reads and never writes.
+export function readyNow(root, goalId) {
+  const rec = readPlanRecord(root, goalId);
+  const name = said(goalId);
+  if (!rec) return { read: false, why: `no plan is recorded for ${name}` };
+  if (!rec.inputs) return { read: false, why: `the inputs.json of ${name} cannot be read` };
+  const epics = plannedEpics(rec.inputs);
+  if (!epics) return { read: false, why: `the inputs.json of ${name} has no readable goal.epics` };
+  const ready = [];
+  const notReady = [];
+  for (const id of [...new Set(epics.map((e) => e.id))].sort(cmp)) {
+    const why = notReadyWhy(root, id);
+    // An id yadflow cannot use is printed safely: it names no folder that was read.
+    if (why) notReady.push({ id: isValidEpicId(id) ? id : said(id), why });
+    else ready.push(id);
+  }
+  // A lane in the Product repo stays in `repos`: an agent works there in a session too (Owner decision 22).
+  const repos = [...new Set(epics.flatMap((e) => e.stories.map((s) => s.repo)))].sort(cmp);
+  return { read: true, ready, notReady, repos };
 }
