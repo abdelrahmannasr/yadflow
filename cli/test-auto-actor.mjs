@@ -52,7 +52,9 @@ test('actor: a block per the contract is kept, in the contract key order', () =>
   assert.deepEqual(got, ACTOR);
   assert.deepEqual(Object.keys(got), A.ACTOR_KEYS);
   for (const role of A.ACTOR_ROLES) assert.ok(A.actorBlock({ ...ACTOR, role }), role);
-  for (const assistant of A.ACTOR_ASSISTANTS) assert.ok(A.actorBlock({ ...ACTOR, assistant }), assistant);
+  // The runner is no model session (S04): its block is the same with null model, effort and session.
+  const asRunner = { model: null, effort: null, session: null };
+  for (const assistant of A.ACTOR_ASSISTANTS) assert.ok(A.actorBlock({ ...ACTOR, assistant, ...(assistant === A.RUNNER ? asRunner : {}) }), assistant);
 });
 
 test('actor: all or nothing — a missing key, an extra key or a bad value is no block', () => {
@@ -599,6 +601,112 @@ test('TC-60: earlier closes in runs count, a part of a block does not, and the l
     const lines = briefLines(m);
     assert.ok(lines.includes('  EP-ap EP-ap-S01 in api: spec (T01) — closed on 2026-12-16 via agent by an agent: claude-code 2.1.0, claude-opus-5-5 (high), role build, run R1'));
     assert.ok(lines.includes('  … +1 more — yad status --json'), lines.join('\n'));
+  } finally { fs.rmSync(P, { recursive: true, force: true }); }
+});
+
+// ---- EP-autopilot-run-S04 T02: the runner's own actor, `yad-runner` ---------------------------------------
+
+// The runner is no model session: its `model`, `effort` and `session` are null (TC-24).
+const RUNNER = Object.freeze({ kind: 'agent', track: 'autopilot', run: 'R-20261226-01', role: 'merge', assistant: 'yad-runner', assistantVersion: '4.17.0', model: null, effort: null, session: null });
+
+test('TC-24: a yad-runner block with null model, effort and session is kept, in the contract key order', () => {
+  assert.deepEqual(A.ACTOR_ASSISTANTS, ['claude-code', 'codex', 'yad-runner']);
+  const got = A.actorBlock(Object.fromEntries(Object.entries(RUNNER).reverse()));
+  assert.deepEqual(got, RUNNER);
+  assert.deepEqual(Object.keys(got), A.ACTOR_KEYS);
+  for (const role of A.ACTOR_ROLES) assert.ok(A.actorBlock({ ...RUNNER, role }), `any role: ${role}`);
+});
+
+test('TC-24: a yad-runner block with a session value, a key missing or a bad run is no block; a writer still needs its model', () => {
+  const without = (k) => Object.fromEntries(Object.entries(RUNNER).filter(([key]) => key !== k));
+  const bad = [
+    { ...RUNNER, model: 'x' }, { ...RUNNER, effort: '' }, { ...RUNNER, session: 'sess-0001' },
+    { ...RUNNER, model: undefined }, { ...RUNNER, effort: 0 },
+    ...A.ACTOR_KEYS.map(without), { ...RUNNER, extra: null },
+    { ...RUNNER, assistant: 'other' }, { ...RUNNER, run: null }, { ...RUNNER, assistantVersion: null },
+    { ...RUNNER, assistantVersion: '' }, { ...RUNNER, kind: 'person' },
+    { ...RUNNER, assistant: 'claude-code' }, { ...RUNNER, assistant: 'codex' },
+    { ...ACTOR, model: null }, { ...ACTOR, assistant: 'codex', session: null },
+  ];
+  for (const b of bad) assert.equal(A.actorBlock(b), null, JSON.stringify(b));
+});
+
+test('TC-25a: a merged autopilot PR with a yad-runner marker gives the step\'s closed record that block', async () => {
+  const { T, ci } = ciProduct();
+  const before = process.exitCode;
+  try {
+    const r = await ciMerge(ci, () => facts(['autopilot'], own(marker({ run: RUNNER.run, actor: RUNNER }))));
+    assert.equal(r.closed.via, 'merge');
+    assert.deepEqual(r.closed.actor, RUNNER);
+    assert.deepEqual(Object.keys(r.closed.actor), A.ACTOR_KEYS);
+    assert.doesNotMatch(r.out, /no actor copied/);
+    const bad = ciProduct();
+    try {
+      const b = await ciMerge(bad.ci, () => facts(['autopilot'], own(marker({ run: RUNNER.run, actor: { ...RUNNER, model: 'x' } }))));
+      assert.equal(b.closed.actor, undefined, 'a runner block with a model is not copied');
+      assert.match(b.out, /no actor copied/);
+    } finally { fs.rmSync(bad.T, { recursive: true, force: true }); }
+    assert.equal(process.exitCode, before);
+  } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-25a: a later sweep gives an unread merge its yad-runner block', async () => {
+  const { T, ci } = ciProduct();
+  const before = process.exitCode;
+  try {
+    const first = await ciMerge(ci, () => ({ ok: false, reason: 'rate limited' }));
+    assert.equal(first.closed.actor, undefined);
+    const again = await ciMerge(ci, () => facts(['autopilot'], own(marker({ run: RUNNER.run, actor: RUNNER }))));
+    assert.deepEqual(again.closed, { ...first.closed, actor: RUNNER }, 'only the actor is added');
+    assert.equal(process.exitCode, before);
+  } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('R11: closingRecord and the three build writers write a yad-runner block whole, with its nulls', async () => {
+  const T = tmp();
+  try {
+    const pick = (text, at) => at(JSON.parse(text)).actor;
+    const build = { ...RUNNER, role: 'build' };
+    assert.deepEqual(closingRecord({ by: 'al', date: '2026-12-26', via: 'merge', pr: 9, actor: RUNNER }).actor, RUNNER);
+    assert.deepEqual(pick(closingFile(T, { actor: RUNNER }).text, (o) => o.steps[1].closed), RUNNER);
+    assert.deepEqual(pick(buildCloseFile(T, { actor: build }).text, (o) => o.repos.api.steps[0].closed), build);
+    assert.deepEqual(pick(trustFile(T, { actor: build }).text, (o) => o), build);
+    const ship = await shipFile({ actor: RUNNER });
+    assert.deepEqual(pick(ship.text, (o) => o), RUNNER);
+    assert.match(ship.text, /"model": null,\n {4}"effort": null,\n {4}"session": null\n/, 'the nulls are written, not dropped');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('R11: a yad-runner block with a model is dropped by closingRecord and refused by the three build writers', async () => {
+  const withModel = { ...RUNNER, model: 'claude-opus-5-5' };
+  assert.equal('actor' in closingRecord({ via: 'merge', actor: withModel }), false);
+  const T = tmp();
+  try {
+    assert.throws(() => buildCloseFile(T, { actor: withModel }), /actor block is not one the contract names/);
+    assert.throws(() => trustFile(T, { actor: withModel }), /actor block is not one the contract names/);
+    await assert.rejects(() => shipFile({ actor: withModel }), /actor block is not one the contract names/);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('R3: yad status shows a yad-runner act, from a Shape step or a Build lane, with no empty model part', () => {
+  const P = statusProduct({ actors: true });
+  try {
+    const file = path.join(P, 'epics/EP-ap/.sdlc/state.json');
+    const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+    st.steps[3].closed.actor = RUNNER;
+    fs.writeFileSync(file, JSON.stringify(st));
+    // The Build lane's closing is read the same way: a runner block there prints with no model part too.
+    const lane = path.join(P, 'epics/EP-ap/.sdlc/build-state/EP-ap-S01.json');
+    const bs = JSON.parse(fs.readFileSync(lane, 'utf8'));
+    bs.repos.api.steps[0].closed.actor = { ...RUNNER, role: 'build' };
+    fs.writeFileSync(lane, JSON.stringify(bs));
+    const lines = yad(P, 'status', '--no-fetch').split('\n');
+    const at = lines.findIndex((l) => l.startsWith('  agent acts: 2 — '));
+    assert.ok(at > 0, lines.join('\n'));
+    assert.equal(lines[at + 1], '    EP-ap stories-review — closed on 2026-12-15 via merge by an agent: yad-runner 4.17.0, role merge, run R-20261226-01');
+    assert.equal(lines[at + 2], '    EP-ap EP-ap-S01 in api: spec — closed on 2026-12-16 via agent by an agent: yad-runner 4.17.0, role build, run R-20261226-01');
+    const j = JSON.parse(yad(P, 'status', '--no-fetch', '--json'));
+    assert.deepEqual(j.agentActs.acts.map((x) => x.actor), [RUNNER, { ...RUNNER, role: 'build' }]);
   } finally { fs.rmSync(P, { recursive: true, force: true }); }
 });
 
