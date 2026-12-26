@@ -70,6 +70,28 @@ The task that uses each fact checks it before its PR merges, and fixes this spec
 | The secret paths: GitHub `repos/<o>/<r>/actions/secrets/<name>` and GitLab `projects/<id>/variables/<key>`. On GitHub, a 404 may also mean the login lacks the right to see secrets, not only that the secret is absent. TC-38 says "the secret list read"; this spec reads one secret by name | R10 | T04 |
 | How a review step's `closed` record looks on a Product with no gate-sync (a local gate). This spec saw only gate-sync closings (`via: "merge"`, `mergedBy`, `waived: "solo"`) | R7, Owner decision 5 | T06 |
 
+**What the tasks found (2026-12-26).**
+
+- **T03, from code.claude.com/docs (settings, settings-reference, hooks, managed-settings) and `claude --version`:**
+  - Both keys are real. A hook `timeout` is in seconds, and a command hook's default is 600 s.
+  - `claude --version` prints `x.y.z (Claude Code)`.
+  - The managed settings also live at `C:\Program Files\ClaudeCode\managed-settings.json` on Windows, with a
+    `managed-settings.d/*.json` folder beside each managed file.
+  - A worktree session also reads `.claude/settings.local.json` at the main checkout's root.
+  - `CLAUDE_CONFIG_DIR` moves the user settings out of `~/.claude`.
+
+  T03 reads all of these. It also refuses a hook with an `if` filter, `async` or `asyncRewake`, because such a hook
+  does not run on every call.
+- **T03, a gap left for S07.** On `PreToolUse`, a command hook that times out or fails does not block the tool
+  call unless it sets `"onFailure": "block"`. So a timeout of 22 s or more does not by itself make the guard a gate.
+- **T04, from docs.github.com and docs.gitlab.com:**
+  - The two paths are right.
+  - GitHub answers 404 when the login may not see the secret.
+  - GitLab's 200 answer holds the variable's `value`, which the reader drops. GitLab gives 409 when several
+    variables share the key.
+- **T06, from the code:** a local `yad gate advance` closes a review with `via: "approved"`, and no `pr`,
+  `mergedBy` or `actor` (`cli/gate-local.mjs`).
+
 ## Requirements
 
 Words used below.
@@ -219,7 +241,7 @@ Words used below.
   | `version` | the `claude --version` text already read, or undefined to ask `runner` |
   | `testedVersionsPath` | defaults to `cli/auto/tested-versions.json` beside the module |
   | `home` | for `~/.claude/settings.json`; defaults to `os.homedir()` |
-  | `managedSettingsPaths` | defaults to the two paths of Owner decision 11 |
+  | `managedSettingsPaths` | defaults to the managed paths of Owner decision 11 |
   | `runner` | runs `git` and `claude`; defaults to `run` (`cli/lib.mjs`) |
 
   The two modes:
@@ -354,8 +376,8 @@ recommended option.
    - (a) This spec fixes its shape, `{ "claude-code": ["x.y.z", …], "codex": ["x.y.z", …] }`. A missing or
      unreadable file fails `version-tested`. S07 adds the file. **Recommended.**
    - (b) Add the file now with empty lists. Same result, but S06 then commits a data file that S07 owns.
-10. **The hook timeout.** A Claude Code hook `timeout` is in seconds. The harness's default when none is set is not
-    in this repo, so it is not checked here.
+10. **The hook timeout.** A Claude Code hook `timeout` is in seconds. A command hook's default is 600 s (checked by
+    T03), but this spec still asks for an explicit value.
     - (a) The runner's hook must set `timeout`, a whole number ≥ 22 s: the guard's own wall time (`GUARD_WALL_MS`,
       12 s) plus 10 s for Node to start. The figure moves if `GUARD_WALL_MS` does. **Recommended.**
     - (b) Accept a hook with no `timeout`. It trusts a default this spec cannot see.
@@ -363,12 +385,13 @@ recommended option.
     - (a) All that might apply: the session settings, the worktree's `.claude/settings.json` and
       `.claude/settings.local.json`, `~/.claude/settings.json`, and the managed settings files
       (`/Library/Application Support/ClaudeCode/managed-settings.json` on macOS,
-      `/etc/claude-code/managed-settings.json` on Linux). A missing file is fine. **Recommended.** It fails safe
+      `/etc/claude-code/managed-settings.json` on Linux, `C:\Program Files\ClaudeCode\managed-settings.json` on
+      Windows, and the `managed-settings.d/*.json` folder beside each), the main checkout's
+      `.claude/settings.local.json`, and `$CLAUDE_CONFIG_DIR/settings.json` when that is set. A missing file is fine. **Recommended.** It fails safe
       if `--setting-sources project` reads more than its name says.
     - (b) Only what `--setting-sources project` reads (the session settings and `.claude/settings.json`). Fewer
       false stops, but it trusts a flag's meaning AD3 says the docs do not state.
-    - The managed settings paths are from Claude Code's documentation, not from this repo. T03 checks them on
-      this machine before it merges.
+    - The managed settings paths are from Claude Code's documentation, not from this repo. T03 checked them there.
 12. **What counts as an add-on.**
     - (a) `enabledPlugins` with any value other than `false`, in the project settings. **Recommended.** It is the
       setting that turns a plug-in on.
