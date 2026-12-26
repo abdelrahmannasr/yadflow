@@ -14,7 +14,11 @@ import { cliFor, platformReady } from '../platform.mjs';
 // The block's keys, in the contract's order: a valid block is always written in this order.
 export const ACTOR_KEYS = Object.freeze(['kind', 'track', 'run', 'role', 'assistant', 'assistantVersion', 'model', 'effort', 'session']);
 export const ACTOR_ROLES = Object.freeze(['plan', 'build', 'review', 'merge']);
-export const ACTOR_ASSISTANTS = Object.freeze(['claude-code', 'codex']);
+// `yad-runner` is the runner itself (EP-autopilot-run-S04): its own commits, PRs and merges. It is no model
+// session, so its `model`, `effort` and `session` are null; a writer session's are always text.
+export const RUNNER = 'yad-runner';
+export const ACTOR_ASSISTANTS = Object.freeze(['claude-code', 'codex', RUNNER]);
+const SESSION_KEYS = Object.freeze(['model', 'effort', 'session']);
 
 // What every view says beside an agent's act (story S09, criterion 4).
 export const ACTOR_NOTE = "the agent's own statement, made under the owner's login: an audit trail, not proof";
@@ -33,7 +37,9 @@ export function actorBlock(a) {
   if (keys.length !== ACTOR_KEYS.length || !keys.every((k) => ACTOR_KEYS.includes(k))) return null;
   if (a.kind !== 'agent' || a.track !== 'autopilot') return null;
   if (!ACTOR_ROLES.includes(a.role) || !ACTOR_ASSISTANTS.includes(a.assistant)) return null;
-  for (const k of ['run', 'assistantVersion', 'model', 'effort', 'session']) if (!text(a[k])) return null;
+  for (const k of ['run', 'assistantVersion']) if (!text(a[k])) return null;
+  const runner = a.assistant === RUNNER;
+  for (const k of SESSION_KEYS) if (runner ? a[k] !== null : !text(a[k])) return null;
   return Object.fromEntries(ACTOR_KEYS.map((k) => [k, a[k]]));
 }
 

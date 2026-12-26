@@ -333,7 +333,9 @@ export function briefLines(m) {
 function agentLine(a) {
   const where = a.story ? `${a.epic} ${safe(a.story)} in ${safe(a.repo)}: ${safe(a.step)}${a.task ? ` (${safe(a.task)})` : ''}` : `${a.epic} ${safe(a.step)}`;
   const x = a.actor;
-  return `${where} — closed${a.date ? ` on ${safe(a.date)}` : ''}${a.via ? ` via ${safe(a.via)}` : ''} by an agent: ${safe(x.assistant)} ${safe(x.assistantVersion)}, ${safe(x.model)} (${safe(x.effort)}), role ${safe(x.role)}, run ${safe(x.run)}`;
+  // The runner is no model session: it has no model or effort to show (EP-autopilot-run-S04, R3).
+  const session = x.model === null ? '' : ` ${safe(x.model)} (${safe(x.effort)}),`;
+  return `${where} — closed${a.date ? ` on ${safe(a.date)}` : ''}${a.via ? ` via ${safe(a.via)}` : ''} by an agent: ${safe(x.assistant)} ${safe(x.assistantVersion)},${session} role ${safe(x.role)}, run ${safe(x.run)}`;
 }
 
 function owedLine(o) {
