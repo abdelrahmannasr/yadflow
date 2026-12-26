@@ -22,7 +22,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { c, log, ok, warn, fail, info, hand, run, exists, readJSON, isPlainObject, forTerminal, asArg } from './lib.mjs';
 import { REQUIRED_CHECKS, REPO_WIRING, PRODUCT_WIRING, PROJECT_FILES, PRODUCT_LINK, productConfigPath, isVerifiedLedger } from './manifest.mjs';
-import { readCiSettings, protectionLine, configuredGitUrl } from './protection.mjs';
+import { readCiSettings, protectionLine, configuredGitUrl, api, whyFailed, shown, PLATFORM_NAME } from './protection.mjs';
+import { prTarget } from './pr-list.mjs';
 import { repoActions, productActions } from './plan.mjs';
 import { judgeRepo, runnable } from './workspace.mjs';
 import { isSolo } from './gate.mjs';
@@ -589,6 +590,48 @@ export function ciTargets(root, { repo = null } = {}) {
     target: { platform: config.platform || null, gitUrl: configuredGitUrl(config.git_url, () => origin(root)) || null, branch: branchOf(config) },
   };
   return { targets: [product, ...entries.map(code)] };
+}
+
+// EP-autopilot-run-S06 R10 — does the Product hold the SDLC_GATE_TOKEN secret, so gate-sync can push to a
+// protected main? Read for the Autopilot preflight only: `yad ci check` has no row for it. One GET, by name:
+//   GitHub — `repos/<owner>/<repo>/actions/secrets/SDLC_GATE_TOKEN` (the repo's Actions secret). It answers
+//            200 with `{ name, created_at, updated_at }`, never the value. GitHub also answers 404 to a login
+//            that may not see the repo, so a 404 is "absent, or not visible": the row fails either way.
+//   GitLab — `projects/<url-encoded path>/variables/SDLC_GATE_TOKEN` (the project CI/CD variable, where
+//            gate-sync keeps it). It needs the Maintainer role (a lower one gets 403), answers 404
+//            `Variable Not Found` when absent, and 409 when several variables share the key (one per
+//            environment scope). Its 200 answer DOES hold the value: only the key is looked at, and the
+//            body is never kept or returned.
+// An organisation or group secret is not seen. Answers `{ read: true, present }` for 200 or 404, and
+// `{ read: false, why }` for anything else — no platform, not logged in, 403, offline, a body that is not
+// the secret's — so an answer that cannot be read never passes.
+export const GATE_TOKEN = 'SDLC_GATE_TOKEN';
+export function readGateToken(root, { runner = run, env = process.env } = {}) {
+  const product = ciTargets(root).targets.find((t) => t.kind === 'product');
+  const no = (why) => ({ read: false, why });
+  // Where to ask, or why yad cannot: the shared preamble (platform, host, reads off, CLI, login).
+  const t = prTarget(product.target, { runner, env });
+  if (!t.ok) return no(t.why);
+  const { cli, platform: plat, host, repo } = t;
+  const github = plat === 'github';
+  // A GitHub repo path is `owner/name`, no more and no less, and never `.` or `..`: any other path asks
+  // about another URL, and its 404 would read as "absent".
+  const parts = repo.split('/');
+  if (github && !(parts.length === 2 && parts.every((x) => x && x !== '.' && x !== '..'))) return no(`${shown(repo)} is not an owner/name GitHub repo path`);
+  const at = github
+    ? `repos/${repo.split('/').map(encodeURIComponent).join('/')}/actions/secrets/${GATE_TOKEN}`
+    : `projects/${encodeURIComponent(repo)}/variables/${GATE_TOKEN}`;
+  const res = api(runner, cli, host, at);
+  const what = `the ${GATE_TOKEN} ${github ? 'secret' : 'variable'}`;
+  if (res.ok) {
+    // A 200 counts only when it is this secret's answer: a plain object that names it.
+    const b = res.body;
+    const named = b && typeof b === 'object' && !Array.isArray(b) && (github ? b.name : b.key) === GATE_TOKEN;
+    return named ? { read: true, present: true } : no(`${PLATFORM_NAME[plat]} answered ${what} with something yad could not read`);
+  }
+  if (res.status === 404) return { read: true, present: false };
+  if (!github && res.status === 409) return no(`GitLab holds more than one ${GATE_TOKEN} variable (one per environment scope), so yad cannot tell which one gate-sync gets`);
+  return no(whyFailed(res, { platform: plat, host, what }));
 }
 
 export function ciCheck(root, { repo = null, runner, env } = {}) {

@@ -23,7 +23,7 @@ if (process.env.NODE_TEST_CONTEXT) {
 process.env.YAD_NO_UPDATE_NOTIFIER = '1';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { ciCheck } = await import('./ci-check.mjs');
+const { ciCheck, readGateToken, GATE_TOKEN } = await import('./ci-check.mjs');
 const { REQUIRED_CHECKS } = await import('./manifest.mjs');
 const { repoActions, productActions } = await import('./plan.mjs');
 const { classify, readAllowList } = await import('./agent-rules.mjs');
@@ -1431,4 +1431,157 @@ test('#755: yad doctor and yad check warn about two registry entries that lead t
     assert.equal(yadRun(w.root, 'doctor').status, doctor.status, 'doctor exits as without the duplicates');
     assert.equal(yadRun(w.root, 'check').status, check.status, 'check exits as without the duplicates');
   } finally { done(w); }
+});
+
+// EP-autopilot-run-S06 T04 (R10, TC-38): the gate token reader. One GET to the secret's path, by name; 200 is
+// there, 404 is not, anything else is not read. GitLab's answer holds the value, which never comes back.
+const GH_SECRET = `repos/acme/p/actions/secrets/${GATE_TOKEN}`;
+const GL_SECRET = `projects/acme%2Fp/variables/${GATE_TOKEN}`;
+const VALUE = 'glpat-s3cret';
+// The platform's reply to the one api call, as { ok, stdout, stderr }; `which` and `auth` as given.
+function tokenRunner(reply, { installed = true, authed = true } = {}) {
+  const asked = [];
+  const runner = (cmd, args) => {
+    asked.push([cmd, ...args]);
+    if (cmd === 'which' || cmd === 'where') return { ok: installed, stdout: '', stderr: '' };
+    if (args[0] === 'auth') return { ok: authed, stdout: '', stderr: '' };
+    return reply;
+  };
+  return { runner, asked };
+}
+const okBody = (body) => ({ ok: true, stdout: typeof body === 'string' ? body : JSON.stringify(body), stderr: '' });
+// `extra` lets a refusal carry the sentinel value too, so the leak check below can fail.
+const httpFail = (cmd, code, message, extra = {}) => ({ ok: false, stdout: JSON.stringify({ message, ...extra }), stderr: `${cmd}: ${message} (HTTP ${code})` });
+const tokenProduct = (platform, product = {}) => workspace({ platform, product, repos: [], clone: false, wire: false });
+const readToken = (w, reply, opts = {}) => {
+  const f = tokenRunner(reply, opts);
+  return { r: readGateToken(w.root, { runner: f.runner, env: opts.env ?? ON }), asked: f.asked };
+};
+const apiCalls = (asked) => asked.filter((a) => a[1] === 'api');
+
+test('T04 GitHub: 200 is present, 404 is absent; the only platform call is one GET to the secret by name', () => {
+  const w = tokenProduct('github');
+  try {
+    const hit = readToken(w, okBody({ name: GATE_TOKEN, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }));
+    assert.deepEqual(hit.r, { read: true, present: true });
+    assert.deepEqual(apiCalls(hit.asked), [['gh', 'api', '--hostname', 'github.com', GH_SECRET]]);
+    // No method flag and no field: `gh api` with neither is a GET.
+    for (const a of hit.asked) assert.ok(!a.some((x) => /^(-X|--method|-f|-F|--field|--raw-field|--input)$/.test(x)), a.join(' '));
+    const miss = readToken(w, httpFail('gh', 404, 'Not Found'));
+    assert.deepEqual(miss.r, { read: true, present: false });
+  } finally { done(w); }
+});
+
+test('T04 GitHub: 403, a failed command, a body that is not JSON, and a body that is not the secret are not read', () => {
+  const w = tokenProduct('github');
+  try {
+    const cases = [
+      [httpFail('gh', 403, 'Resource not accessible by personal access token'), /HTTP 403/],
+      [httpFail('gh', 401, 'Bad credentials'), /HTTP 401/],
+      [{ ok: false, stdout: '', stderr: 'error connecting to api.github.com' }, /could not reach github\.com/],
+      [okBody('<html>not json</html>'), /could not read/],
+      [okBody({ name: 'OTHER_SECRET' }), /could not read/],
+      [okBody([{ name: GATE_TOKEN }]), /could not read/],
+      [okBody('null'), /could not read/],
+    ];
+    for (const [reply, why] of cases) {
+      const { r } = readToken(w, reply);
+      assert.equal(r.read, false, JSON.stringify(reply));
+      assert.equal(r.present, undefined);
+      assert.match(r.why, why);
+    }
+  } finally { done(w); }
+});
+
+test('T04 GitLab: the variable by key — 200 is present (its value never comes back), 404 absent, the rest not read', () => {
+  const w = tokenProduct('gitlab');
+  try {
+    const hit = readToken(w, okBody({ key: GATE_TOKEN, value: VALUE, variable_type: 'env_var', protected: true, masked: true, environment_scope: '*' }));
+    assert.deepEqual(hit.r, { read: true, present: true });
+    assert.ok(!JSON.stringify(hit.r).includes(VALUE));
+    assert.deepEqual(apiCalls(hit.asked), [['glab', 'api', '--hostname', 'gitlab.com', GL_SECRET]]);
+    for (const a of hit.asked) assert.ok(!a.some((x) => /^(-X|--method|-f|-F|--field|--raw-field|--input)$/.test(x)), a.join(' '));
+    assert.deepEqual(readToken(w, httpFail('glab', 404, '404 Variable Not Found')).r, { read: true, present: false });
+    const cases = [
+      [httpFail('glab', 403, '403 Forbidden', { value: VALUE }), /HTTP 403/],
+      [httpFail('glab', 409, "There are multiple variables with provided parameters. Please use 'filter[environment_scope]'", { value: VALUE }), /more than one/],
+      [{ ok: false, stdout: '', stderr: 'dial tcp: lookup gitlab.com: no such host' }, /could not reach gitlab\.com/],
+      [okBody('not json'), /could not read/],
+      [okBody({ key: 'OTHER', value: VALUE }), /could not read/],
+      [okBody(`{"key":"${GATE_TOKEN}","value":"${VALUE}"`), /could not read/],
+    ];
+    for (const [reply, why] of cases) {
+      const { r } = readToken(w, reply);
+      assert.equal(r.read, false, JSON.stringify(reply));
+      assert.match(r.why, why);
+      assert.ok(!JSON.stringify(r).includes(VALUE));
+    }
+  } finally { done(w); }
+});
+
+test('T04: no platform, no git URL, reads off, no CLI or no login — not read, and nothing is asked of the platform', () => {
+  const none = tokenProduct('github', { platform: null, git_url: 'git@example.com:acme/p.git' });
+  const noUrl = tokenProduct('github', { git_url: '' });
+  const gh = tokenProduct('github');
+  try {
+    const hit = okBody({ name: GATE_TOKEN });
+    const cases = [
+      [none, {}, /no platform/],
+      [noUrl, {}, /no git URL/],
+      [gh, { env: { ...process.env, YAD_PLATFORM_READ: '0' } }, /turned off/],
+      [gh, { installed: false }, /gh is not installed/],
+      [gh, { authed: false }, /not logged in for github\.com/],
+    ];
+    for (const [w, opts, why] of cases) {
+      const { r, asked } = readToken(w, hit, opts);
+      assert.equal(r.read, false);
+      assert.match(r.why, why);
+      assert.deepEqual(apiCalls(asked), []);
+    }
+  } finally { done(none); done(noUrl); done(gh); }
+});
+
+test('T04: `yad ci check` does not change — no gate-token row, and it never asks for the secret', () => {
+  const w = workspace();
+  try {
+    const { r, asked } = check(w, allSet());
+    for (const repo of r.repos) assert.ok(!repo.findings.some((f) => /gate-token/.test(f.id)), repo.name);
+    assert.ok(!asked.some((a) => a.includes('actions/secrets') || a.includes('/variables/')));
+  } finally { done(w); }
+});
+
+test('T04: the platform comes from the URL when none is set; a GitLab subgroup path is encoded whole', () => {
+  const gh = tokenProduct('github', { platform: null, git_url: 'git@github.com:acme/p.git' });
+  const gl = tokenProduct('gitlab', { platform: null, git_url: 'git@gitlab.com:acme/p.git' });
+  const sub = tokenProduct('gitlab', { git_url: 'git@gitlab.com:group/sub/p.git' });
+  try {
+    const a = readToken(gh, okBody({ name: GATE_TOKEN }));
+    assert.deepEqual(a.r, { read: true, present: true });
+    assert.deepEqual(apiCalls(a.asked), [['gh', 'api', '--hostname', 'github.com', GH_SECRET]]);
+    const b = readToken(gl, okBody({ key: GATE_TOKEN, value: VALUE }));
+    assert.deepEqual(b.r, { read: true, present: true });
+    assert.deepEqual(apiCalls(b.asked), [['glab', 'api', '--hostname', 'gitlab.com', GL_SECRET]]);
+    const c = readToken(sub, httpFail('glab', 404, '404 Variable Not Found'));
+    assert.deepEqual(c.r, { read: true, present: false });
+    assert.deepEqual(apiCalls(c.asked), [['glab', 'api', '--hostname', 'gitlab.com', `projects/group%2Fsub%2Fp/variables/${GATE_TOKEN}`]]);
+  } finally { done(gh); done(gl); done(sub); }
+});
+
+test('T04: an unknown platform, a host that is not a plain name, and a GitHub path that is not owner/name are refused with no call', () => {
+  const ws = [
+    [tokenProduct('github', { platform: 'bitbucket', git_url: 'git@bitbucket.org:acme/p.git' }), /does not know the platform "bitbucket"/],
+    [tokenProduct('github', { git_url: 'git@$(curl x|sh):acme/p.git' }), /not a plain host name/],
+    [tokenProduct('github', { git_url: 'git@github.com:acme/team/p.git' }), /acme\/team\/p is not an owner\/name GitHub repo path/],
+    [tokenProduct('github', { git_url: 'git@github.com:acme/../x/y.git' }), /is not an owner\/name GitHub repo path/],
+    [tokenProduct('github', { git_url: 'git@github.com:../x.git' }), /is not an owner\/name GitHub repo path/],
+  ];
+  try {
+    for (const [w, why] of ws) {
+      // A 404 here would read as "absent": the call must never be made.
+      const { r, asked } = readToken(w, httpFail('gh', 404, 'Not Found'));
+      assert.equal(r.read, false, why.source);
+      assert.match(r.why, why);
+      assert.deepEqual(apiCalls(asked), []);
+    }
+  } finally { for (const [w] of ws) done(w); }
 });
