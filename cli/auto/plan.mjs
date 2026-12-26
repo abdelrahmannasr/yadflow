@@ -38,6 +38,8 @@ const runTrackOf = (track, scope) => (track === 'autopilot' ? `autopilot-${scope
 // ref is quoted for the shell (a Product ref `#12` would start a comment; a tampered inputs.json could hold anything).
 const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._-]*(#[1-9][0-9]*|(@[A-Za-z0-9][A-Za-z0-9._-]*)?)$/;
 export const shellRef = (ref) => (SAFE_REF.test(ref) ? ref : shQuote(ref));
+// The step for a goal id that is not one (`yad auto plan --id`, and the run's `decision` row).
+const GOAL_ID_STEP = 'a goal id is G- and lower-case words joined by -, at most 64 characters (G-engine-nine)';
 
 // ---- formatting (the report page's rules, in whole numbers) -------------------------------------------------
 const group = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -124,7 +126,7 @@ export function runPlan(root, goal, { id, html = false, accept = [], json = fals
     return refuse('yad auto plan: name the goal', 'usage: yad auto plan <goal> [--id <goal-id>] [--html] [--accept-override <ref>…]', { code: null, json });
   }
   if (id !== undefined && id !== null && !goalIdOk(id)) {
-    return refuse(`yad auto plan: "${forTerminal(id)}" is not a goal id`, 'a goal id is G- and lower-case words joined by -, at most 64 characters (G-engine-nine)', { code: null, json });
+    return refuse(`yad auto plan: "${forTerminal(id)}" is not a goal id`, GOAL_ID_STEP, { code: null, json });
   }
   const read = readGoal(root, goal, { env, runner });
   if (!read.ok) return refuseIntake(read, json);
@@ -220,6 +222,70 @@ function readInputsOnce(root, goalId) {
   return { inputs, sha: sha256(text) };
 }
 
+// EP-autopilot-run-S06 (R6) — the checks `yad auto choose` and the run's `decision` row share, so the two can never
+// disagree. Each answers facts, not text: each caller words its own refusal.
+// planFault: the plan was made by another model version, or its inputsSha is not `inputsSha`, the sha256 of
+// inputs.json as it is on disk (null when unread). → null, `{ fault: 'version', version }` or `{ fault: 'inputs' }`.
+function planFault(plan, inputsSha) {
+  if (plan.formulaVersion !== FORMULA_VERSION) return { fault: 'version', version: plan.formulaVersion };
+  if (typeof plan.inputsSha !== 'string' || inputsSha !== plan.inputsSha) return { fault: 'inputs' };
+  return null;
+}
+// scenarioFault: `chosen` is one the run track names, and its time and cost are whole numbers. → null,
+// `{ fault: 'not-named', picks }` or `{ fault: 'numbers', missing }` (the field names, in the order shown).
+function scenarioFault(plan, runTrack, chosen) {
+  const picks = trackOf(plan, runTrack) ?? {};
+  const named = PICKS.map((k) => picks[k]).filter((x) => typeof x === 'string');
+  if (!named.includes(chosen)) return { fault: 'not-named', picks };
+  const s = (Array.isArray(plan.scenarios) ? plan.scenarios : []).find((x) => x?.id === chosen);
+  const missing = [['timeMin', s?.timeMin], ['costMicroUsd.total', s?.costMicroUsd?.total]].filter(([, v]) => !(Number.isSafeInteger(v) && v >= 0)).map(([k]) => k);
+  return missing.length ? { fault: 'numbers', missing } : null;
+}
+const notAvailable = (missing) => `${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} "not available"`;
+const CALIBRATE_STEP = 'run `yad auto calibrate` and commit it, then plan the goal again';
+
+// EP-autopilot-run-S06 (R6, Owner decision 19) — a recorded choice, checked again before a run: `{ ok: true, scope,
+// scenario, planSha, inputsSha }` or `{ ok: false, message, steps }`. The checks run in R6's order; the first failure is the
+// answer. A goal id that is not one reads nothing. Every value from a file goes through forTerminal.
+// The ok answer carries `inputsSha`, the sha256 of the inputs.json bytes read here, so the preflight can carry it.
+export function decisionState(root, goalId) {
+  if (!goalIdOk(goalId)) {
+    return { ok: false, message: `"${forTerminal(String(goalId))}" is not a goal id`, steps: [GOAL_ID_STEP] };
+  }
+  const no = (message, ...steps) => ({ ok: false, message, steps });
+  const choose = `\`yad auto choose ${goalId} --track autopilot --scope build\``;
+  const again = `\`yad auto plan <goal> --id ${goalId}\`, then choose again`;
+  // 1. A plan record and a decision.json that is a JSON object.
+  const rec = readPlanRecord(root, goalId);
+  const d = rec?.decision;
+  if (!d) return no(`no choice is recorded for ${goalId}`, choose);
+  // 2. The track.
+  if (d.track !== 'autopilot') return no(`${goalId} was chosen for ${typeof d.track === 'string' && d.track ? forTerminal(d.track) : 'no track'}, not Autopilot`, choose);
+  // 3. The mode (AD13): an older choice has none. `full` passes here; the run refuses it (S08).
+  if (!SCOPES.includes(d.scope)) return no(`the choice for ${goalId} has no mode (an older choice)`, again);
+  // 4 and 5. The model version and inputsSha, as choose checks them.
+  const inputsSha = readInputsOnce(root, goalId).sha;
+  const plan = planFault(rec.plan, inputsSha);
+  if (plan?.fault === 'version') {
+    return no(`the plan of ${goalId} was made by an older planner (${typeof plan.version === 'string' ? forTerminal(plan.version) : 'no formula version'})`, again);
+  }
+  if (plan?.fault === 'inputs') return no(`the inputs of ${goalId} do not match its plan (inputsSha)`, again);
+  // 6. The plan the choice was made for.
+  if (d.planSha !== rec.planSha) {
+    const chosen = typeof d.planSha === 'string' && d.planSha ? forTerminal(d.planSha.slice(0, 12)) : 'none';
+    return no(`the plan changed after you chose it (plan ${rec.planSha.slice(0, 12)}, chosen ${chosen})`, again);
+  }
+  // 7. The scenario, named on its track, with whole numbers. A choice with no scenario is never read as balanced.
+  const runTrack = runTrackOf('autopilot', d.scope);
+  const again7 = `\`yad auto choose ${goalId} --track autopilot --scope ${d.scope}\``;
+  if (typeof d.scenario !== 'string' || !d.scenario) return no(`the choice for ${goalId} names no scenario`, again7);
+  const shown = forTerminal(d.scenario);
+  const s = scenarioFault(rec.plan, runTrack, d.scenario);
+  if (s?.fault === 'not-named') return no(`${shown} cannot be run: it is not a named scenario of the ${runTrack} track`, again7);
+  if (s?.fault === 'numbers') return no(`${shown} cannot be run: its ${notAvailable(s.missing)}`, CALIBRATE_STEP);
+  return { ok: true, scope: d.scope, scenario: d.scenario, planSha: rec.planSha, inputsSha };
+}
+
 // `yad auto choose <goal-id> --track autopilot|classic [--scope build|full] [--scenario <id>] [--confirm <ref>…]` —
 // the person's act. The checks run in R6's order, and every refusal comes before the write.
 // `scope`: undefined when --scope was not given (an empty value is given). `confirm`: the --confirm refs.
@@ -251,30 +317,31 @@ export function runChoose(root, goalId, { track, scope, confirm = [], scenario, 
   if (!goal) return refuseLine('YAD-AUTO-DECISION', `the inputs of ${goalId} could not be read`, again, { goalId }, json);
   // 4. An old plan (R7): made by another model version, or an inputs.json whose sha256 (of the file as it is on
   // disk, as planSha is) is not the plan's inputsSha. Nothing is migrated.
-  const version = rec.plan.formulaVersion;
-  if (version !== FORMULA_VERSION) {
+  // The check is shared with decisionState (planFault).
+  const old = planFault(rec.plan, read.sha);
+  if (old?.fault === 'version') {
+    const version = old.version;
     const shown = typeof version === 'string' ? forTerminal(version) : 'no formula version';
     return refuseLine('YAD-AUTO-DECISION', `the plan of ${goalId} was made by an older planner (${shown})`, again, { goalId, formulaVersion: typeof version === 'string' ? shown : null }, json);
   }
-  if (typeof rec.plan.inputsSha !== 'string' || read.sha !== rec.plan.inputsSha) {
+  if (old?.fault === 'inputs') {
     return refuseLine('YAD-AUTO-DECISION', `the inputs of ${goalId} do not match its plan (inputsSha)`, again, { goalId }, json);
   }
-  // 5. The scenario, named on the run track.
+  // 5. The scenario, named on the run track; 6. whole numbers (R8), on both tracks. Shared with decisionState
+  // (scenarioFault).
   const runTrack = runTrackOf(track, scope);
-  const picks = trackOf(rec.plan, runTrack) ?? {};
-  const named = PICKS.map((k) => picks[k]).filter((x) => typeof x === 'string');
-  const chosen = scenario ?? picks.balanced;
-  if (!named.includes(chosen)) {
+  const chosen = scenario ?? (trackOf(rec.plan, runTrack) ?? {}).balanced;
+  const fault = scenarioFault(rec.plan, runTrack, chosen);
+  if (fault?.fault === 'not-named') {
+    const { picks } = fault;
     const list = PICKS.filter((k) => typeof picks[k] === 'string').map((k) => `${k} ${picks[k]}`).join(', ');
     return refuse(`yad auto choose: ${scenario ? `${forTerminal(scenario)} is not a named scenario of the ${runTrack} track` : `the ${runTrack} track names no balanced scenario`}`,
       `choose one the plan names (D13): ${list || 'none'}`, { code: null, json });
   }
-  // 6. Whole numbers (R8), on both tracks.
-  const s = (Array.isArray(rec.plan.scenarios) ? rec.plan.scenarios : []).find((x) => x?.id === chosen);
-  const missing = [['timeMin', s?.timeMin], ['costMicroUsd.total', s?.costMicroUsd?.total]].filter(([, v]) => !(Number.isSafeInteger(v) && v >= 0)).map(([k]) => k);
-  if (missing.length) {
-    return refuseLine('YAD-AUTO-NO-PLAN', `${forTerminal(chosen)} cannot be chosen: its ${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} "not available"`,
-      'run `yad auto calibrate` and commit it, then plan the goal again', { goalId, scenario: forTerminal(chosen), fields: missing }, json);
+  if (fault?.fault === 'numbers') {
+    const { missing } = fault;
+    return refuseLine('YAD-AUTO-NO-PLAN', `${forTerminal(chosen)} cannot be chosen: its ${notAvailable(missing)}`,
+      CALIBRATE_STEP, { goalId, scenario: forTerminal(chosen), fields: missing }, json);
   }
   // 7. Each --confirm names an item of the goal. From here on only the items' own refs are used.
   const given = (Array.isArray(confirm) ? confirm : confirm == null ? [] : [confirm]).map((x) => (typeof x === 'string' ? x : String(x)));
