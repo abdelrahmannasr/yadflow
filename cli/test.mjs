@@ -30740,6 +30740,7 @@ const DIRECT_WRITE_ALLOWED = [
   { file: 'cli/agent-guide.mjs', count: 1, reason: 'the engine\'s own yad-guide SKILL.md, synced by scripts/agent-guide.mjs in the engine repo' },
   { file: 'cli/brain-skills.mjs', count: 1, reason: 'the engine\'s own skills/*/SKILL.md, synced by scripts/brain-skills.mjs in the engine repo' },
   { file: 'cli/brain.mjs', count: 1, reason: '`.git/info/exclude` in the git folder, never committed' },
+  { file: 'cli/auto/lock.mjs', count: 3, reason: 'the Autopilot run lock in the git common dir, never committed: a temp file made with O_EXCL|O_NOFOLLOW and written whole, then linked into place (1); release moves the lock aside by rename before it reads it, and renames a folder or a link back (2)' },
   { file: 'cli/auto/record.mjs', count: 1, reason: 'the Autopilot run-log lock in the git common dir (or the temp folder), never committed: a stale lock is renamed aside before it is removed, so two waiters cannot both remove a fresh one' },
   { file: 'cli/epic-state.mjs', count: 1, reason: 'an artifact copied out of git into yad\'s own mkdtemp folder, to hash it' },
   { file: 'cli/fold.mjs', count: 3, reason: 'the pathspec and message files in yad\'s own mkdtemp folder' },
@@ -30811,6 +30812,7 @@ test('#235 b only the listed files write with plain fs, each as often as listed'
 // in the same file is not caught; review catches that.
 const DIRECT_DELETE = /\b(?:rmSync|unlinkSync|rmdirSync)\(|\brmTree\((?![^\n]*\bwithin\b)/g;
 const DIRECT_DELETE_ALLOWED = [
+  { file: 'cli/auto/lock.mjs', count: 2, reason: 'the Autopilot run lock in the git common dir, never committed: the temp file takeRunLock made itself, named by pid and random hex (1); the copy release moved aside, removed only after it read it as this run\'s lock, or as the older copy a newer lock replaced (1)' },
   { file: 'cli/capture.mjs', count: 1, reason: 'yad\'s own mkdtemp folder (the capture index)' },
   { file: 'cli/epic-state.mjs', count: 1, reason: 'yad\'s own mkdtemp folder (an artifact copied out of git, to hash it)' },
   { file: 'cli/fold.mjs', count: 1, reason: 'yad\'s own mkdtemp folder (the pathspec and message files)' },

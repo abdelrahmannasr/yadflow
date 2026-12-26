@@ -530,3 +530,418 @@ test('stopState: a path the caller already has is used as given (no second git c
     assert.equal(stopState(s.root).stopped, false, 'without it, the clone\'s own file');
   } finally { s.done(); }
 });
+
+// ---- EP-autopilot-run-S06 T02: the run lock file (R8, criterion 3) ------------------------------------------
+
+const { runLockPath, readRunLock, takeRunLock, releaseRunLock, RUN_LOCK_FILE } = lock;
+const lockFile = (s) => path.join(s.root, '.git', RUN_LOCK_FILE);
+const goodLock = (o = {}) => ({ pid: process.pid, runId: 'run-1', goalId: 'G-orchard', startedAt: '2026-12-26T10:15:00.000Z', ...o });
+// A pid that existed a moment ago and is gone now: a child that has already ended.
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid;
+
+test('runLockPath: in the git common dir, beside the stop file, the same for two worktrees, another for a second clone', () => {
+  const s = sandbox();
+  try {
+    assert.equal(RUN_LOCK_FILE, 'yad-autopilot-run.lock');
+    assert.equal(runLockPath(s.root), lockFile(s));
+    assert.equal(path.dirname(runLockPath(s.root)), path.dirname(stopFilePath(s.root)));
+    const wt = path.join(s.T, 'wt-b');
+    assert.equal(git(s.root, 'worktree', 'add', '-q', wt).status, 0);
+    assert.equal(runLockPath(wt), lockFile(s), 'a second worktree shares the file');
+    const clone = path.join(s.T, 'clone');
+    assert.equal(git(s.T, 'clone', '-q', s.root, clone).status, 0);
+    assert.equal(runLockPath(clone), path.join(clone, '.git', RUN_LOCK_FILE), 'a second clone has its own');
+    assert.notEqual(runLockPath(clone), runLockPath(s.root));
+    const bare = path.join(s.T, 'not-git');
+    fs.mkdirSync(bare);
+    assert.equal(runLockPath(bare), null);
+    assert.equal(runLockPath(null), null);
+  } finally { s.done(); }
+});
+
+test('runLockPath: GIT_DIR and GIT_COMMON_DIR set elsewhere do not move the run lock', () => {
+  const s = sandbox();
+  const other = sandbox();
+  const keep = { GIT_DIR: process.env.GIT_DIR, GIT_COMMON_DIR: process.env.GIT_COMMON_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+  try {
+    fs.writeFileSync(lockFile(other), JSON.stringify(goodLock()));
+    process.env.GIT_DIR = path.join(other.root, '.git');
+    process.env.GIT_COMMON_DIR = path.join(other.root, '.git');
+    process.env.GIT_WORK_TREE = other.root;
+    assert.equal(runLockPath(s.root), lockFile(s));
+    assert.equal(readRunLock(s.root).held, false, 'the other clone\'s lock is not read');
+  } finally {
+    for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    s.done(); other.done();
+  }
+});
+
+test('readRunLock: no file is not held; a good file is held with its four fields and a live pid', () => {
+  const s = sandbox();
+  try {
+    assert.deepEqual(readRunLock(s.root), { held: false, path: lockFile(s), pid: null, runId: null, goalId: null, startedAt: null, alive: null, unreadable: false });
+    fs.writeFileSync(lockFile(s), JSON.stringify(goodLock()));
+    assert.deepEqual(readRunLock(s.root), { held: true, path: lockFile(s), pid: process.pid, runId: 'run-1', goalId: 'G-orchard', startedAt: '2026-12-26T10:15:00.000Z', alive: true, unreadable: false });
+    fs.writeFileSync(lockFile(s), JSON.stringify(goodLock({ startedAt: '2026-12-26T10:15:00Z' })));
+    assert.equal(readRunLock(s.root).unreadable, false, 'an ISO time with no milliseconds');
+  } finally { s.done(); }
+});
+
+test('readRunLock: a pid that no longer exists gives alive: false, and the lock is still held', () => {
+  const s = sandbox();
+  try {
+    const pid = deadPid();
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
+    fs.writeFileSync(lockFile(s), JSON.stringify(goodLock({ pid })));
+    const r = readRunLock(s.root);
+    assert.equal(r.held, true);
+    assert.equal(r.alive, false);
+    assert.equal(r.unreadable, false);
+    assert.equal(r.pid, pid);
+  } finally { s.done(); }
+});
+
+test('readRunLock: a process that exists but is not ours (pid 1, EPERM) is alive', () => {
+  const s = sandbox();
+  try {
+    fs.writeFileSync(lockFile(s), JSON.stringify(goodLock({ pid: 1 })));
+    assert.equal(readRunLock(s.root).alive, true, 'only ESRCH means gone');
+  } finally { s.done(); }
+});
+
+test('readRunLock: a folder, a link, bad JSON, an extra key, a missing key or a bad field is held and unreadable', () => {
+  const s = sandbox();
+  const p = lockFile(s);
+  const unreadable = (what) => {
+    const r = readRunLock(s.root);
+    assert.equal(r.held, true, `${what}: held`);
+    assert.equal(r.unreadable, true, `${what}: unreadable`);
+    assert.equal(r.runId, null, `${what}: no field is trusted`);
+  };
+  try {
+    fs.mkdirSync(p);
+    unreadable('a folder');
+    fs.rmdirSync(p);
+    const target = path.join(s.T, 'target.json');
+    fs.writeFileSync(target, JSON.stringify(goodLock()));
+    fs.symlinkSync(target, p);
+    unreadable('a link to a good file');
+    fs.unlinkSync(p);
+    fs.symlinkSync(path.join(s.T, 'nowhere'), p);
+    unreadable('a dangling link');
+    fs.unlinkSync(p);
+    for (const [what, text] of [
+      ['bad JSON', '{"pid": 1,'],
+      ['an empty file', ''],
+      ['an array', '[]'],
+      ['an extra key', JSON.stringify({ ...goodLock(), host: 'x' })],
+      ['a missing key', JSON.stringify({ pid: process.pid, runId: 'run-1', goalId: 'G-orchard' })],
+      ['a pid of 0', JSON.stringify(goodLock({ pid: 0 }))],
+      ['a pid as text', JSON.stringify(goodLock({ pid: String(process.pid) }))],
+      ['a pid with a fraction', JSON.stringify(goodLock({ pid: 1.5 }))],
+      ['a pid out of range', JSON.stringify(goodLock({ pid: 2147483648 }))],
+      ['a bad run id', JSON.stringify(goodLock({ runId: '../x' }))],
+      ['a bad goal id', JSON.stringify(goodLock({ goalId: 'orchard' }))],
+      ['a time that is not ISO', JSON.stringify(goodLock({ startedAt: 'yesterday' }))],
+      ['a date that does not exist', JSON.stringify(goodLock({ startedAt: '2026-13-45T10:15:00Z' }))],
+    ]) {
+      fs.writeFileSync(p, text);
+      unreadable(what);
+    }
+  } finally { s.done(); }
+});
+
+test('readRunLock: a clone git cannot name (a null path) is held and unreadable', () => {
+  const s = sandbox();
+  try {
+    const bare = path.join(s.T, 'not-git');
+    fs.mkdirSync(bare);
+    for (const root of [bare, null]) {
+      const r = readRunLock(root);
+      assert.equal(r.path, null);
+      assert.equal(r.held, true);
+      assert.equal(r.unreadable, true);
+    }
+  } finally { s.done(); }
+});
+
+test('takeRunLock: writes exactly the four keys, and refuses (changing nothing) when a file is there', () => {
+  const s = sandbox();
+  try {
+    const now = Date.parse('2026-12-26T09:00:00.000Z');
+    assert.deepEqual(takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard', pid: 4242, now }), { ok: true, path: lockFile(s) });
+    const before = fs.readFileSync(lockFile(s), 'utf8');
+    assert.deepEqual(JSON.parse(before), { pid: 4242, runId: 'run-1', goalId: 'G-orchard', startedAt: '2026-12-26T09:00:00.000Z' });
+    assert.deepEqual(Object.keys(JSON.parse(before)), ['pid', 'runId', 'goalId', 'startedAt']);
+    assert.equal(readRunLock(s.root).unreadable, false, 'what it writes reads back as a good lock');
+    const again = takeRunLock(s.root, { runId: 'run-2', goalId: 'G-other', now });
+    assert.equal(again.ok, false);
+    assert.equal(again.held.held, true);
+    assert.equal(again.held.runId, 'run-1', 'the answer names the run that holds it');
+    assert.equal(fs.readFileSync(lockFile(s), 'utf8'), before, 'the file is not changed');
+  } finally { s.done(); }
+});
+
+test('takeRunLock: the pid defaults to this process; a folder or a link there is never replaced', () => {
+  const s = sandbox();
+  try {
+    assert.equal(takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' }).ok, true);
+    assert.equal(readRunLock(s.root).pid, process.pid);
+    assert.equal(readRunLock(s.root).alive, true);
+    fs.unlinkSync(lockFile(s));
+    fs.mkdirSync(lockFile(s));
+    const r = takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    assert.equal(r.ok, false);
+    assert.equal(r.held.unreadable, true);
+    assert.equal(fs.lstatSync(lockFile(s)).isDirectory(), true);
+    fs.rmdirSync(lockFile(s));
+    const target = path.join(s.T, 'nowhere');
+    fs.symlinkSync(target, lockFile(s));
+    assert.equal(takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' }).ok, false, 'a dangling link');
+    assert.equal(fs.existsSync(target), false, 'nothing is written through the link');
+  } finally { s.done(); }
+});
+
+test('takeRunLock: outside git it takes nothing; a bad run id, goal id or pid throws and writes nothing', () => {
+  const s = sandbox();
+  try {
+    const bare = path.join(s.T, 'not-git');
+    fs.mkdirSync(bare);
+    const r = takeRunLock(bare, { runId: 'run-1', goalId: 'G-orchard' });
+    assert.equal(r.ok, false);
+    assert.equal(r.held.unreadable, true);
+    assert.deepEqual(fs.readdirSync(bare), []);
+    assert.throws(() => takeRunLock(s.root, { runId: '../x', goalId: 'G-orchard' }), /not a run id/);
+    assert.throws(() => takeRunLock(s.root, { runId: 'run-1', goalId: 'orchard' }), /not a goal id/);
+    assert.throws(() => takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard', pid: 0 }), /not a pid/);
+    assert.equal(fs.existsSync(lockFile(s)), false);
+  } finally { s.done(); }
+});
+
+test('releaseRunLock: removes only its own runId; another run, no lock or an unreadable one change nothing', () => {
+  const s = sandbox();
+  try {
+    assert.deepEqual(releaseRunLock(s.root, 'run-1'), { released: false, path: lockFile(s), why: 'no run lock is held' });
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    const before = fs.readFileSync(lockFile(s), 'utf8');
+    assert.deepEqual(releaseRunLock(s.root, 'run-2'), { released: false, path: lockFile(s), why: 'the run lock is held by another run (run-1)' });
+    assert.equal(fs.readFileSync(lockFile(s), 'utf8'), before, 'another run\'s lock is kept');
+    assert.deepEqual(releaseRunLock(s.root, 'run-1'), { released: true, path: lockFile(s) });
+    assert.equal(fs.existsSync(lockFile(s)), false);
+    fs.writeFileSync(lockFile(s), '{bad');
+    assert.deepEqual(releaseRunLock(s.root, 'run-1'), { released: false, path: lockFile(s), why: 'the run lock could not be read' });
+    assert.equal(fs.readFileSync(lockFile(s), 'utf8'), '{bad');
+  } finally { s.done(); }
+});
+
+test('the run lock and the stop file are separate: a run lock does not stop Autopilot, a stop file holds no run', () => {
+  const s = sandbox();
+  try {
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    assert.equal(autopilotStopped(s.root), false);
+    fs.unlinkSync(lockFile(s));
+    fs.writeFileSync(s.stop, JSON.stringify({ on: true, reason: 'x', date: '2026-12-26' }));
+    assert.equal(readRunLock(s.root).held, false);
+  } finally { s.done(); }
+});
+
+// The temp files takeRunLock and releaseRunLock make beside the lock.
+const asideFiles = (s) => fs.readdirSync(path.join(s.root, '.git')).filter((f) => f.startsWith(`${RUN_LOCK_FILE}.`));
+
+test('readRunLock: the largest pid is good, one past it is not', () => {
+  const s = sandbox();
+  try {
+    fs.writeFileSync(lockFile(s), JSON.stringify(goodLock({ pid: 2147483647 })));
+    assert.equal(readRunLock(s.root).unreadable, false);
+    fs.writeFileSync(lockFile(s), JSON.stringify(goodLock({ pid: 2147483648 })));
+    assert.equal(readRunLock(s.root).unreadable, true);
+    assert.throws(() => takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard', pid: 2147483648 }), /not a pid/);
+  } finally { s.done(); }
+});
+
+test('readRunLock: EPERM from process.kill (the process is someone else\'s) is alive, even when run as root', (t) => {
+  const s = sandbox();
+  try {
+    fs.writeFileSync(lockFile(s), JSON.stringify(goodLock({ pid: 4242 })));
+    t.mock.method(process, 'kill', () => { throw Object.assign(new Error('not permitted'), { code: 'EPERM' }); });
+    assert.equal(readRunLock(s.root).alive, true);
+    t.mock.restoreAll();
+    t.mock.method(process, 'kill', () => { throw Object.assign(new Error('no such process'), { code: 'ESRCH' }); });
+    assert.equal(readRunLock(s.root).alive, false);
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+test('readRunLock: an lstat error that is not ENOENT (EACCES) is held and unreadable', (t) => {
+  const s = sandbox();
+  try {
+    const orig = fs.lstatSync;
+    t.mock.method(fs, 'lstatSync', (p, ...rest) => {
+      if (p === lockFile(s)) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return orig(p, ...rest);
+    });
+    const r = readRunLock(s.root);
+    assert.equal(r.held, true);
+    assert.equal(r.unreadable, true);
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+test('takeRunLock: the lock only ever exists whole; a failed write leaves no lock and no temp file', (t) => {
+  const s = sandbox();
+  try {
+    t.mock.method(fs, 'writeFileSync', () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); });
+    assert.throws(() => takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' }), /disk full/);
+    t.mock.restoreAll();
+    assert.equal(fs.existsSync(lockFile(s)), false, 'no lock');
+    assert.deepEqual(asideFiles(s), [], 'no temp file');
+    assert.equal(takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' }).ok, true);
+    assert.deepEqual(asideFiles(s), [], 'no temp file after a good take either');
+    assert.equal(takeRunLock(s.root, { runId: 'run-2', goalId: 'G-orchard' }).ok, false);
+    assert.deepEqual(asideFiles(s), [], 'nor after a refused take');
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+test('releaseRunLock: a lock removed just before the release answers "no run lock is held"', (t) => {
+  const s = sandbox();
+  try {
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    const orig = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from, to) => { fs.unlinkSync(from); return orig(from, to); });
+    assert.deepEqual(releaseRunLock(s.root, 'run-1'), { released: false, path: lockFile(s), why: 'no run lock is held' });
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+test('releaseRunLock: a newer run\'s lock that took the place just before the release is kept', (t) => {
+  const s = sandbox();
+  try {
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    const orig = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      // Between the read and the move, run-1 ends and run-2 takes the lock.
+      if (from === lockFile(s)) fs.writeFileSync(from, JSON.stringify(goodLock({ runId: 'run-2' })));
+      return orig(from, to);
+    });
+    assert.deepEqual(releaseRunLock(s.root, 'run-1'), { released: false, path: lockFile(s), why: 'the run lock is held by another run (run-2)' });
+    t.mock.restoreAll();
+    assert.equal(readRunLock(s.root).runId, 'run-2', 'run-2\'s lock is back in place');
+    assert.deepEqual(asideFiles(s), [], 'nothing is left aside');
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+// ---- T02 second review: the release's move-aside, and the take's link ------------------------------------
+
+const releaseFiles = (s) => asideFiles(s).filter((f) => f.includes('.release-'));
+// A renameSync that changes what is at the lock path just before the release moves it aside (the first call only).
+function raceRename(t, s, before, after) {
+  const orig = fs.renameSync;
+  let first = true;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (first && from === lockFile(s)) {
+      first = false;
+      before?.();
+      const r = orig(from, to);
+      after?.();
+      return r;
+    }
+    return orig(from, to);
+  });
+}
+
+test('releaseRunLock: a good release leaves no .release-* file; a failed remove of the moved copy does not throw', (t) => {
+  const s = sandbox();
+  try {
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    assert.equal(releaseRunLock(s.root, 'run-1').released, true);
+    assert.deepEqual(releaseFiles(s), []);
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    const orig = fs.unlinkSync;
+    t.mock.method(fs, 'unlinkSync', (p) => {
+      if (String(p).includes('.release-')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return orig(p);
+    });
+    assert.deepEqual(releaseRunLock(s.root, 'run-1'), { released: true, path: lockFile(s) });
+    assert.equal(fs.existsSync(lockFile(s)), false, 'the place is free');
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+test('releaseRunLock: a rename error that is not ENOENT is thrown, and the lock is not changed', (t) => {
+  const s = sandbox();
+  try {
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    const before = fs.readFileSync(lockFile(s), 'utf8');
+    t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+    assert.throws(() => releaseRunLock(s.root, 'run-1'), /denied/);
+    t.mock.restoreAll();
+    assert.equal(fs.readFileSync(lockFile(s), 'utf8'), before);
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+test('releaseRunLock: when a newer lock takes the place during the link-back, the newer lock is kept and no aside file is left', (t) => {
+  const s = sandbox();
+  try {
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    raceRename(t, s,
+      () => fs.writeFileSync(lockFile(s), JSON.stringify(goodLock({ runId: 'run-2' }))),
+      () => fs.writeFileSync(lockFile(s), JSON.stringify(goodLock({ runId: 'run-3' }))));
+    const r = releaseRunLock(s.root, 'run-1');
+    t.mock.restoreAll();
+    assert.equal(r.released, false);
+    assert.match(r.why, /^the run lock is held by another run \(run-2\); a newer run lock took its place, so the moved copy was dropped and the newer lock kept$/);
+    assert.equal(readRunLock(s.root).runId, 'run-3');
+    assert.deepEqual(releaseFiles(s), []);
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+test('releaseRunLock: a folder or a link moved aside is renamed back, not linked', (t) => {
+  const s = sandbox();
+  try {
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    raceRename(t, s, () => { fs.unlinkSync(lockFile(s)); fs.mkdirSync(lockFile(s)); });
+    assert.deepEqual(releaseRunLock(s.root, 'run-1'), { released: false, path: lockFile(s), why: 'the run lock could not be read' });
+    t.mock.restoreAll();
+    assert.equal(fs.lstatSync(lockFile(s)).isDirectory(), true, 'the folder is back');
+    assert.deepEqual(releaseFiles(s), []);
+    fs.rmdirSync(lockFile(s));
+    const target = path.join(s.T, 'target.json');
+    fs.writeFileSync(target, JSON.stringify(goodLock({ runId: 'run-2' })));
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    raceRename(t, s, () => { fs.unlinkSync(lockFile(s)); fs.symlinkSync(target, lockFile(s)); });
+    assert.equal(releaseRunLock(s.root, 'run-1').why, 'the run lock could not be read');
+    t.mock.restoreAll();
+    assert.equal(fs.lstatSync(lockFile(s)).isSymbolicLink(), true, 'the link itself is back, not a copy of its target');
+    assert.equal(fs.readlinkSync(lockFile(s)), target);
+    assert.deepEqual(releaseFiles(s), []);
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+test('releaseRunLock: a moved-aside folder that cannot be put back says where it is', (t) => {
+  const s = sandbox();
+  try {
+    takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' });
+    raceRename(t, s,
+      () => { fs.unlinkSync(lockFile(s)); fs.mkdirSync(lockFile(s)); },
+      () => fs.writeFileSync(lockFile(s), JSON.stringify(goodLock({ runId: 'run-3' }))));
+    const r = releaseRunLock(s.root, 'run-1');
+    t.mock.restoreAll();
+    assert.equal(r.released, false);
+    const [left] = releaseFiles(s);
+    assert.equal(r.why, `the run lock was moved aside and could not be put back: ${path.join(s.root, '.git', left)}`);
+    assert.equal(fs.lstatSync(path.join(s.root, '.git', left)).isDirectory(), true);
+    assert.equal(readRunLock(s.root).runId, 'run-3', 'the lock in place is not touched');
+  } finally { t.mock.restoreAll(); s.done(); }
+});
+
+test('takeRunLock: a link error that is not EEXIST is thrown, wrapped, with no lock and no temp file left', (t) => {
+  const s = sandbox();
+  try {
+    const cause = Object.assign(new Error('not supported'), { code: 'EPERM' });
+    t.mock.method(fs, 'linkSync', () => { throw cause; });
+    assert.throws(() => takeRunLock(s.root, { runId: 'run-1', goalId: 'G-orchard' }), (e) => {
+      assert.equal(e.message, `run lock: cannot link the lock into place (EPERM): the file system at ${path.join(s.root, '.git')} may not support hard links`);
+      assert.equal(e.cause, cause);
+      return true;
+    });
+    t.mock.restoreAll();
+    assert.equal(fs.existsSync(lockFile(s)), false);
+    assert.deepEqual(asideFiles(s), []);
+  } finally { t.mock.restoreAll(); s.done(); }
+});
