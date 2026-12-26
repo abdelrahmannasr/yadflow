@@ -11,6 +11,7 @@
 import os from 'node:os';
 import { ciCheck } from '../ci-check.mjs';
 import { buildIssues } from '../issues.mjs';
+import { forTerminal } from '../lib.mjs';
 import { lockState, partsOff, stopState } from './lock.mjs';
 import { PRECONDITIONS, preconditionRule } from './stops.mjs';
 
@@ -83,4 +84,32 @@ export function preflight(root, { ci = (r) => ciCheck(r), p0 = (r) => readP0(r),
     hint: 'each failed condition lists its steps; a platform setting is the person\'s to change. Then run it again.',
     failed,
   };
+}
+
+// S11 adds two rows that run only with --merge; the `✓` line names the total they make (UI design section 1).
+const MERGE_ROWS = 2;
+
+// The refusal text of a preflight answer (UI design section 1): an array of lines, [] for a passed answer. Pure: it
+// reads no file and counts only from the answer, so it stays right as the row list grows. `color` is lib's `c`, or
+// null for plain text; only the `→` lines are painted (yellow). Each line is made safe for the terminal before it is
+// painted, so a value read from a file cannot print a control character or start a line of its own.
+export function preflightLines(answer, { verbose = false, color = null } = {}) {
+  if (!answer || answer.ok !== false) return [];
+  const failed = Array.isArray(answer.failed) ? answer.failed : [];
+  const passed = Array.isArray(answer.passed) ? answer.passed : [];
+  const n = new Set(failed.map((d) => d?.condition)).size;
+  const total = n + passed.length;
+  const goal = answer.goalId;
+  const line = (s) => forTerminal(s);
+  const hint = (s) => (color ? color.yellow(line(s)) : line(s));
+  const lines = [line(`✗ Autopilot cannot start ${goal ?? ''}: ${n} of ${total} checks failed`)];
+  for (const d of failed) {
+    lines.push(line(`  ✗ ${d?.condition ?? ''}: ${d?.message ?? ''}`));
+    for (const step of Array.isArray(d?.steps) ? d.steps : []) lines.push(hint(`    → ${step}`));
+    if (d?.url) lines.push(hint(`    → ${d.url}`));
+  }
+  if (verbose) for (const id of passed) lines.push(line(`  ✓ ${id}`));
+  else if (passed.length) lines.push(line(`  ✓ ${passed.length} other checks passed (${total + MERGE_ROWS} with --merge)`));
+  lines.push(line(`  next: fix these, then run yad auto run ${goal ?? ''} again`));
+  return lines;
 }

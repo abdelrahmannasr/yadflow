@@ -1158,6 +1158,158 @@ test('readP0: a Product with no engine repo is not read (so the preflight fails 
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
+// ---- EP-autopilot-run-S06 T07: the refusal text (UI design section 1) -----------------------------------
+
+// The eleven row ids of the contract, in its order: the answers below are built in R4's shape by hand.
+const ROWS11 = ['checks-required', 'main-protected', 'no-p0', 'not-stopped', 'lock-on', 'solo', 'decision', 'ready', 'run-lock', 'gate-token', 'session-integrity'];
+const refusedAnswer = (failed, passed, goalId = 'G-engine-open-15') => ({
+  ok: false, code: 'YAD-AUTO-PREFLIGHT', rule: 'S8', goalId,
+  message: `Autopilot cannot start ${goalId}: ${new Set(failed.map((f) => f.condition)).size} of 11 checks failed (${[...new Set(failed.map((f) => f.condition))].join(', ')})`,
+  hint: 'each failed condition lists its steps; a platform setting is the person\'s to change. Then run it again.',
+  passed, failed, notReady: [],
+});
+const SECTION1_FAILED = [
+  { condition: 'checks-required', repo: 'engine', message: 'the expected checks are not required on engine', url: 'https://github.com/abdelrahmannasr/yadflow/settings/rules',
+    steps: ['Settings › Rules › Rulesets on github.com/abdelrahmannasr/yadflow: require ci, lint, test'] },
+  { condition: 'gate-token', message: 'the Product has no SDLC_GATE_TOKEN secret, so gate-sync cannot push to a protected main',
+    steps: ['create the token and add it as a repository secret (your step); see docs/branch-protection.md'] },
+];
+const SECTION1_PASSED = ROWS11.filter((id) => !['checks-required', 'gate-token'].includes(id));
+const deepFreeze = (o) => { if (o && typeof o === 'object') { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
+
+test('preflightLines: two failed rows give section 1\'s lines in order, each with its → steps, then its url', () => {
+  const answer = deepFreeze(refusedAnswer(SECTION1_FAILED, SECTION1_PASSED));
+  assert.deepEqual(P.preflightLines(answer), [
+    '✗ Autopilot cannot start G-engine-open-15: 2 of 11 checks failed',
+    '  ✗ checks-required: the expected checks are not required on engine',
+    '    → Settings › Rules › Rulesets on github.com/abdelrahmannasr/yadflow: require ci, lint, test',
+    '    → https://github.com/abdelrahmannasr/yadflow/settings/rules',
+    '  ✗ gate-token: the Product has no SDLC_GATE_TOKEN secret, so gate-sync cannot push to a protected main',
+    '    → create the token and add it as a repository secret (your step); see docs/branch-protection.md',
+    '  ✓ 9 other checks passed (13 with --merge)',
+    '  next: fix these, then run yad auto run G-engine-open-15 again',
+  ]);
+});
+
+test('preflightLines: one failed row gives its five lines', () => {
+  const failed = [SECTION1_FAILED[1]];
+  assert.deepEqual(P.preflightLines(refusedAnswer(failed, ROWS11.filter((id) => id !== 'gate-token'))), [
+    '✗ Autopilot cannot start G-engine-open-15: 1 of 11 checks failed',
+    '  ✗ gate-token: the Product has no SDLC_GATE_TOKEN secret, so gate-sync cannot push to a protected main',
+    '    → create the token and add it as a repository secret (your step); see docs/branch-protection.md',
+    '  ✓ 10 other checks passed (13 with --merge)',
+    '  next: fix these, then run yad auto run G-engine-open-15 again',
+  ]);
+});
+
+test('preflightLines: it counts from the answer: distinct failed conditions plus passed rows, never a fixed total', () => {
+  // Two entries of one row (one per repo) are two ✗ lines but one failed check; they keep the order read.
+  const failed = [
+    { condition: 'checks-required', repo: 'yadflow-site', message: 'yadflow-site: required-checks gap', steps: ['b'] },
+    { condition: 'checks-required', repo: 'engine', message: 'engine: required-checks gap', steps: ['a'] },
+    { condition: 'no-p0', message: '1 open engine P0 bug(s): engine#12', steps: ['c'] },
+  ];
+  const lines = P.preflightLines(refusedAnswer(failed, ['main-protected', 'not-stopped', 'lock-on'], 'G-x'));
+  assert.equal(lines[0], '✗ Autopilot cannot start G-x: 2 of 5 checks failed');
+  assert.deepEqual(lines.filter((l) => l.startsWith('  ✗')), ['  ✗ checks-required: yadflow-site: required-checks gap', '  ✗ checks-required: engine: required-checks gap', '  ✗ no-p0: 1 open engine P0 bug(s): engine#12']);
+  assert.ok(lines.includes('  ✓ 3 other checks passed (7 with --merge)'));
+});
+
+test('preflightLines: no passed row leaves the ✓ line out; verbose lists each passed row instead of the count', () => {
+  const none = P.preflightLines(refusedAnswer(SECTION1_FAILED, []));
+  assert.equal(none[0], '✗ Autopilot cannot start G-engine-open-15: 2 of 2 checks failed');
+  assert.ok(!none.some((l) => l.startsWith('  ✓')));
+  assert.equal(none.at(-1), '  next: fix these, then run yad auto run G-engine-open-15 again');
+  const verbose = P.preflightLines(refusedAnswer(SECTION1_FAILED, SECTION1_PASSED), { verbose: true });
+  assert.deepEqual(verbose.filter((l) => l.startsWith('  ✓')), SECTION1_PASSED.map((id) => `  ✓ ${id}`));
+  assert.ok(!verbose.some((l) => /other checks passed/.test(l)));
+  assert.equal(verbose.at(-1), '  next: fix these, then run yad auto run G-engine-open-15 again');
+});
+
+test('preflightLines: with no colour there is no escape code; with a colour only the → lines are yellow', () => {
+  const plain = P.preflightLines(refusedAnswer(SECTION1_FAILED, SECTION1_PASSED), { color: null });
+  assert.ok(plain.every((l) => !l.includes('\x1b')));
+  const yellow = (s) => `\x1b[33m${s}\x1b[0m`;
+  const fake = { yellow, red: () => 'RED', green: () => 'GREEN', bold: () => 'BOLD', dim: () => 'DIM', cyan: () => 'CYAN' };
+  const painted = P.preflightLines(refusedAnswer(SECTION1_FAILED, SECTION1_PASSED), { color: fake });
+  assert.deepEqual(painted, plain.map((l) => (l.startsWith('    → ') ? yellow(l) : l)));
+  assert.equal(painted.filter((l) => l.includes('\x1b')).length, 3);
+});
+
+test('preflightLines: a control character in any value is not printed and cannot start a line of its own', () => {
+  const bad = '\x1b[2J\n\r\x07\x7f\x9b\u202e';
+  const failed = [{ condition: `solo${bad}`, message: `team${bad}mode`, url: `https://x.test/${bad}`, steps: [`step${bad}one`] }];
+  const answer = refusedAnswer(failed, [`lock-on${bad}`], `G-x${bad}`);
+  const unsafe = (s) => [...s].some((ch) => { const n = ch.charCodeAt(0); return n < 32 || (n >= 127 && n <= 159) || ch === '\u202e'; });
+  const ON = '\x1b[33m';
+  const OFF = '\x1b[0m';
+  for (const verbose of [false, true]) {
+    const lines = P.preflightLines(answer, { verbose, color: { yellow: (s) => ON + s + OFF } });
+    assert.equal(lines.length, 6);
+    const arrows = lines.filter((l) => l.startsWith(ON));
+    assert.equal(arrows.length, 2, 'the step and the url');
+    for (const l of arrows) {
+      // The colour wraps a line already made safe: the text between the two codes holds no control character.
+      assert.ok(l.startsWith(`${ON}    → `) && l.endsWith(OFF), JSON.stringify(l));
+      assert.ok(!unsafe(l.slice(ON.length, -OFF.length)), JSON.stringify(l));
+    }
+    for (const l of lines.filter((x) => !x.startsWith(ON))) assert.ok(!unsafe(l), JSON.stringify(l));
+    assert.ok(lines.some((l) => l.includes('team') && l.includes('mode')));
+  }
+});
+
+test('preflightLines: an unreadable row prints its own message; a malformed entry does not throw', () => {
+  const failed = [
+    { condition: 'no-p0', repo: 'engine', message: 'the engine issues could not be read (gh is not logged in), so an open P0 bug is not ruled out', steps: ['Fix the platform read (`yad issues --json` shows why), then run the preflight again.'] },
+    { condition: 'decision' },
+  ];
+  assert.deepEqual(P.preflightLines(refusedAnswer(failed, [])), [
+    '✗ Autopilot cannot start G-engine-open-15: 2 of 2 checks failed',
+    '  ✗ no-p0: the engine issues could not be read (gh is not logged in), so an open P0 bug is not ruled out',
+    '    → Fix the platform read (`yad issues --json` shows why), then run the preflight again.',
+    '  ✗ decision: ',
+    '  next: fix these, then run yad auto run G-engine-open-15 again',
+  ]);
+});
+
+test('preflightLines: a passed answer, or no answer, gives no lines', () => {
+  assert.deepEqual(P.preflightLines({ ok: true, goalId: 'G-x', passed: ROWS11, failed: [], notReady: [] }), []);
+  assert.deepEqual(P.preflightLines({ ok: true, failed: [] }), []);
+  assert.deepEqual(P.preflightLines(null), []);
+  assert.deepEqual(P.preflightLines(undefined), []);
+  // A refused answer with nothing in it still gives its header and its next: line, and does not throw.
+  assert.deepEqual(P.preflightLines({ ok: false }), ['✗ Autopilot cannot start : 0 of 0 checks failed', '  next: fix these, then run yad auto run  again']);
+});
+
+test('preflightLines: today\'s five rows print their messages and steps word for word (Owner decision 16)', () => {
+  const { T, home } = lockedProduct();
+  try {
+    const steps = ['In the branch ruleset, turn on "Require status checks to pass".', 'Then run `yad ci check` again.'];
+    const r = P.preflight(T, { ci: ciReport({ code: [gapRow('required-checks', steps)] }), p0: () => ({ read: false, refs: [], why: 'gh is not logged in' }), env: {}, home });
+    const lines = P.preflightLines({ ...r, goalId: 'G-x', passed: ['main-protected', 'not-stopped'], notReady: [] });
+    const want = ['✗ Autopilot cannot start G-x: 3 of 5 checks failed'];
+    for (const f of r.failed) {
+      want.push(`  ✗ ${f.condition}: ${f.message}`, ...f.steps.map((s) => `    → ${s}`));
+      if (f.url) want.push(`    → ${f.url}`);
+    }
+    want.push('  ✓ 2 other checks passed (7 with --merge)', '  next: fix these, then run yad auto run G-x again');
+    assert.deepEqual(lines, want);
+    assert.ok(lines.includes('  ✗ checks-required: engine: required-checks gap'));
+    assert.ok(lines.includes('    → Then run `yad ci check` again.'));
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('preflightLines: it is pure: it reads no file, imports nothing from stops.mjs for its count, and leaves the answer as it was', () => {
+  const answer = refusedAnswer(SECTION1_FAILED, SECTION1_PASSED);
+  const before = JSON.parse(JSON.stringify(answer));
+  P.preflightLines(answer, { verbose: true });
+  assert.deepEqual(answer, before);
+  const src = fs.readFileSync(new URL('./auto/preflight.mjs', import.meta.url), 'utf8');
+  const from = src.indexOf('export function preflightLines');
+  const body = src.slice(from, src.indexOf('\n}\n', from));
+  assert.doesNotMatch(body, /PRECONDITIONS|readFileSync|readJSON|readPlain|existsSync|statSync/);
+});
+
 // ---- T06: the guard — command rules inside a run, and the run log ---------------------------------------
 
 // TC-49's commands: one per command rule, with the run context each needs.
