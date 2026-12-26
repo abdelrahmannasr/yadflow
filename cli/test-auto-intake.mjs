@@ -2,6 +2,7 @@
 // `gh`/`glab` (the runner): no test reaches the network or the real home.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1036,5 +1037,250 @@ test('epics: a phase: record whose epic id is not one yadflow can use covers not
     const off = A.readGoal(s.root, 'issues:app#1', { env: s.env, runner: appIssues(1).runner });
     assert.deepEqual([off.epics, off.covered], [[], []]);
     assert.equal(off.note, 'the issue links of the Product could not be read, so the plan guesses the stories of every item');
+  } finally { s.done(); }
+});
+
+// ---- EP-autopilot-run-S06 R7: the ready epics, checked now ------------------------------------------
+
+const E = await import('./epic-state.mjs');
+const { buildInputs } = await import('./auto/inputs.mjs');
+const { stableStringify } = await import('./auto/model.mjs');
+
+const GOAL_ID = 'G-pay';
+// Every file under a folder with a hash of its bytes, so a test can show that nothing was written or changed.
+const snapshot = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map((f) => {
+  const p = path.join(dir, f);
+  return [f, fs.lstatSync(p).isFile() ? crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex') : null];
+});
+// A person's closings, made by the real writer: a solo merge as gate-sync records it, and a local
+// `yad gate advance` (no platform, nothing merged).
+const byMerge = (mergedBy = 'owner-login') => E.closingRecord({ by: 'Owner', date: '2026-12-20', via: 'merge', pr: 7, commit: 'abc1234', hash: 'sha256:aa', mergedBy, waived: 'solo' });
+const byAdvance = () => E.closingRecord({ by: 'Owner', date: '2026-12-20', via: 'approved', hash: 'sha256:aa', waived: 'solo' });
+// An agent's closing: a whole actor block, as gate-sync adds it for a PR with the Autopilot marker.
+const ACTOR = { kind: 'agent', track: 'autopilot', run: 'R-1', role: 'review', assistant: 'claude-code', assistantVersion: '2.1.0', model: 'm', effort: 'high', session: 's-1' };
+const byAgent = () => E.closingRecord({ ...byMerge(), actor: ACTOR });
+
+// An epic's ledger: in Build (`ready`) or still in Shape, with its two review steps. Each review is a step
+// object, or `null` for none. The default is both reviews closed by a person's solo merge.
+// `profile` is the route the ledger records (`chore` has no test-cases steps).
+function ledger(root, epic, { at = 'ready', stories = { status: 'done', closed: byMerge() }, tests = { status: 'done', closed: byMerge() }, profile } = {}) {
+  const dir = path.join(root, 'epics', epic);
+  fs.mkdirSync(path.join(dir, '.sdlc'), { recursive: true });
+  const review = (id, s) => (s ? [{ id, type: 'review+approve', artifact: `${id.replace('-review', '')}.md`, ...s }] : []);
+  const steps = at === 'ready'
+    ? [{ id: 'stories', type: 'author', status: 'done' }, ...review('stories-review', stories), { id: 'test-cases', type: 'author', status: 'done' }, ...review('test-cases-review', tests)]
+    : [{ id: 'epic', type: 'author', status: 'in_progress' }];
+  const chain = profile === 'chore' ? steps.filter((st) => !st.id.startsWith('test-cases')) : steps;
+  fs.writeFileSync(path.join(dir, '.sdlc', 'state.json'), JSON.stringify({ ...(profile ? { profile } : {}), steps: chain, currentStep: at === 'ready' ? 'ready-for-build' : 'epic' }));
+  return dir;
+}
+// A plan record for the goal whose `goal.epics` are `epics` (`{ id, repos }`), written as `yad auto plan` writes
+// inputs.json (the real `buildInputs`, in its stable form). `inputs` replaces that file's text.
+function planRecord(root, epics, { inputs } = {}) {
+  const dir = path.join(root, 'autopilot', GOAL_ID);
+  fs.mkdirSync(dir, { recursive: true });
+  const goal = {
+    source: 'issues:app#1',
+    items: [{ ref: 'app#1', repo: 'app', type: 'feature', priority: 'P1' }],
+    epics: epics.map(({ id, repos }) => ({ id, refs: ['app#1'], stories: repos.map((r) => ({ id: `${id}-S01`, repo: r, ref: `${id}-S01@${r}` })) })),
+    covered: ['app#1'],
+  };
+  fs.writeFileSync(path.join(dir, 'inputs.json'), inputs ?? stableStringify(buildInputs({ goal })));
+  fs.writeFileSync(path.join(dir, 'plan.json'), stableStringify({ formulaVersion: 'autopilot-model/2' }));
+}
+
+test('approvedByPerson: a person\'s solo merge and a local advance pass; an agent, a bot, a merge with no merger, or a step not done do not', () => {
+  const done = (closed) => ({ id: 'stories-review', status: 'done', ...(closed === undefined ? {} : { closed }) });
+  // The closings a person makes: gate-sync's solo merge, and `yad gate advance` on a Product with no platform.
+  assert.equal(A.approvedByPerson(done(byMerge())), true);
+  assert.equal(A.approvedByPerson(done(byAdvance())), true);
+  assert.equal(byAdvance().mergedBy, undefined, 'a local advance names no merger');
+  // A step closed before closing records existed (E18): nothing says an agent closed it.
+  assert.equal(A.approvedByPerson(done(undefined)), true);
+  // An agent's act: the actor block, on a merge and on an advance.
+  assert.equal(A.approvedByPerson(done(byAgent())), false);
+  assert.equal(A.approvedByPerson(done({ ...byAdvance(), actor: ACTOR })), false);
+  // A bot's merge, in any case, and a merge whose merger the platform did not report (closingRecord drops it).
+  assert.equal(A.approvedByPerson(done(byMerge('yad-gate-sync[bot]'))), false);
+  assert.equal(A.approvedByPerson(done(byMerge('Renovate[BOT]'))), false);
+  assert.equal(A.approvedByPerson(done(E.closingRecord({ by: 'Owner', via: 'merge', pr: 7, waived: 'solo' }))), false);
+  assert.equal(A.approvedByPerson(done({ ...byMerge(), mergedBy: 'two words' })), false);
+  // A closing that is not an object.
+  assert.equal(A.approvedByPerson(done('yes')), false);
+  // Only `approved` and a person's `merge` count: any other way of closing, or none named, does not.
+  for (const via of ['agent', 'auto', 'review-passed', 'repair', null]) assert.equal(A.approvedByPerson(done({ by: 'Owner', date: '2026-12-20', via })), false, String(via));
+  assert.equal(A.approvedByPerson(done({ by: 'Owner', date: '2026-12-20' })), false, 'no via');
+  // Not done: open, skipped, inherited, deferred, missing.
+  assert.equal(A.approvedByPerson({ id: 'stories-review', status: 'in_review', closed: byMerge() }), false);
+  assert.equal(A.approvedByPerson({ id: 'stories-review', status: 'done', skipped: true }), false);
+  assert.equal(A.approvedByPerson({ id: 'stories-review', status: 'done', inherited: true }), false);
+  assert.equal(A.approvedByPerson({ id: 'stories-review', status: 'deferred', record: { by: 'o', date: '2026-12-20', reason: 'later' } }), false);
+  assert.equal(A.approvedByPerson(undefined), false);
+});
+
+test('TC-38b: two epics in goal.epics, one with its test cases not approved: the first is ready, the other is listed with why "test-cases"', () => {
+  const s = product();
+  try {
+    ledger(s.root, 'EP-b', { tests: { status: 'in_review' } });
+    ledger(s.root, 'EP-a');
+    // An epic never in goal.epics (still in Shape at plan time) is not listed (Owner decision 4 (a)).
+    ledger(s.root, 'EP-docs', { at: 'shaping' });
+    planRecord(s.root, [{ id: 'EP-b', repos: ['svc', 'app'] }, { id: 'EP-a', repos: ['app'] }]);
+    const before = snapshot(s.root);
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), { read: true, ready: ['EP-a'], notReady: [{ id: 'EP-b', why: 'test-cases' }], repos: ['app', 'svc'] });
+    assert.deepEqual(snapshot(s.root), before, 'it writes nothing');
+  } finally { s.done(); }
+});
+
+test('readyNow: an epic ready with both reviews approved by a person — by a solo merge, or by a local advance', () => {
+  const s = product();
+  try {
+    ledger(s.root, 'EP-a');
+    ledger(s.root, 'EP-c', { stories: { status: 'done', closed: byAdvance() }, tests: { status: 'done', closed: byAdvance() } });
+    planRecord(s.root, [{ id: 'EP-a', repos: ['app'] }, { id: 'EP-c', repos: ['app'] }]);
+    assert.equal(L.epicStage(s.root, 'EP-a'), 'in-build');
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), { read: true, ready: ['EP-a', 'EP-c'], notReady: [], repos: ['app'] });
+  } finally { s.done(); }
+});
+
+test('readyNow: with no epic ready, ready is empty and repos still holds every lane\'s repo (Owner decision 20)', () => {
+  const s = product();
+  try {
+    ledger(s.root, 'EP-a', { at: 'shaping' });
+    ledger(s.root, 'EP-b', { stories: { status: 'done', closed: byAgent() } });
+    planRecord(s.root, [{ id: 'EP-a', repos: ['app', 'svc'] }, { id: 'EP-b', repos: ['web', 'app'] }]);
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), {
+      read: true, ready: [], notReady: [{ id: 'EP-a', why: 'stage' }, { id: 'EP-b', why: 'stories' }], repos: ['app', 'svc', 'web'],
+    });
+  } finally { s.done(); }
+});
+
+test('readyNow: each why — stage, stories, test-cases, unreadable — and the first that fails is the one given', () => {
+  const s = product();
+  try {
+    // No longer in Build: back in Shape.
+    ledger(s.root, 'EP-a', { at: 'shaping' });
+    assert.equal(L.epicStage(s.root, 'EP-a'), 'in-shape');
+    // Its stories review: not done, closed by an agent, merged by a bot, or missing.
+    ledger(s.root, 'EP-b', { stories: { status: 'in_review' } });
+    ledger(s.root, 'EP-c', { stories: { status: 'done', closed: byAgent() } });
+    ledger(s.root, 'EP-d', { stories: { status: 'done', closed: byMerge('yad-gate-sync[bot]') } });
+    // Its test cases: closed by an agent, merged by a bot, or the step missing.
+    ledger(s.root, 'EP-e', { tests: { status: 'done', closed: byAgent() } });
+    ledger(s.root, 'EP-f', { tests: { status: 'done', closed: byMerge('yad-gate-sync[bot]') } });
+    ledger(s.root, 'EP-g', { tests: null });
+    // Both reviews fail: stories is named, the first.
+    ledger(s.root, 'EP-h', { stories: { status: 'in_review' }, tests: { status: 'in_review' } });
+    // A ledger that does not parse; one with no state.json; one whose steps are not a list.
+    fs.writeFileSync(path.join(ledger(s.root, 'EP-i'), '.sdlc', 'state.json'), '{ not json');
+    fs.rmSync(path.join(ledger(s.root, 'EP-j'), '.sdlc', 'state.json'));
+    fs.writeFileSync(path.join(ledger(s.root, 'EP-k'), '.sdlc', 'state.json'), JSON.stringify({ steps: 'all', currentStep: 'ready-for-build' }));
+    // A ledger that reads, but whose stage cannot be told: a story file that is a folder.
+    fs.mkdirSync(path.join(ledger(s.root, 'EP-m'), 'stories', 'EP-m-S01.md'), { recursive: true });
+    assert.equal(L.epicStage(s.root, 'EP-m'), null);
+    // An epic with no folder at all (its stage would read `planned`). An epic id yadflow cannot use names no
+    // folder, and is printed safely.
+    const ids = ['EP-a', 'EP-b', 'EP-c', 'EP-d', 'EP-e', 'EP-f', 'EP-g', 'EP-h', 'EP-i', 'EP-j', 'EP-k', 'EP-l', 'EP-m'];
+    // Listed in reverse: the answer is sorted by id.
+    planRecord(s.root, [{ id: 'EP-x/../\u001b[31m', repos: ['app'] }, ...ids.reverse().map((id) => ({ id, repos: ['app'] }))]);
+    const r = A.readyNow(s.root, GOAL_ID);
+    assert.equal(r.read, true);
+    assert.deepEqual(r.ready, []);
+    assert.deepEqual(r.notReady, [
+      { id: 'EP-a', why: 'stage' },
+      { id: 'EP-b', why: 'stories' },
+      { id: 'EP-c', why: 'stories' },
+      { id: 'EP-d', why: 'stories' },
+      { id: 'EP-e', why: 'test-cases' },
+      { id: 'EP-f', why: 'test-cases' },
+      { id: 'EP-g', why: 'test-cases' },
+      { id: 'EP-h', why: 'stories' },
+      { id: 'EP-i', why: 'unreadable' },
+      { id: 'EP-j', why: 'unreadable' },
+      { id: 'EP-k', why: 'unreadable' },
+      { id: 'EP-l', why: 'unreadable' },
+      { id: 'EP-m', why: 'unreadable' },
+      { id: 'EP-x/../ [31m', why: 'unreadable' },
+    ]);
+  } finally { s.done(); }
+});
+
+test('readyNow: an epic listed twice in goal.epics is checked once', () => {
+  const s = product();
+  try {
+    ledger(s.root, 'EP-a');
+    const inputs = JSON.parse(stableStringify(buildInputs({ goal: { source: 'issues:app#1', items: [{ ref: 'app#1', repo: 'app', type: 'feature', priority: 'P1' }], epics: [], covered: [] } })));
+    inputs.goal.epics.value = [{ id: 'EP-a', refs: [], stories: [{ id: 'EP-a-S01', repo: 'app', ref: 'x' }] }, { id: 'EP-a', refs: [], stories: [{ id: 'EP-a-S02', repo: 'svc', ref: 'y' }] }];
+    planRecord(s.root, [], { inputs: JSON.stringify(inputs) });
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), { read: true, ready: ['EP-a'], notReady: [], repos: ['app', 'svc'] });
+  } finally { s.done(); }
+});
+
+test('readyNow: no plan record, no inputs.json, and an inputs.json with no goal.epics or a wrong one give read: false', () => {
+  const s = product();
+  try {
+    ledger(s.root, 'EP-a');
+    const no = (why) => ({ read: false, why });
+    // No plan record at all, and a goal id that is not one.
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), no('no plan is recorded for G-pay'));
+    assert.deepEqual(A.readyNow(s.root, '../G-pay'), no('no plan is recorded for ../G-pay'));
+    // A plan.json that does not parse is no plan record.
+    planRecord(s.root, [{ id: 'EP-a', repos: ['app'] }]);
+    assert.equal(A.readyNow(s.root, GOAL_ID).read, true);
+    const planFile = path.join(s.root, 'autopilot', GOAL_ID, 'plan.json');
+    fs.writeFileSync(planFile, 'nope');
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), no('no plan is recorded for G-pay'));
+    fs.writeFileSync(planFile, '{}');
+    // inputs.json missing, or not JSON.
+    const inputsFile = path.join(s.root, 'autopilot', GOAL_ID, 'inputs.json');
+    fs.rmSync(inputsFile);
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), no('the inputs.json of G-pay cannot be read'));
+    fs.writeFileSync(inputsFile, '[1');
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), no('the inputs.json of G-pay cannot be read'));
+    // No goal.epics, and goal.epics in a wrong shape.
+    const missing = no('the inputs.json of G-pay has no readable goal.epics');
+    for (const text of [
+      { goal: { items: [] } },
+      { goal: 'x' },
+      {},
+      { goal: { epics: { value: 'not available', status: 'missing' } } },
+      { goal: { epics: { value: [{ id: 7, stories: [] }] } } },
+      { goal: { epics: { value: [{ id: 'EP-a' }] } } },
+      { goal: { epics: { value: [{ id: 'EP-a', stories: [{ id: 'EP-a-S01' }] }] } } },
+      { goal: { epics: { value: [null] } } },
+    ]) {
+      fs.writeFileSync(inputsFile, JSON.stringify(text));
+      assert.deepEqual(A.readyNow(s.root, GOAL_ID), missing, JSON.stringify(text));
+    }
+  } finally { s.done(); }
+});
+
+test('readyNow: a route with no test-cases review (Owner decision 21) skips that check; a classic epic missing only test cases does not', () => {
+  const s = product();
+  try {
+    // A chore epic in Build, its stories review approved by a person: ready.
+    ledger(s.root, 'EP-chore', { profile: 'chore' });
+    assert.equal(L.epicStage(s.root, 'EP-chore'), 'in-build');
+    // A chore epic whose stories review an agent closed: still not ready, for its stories.
+    ledger(s.root, 'EP-chore-agent', { profile: 'chore', stories: { status: 'done', closed: byAgent() } });
+    // A classic epic, the route named or not, with only its test-cases review missing.
+    ledger(s.root, 'EP-classic', { profile: 'classic', tests: null });
+    ledger(s.root, 'EP-old', { tests: null });
+    planRecord(s.root, ['EP-chore', 'EP-chore-agent', 'EP-classic', 'EP-old'].map((id) => ({ id, repos: ['app'] })));
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), {
+      read: true,
+      ready: ['EP-chore'],
+      notReady: [{ id: 'EP-chore-agent', why: 'stories' }, { id: 'EP-classic', why: 'test-cases' }, { id: 'EP-old', why: 'test-cases' }],
+      repos: ['app'],
+    });
+  } finally { s.done(); }
+});
+
+test('readyNow: a lane in the Product repo stays in repos (Owner decision 22)', () => {
+  const s = product();
+  try {
+    ledger(s.root, 'EP-a');
+    planRecord(s.root, [{ id: 'EP-a', repos: ['app', 'Product'] }]);
+    assert.deepEqual(A.readyNow(s.root, GOAL_ID), { read: true, ready: ['EP-a'], notReady: [], repos: ['Product', 'app'] });
   } finally { s.done(); }
 });
