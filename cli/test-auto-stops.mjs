@@ -475,7 +475,7 @@ test('appendRunLog: warning, stop and notice records, each with t and goalId, on
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
-test('TC-56: no summary record is written in this epic; a bad record or goal id is refused and nothing is written', () => {
+test('TC-56: a summary or step with no run, a bad record or goal id is refused and nothing is written', () => {
   const T = tmp();
   try {
     const bad = [
@@ -502,6 +502,166 @@ test('TC-56: no summary record is written in this epic; a bad record or goal id 
     assert.equal(fs.existsSync(path.join(T, 'autopilot')), false);
     assert.equal(R.runIdOk('r-1.a_b'), true);
     assert.equal(R.runIdOk('a/b'), false);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- EP-autopilot-run-S04 T03 / TC-23: the runner's seven records with no actor ------------------------------
+
+const RUN = 'R-20261226-01';
+const SHA40 = 'a'.repeat(40);
+const SHA64 = 'b'.repeat(64);
+const UNIT = 'EP-x-S01/api/implement';
+// Each type with every field, in the order it is written (R8).
+const FULL = {
+  start: { type: 'start', run: RUN, scope: 'build', planSha: 'c'.repeat(64), by: 'al', merge: true, agents: 2, notReady: ['EP-later', 'EP-x2'] },
+  session: { type: 'session', run: RUN, unit: UNIT, pgid: 4242, assistant: 'codex', assistantVersion: '0.9.1' },
+  pr: { type: 'pr', run: RUN, unit: 'EP-x-S01/api/pr', repo: 'api', pr: 12, branch: 'feat/EP-x-S01-T01-a', sha: SHA40 },
+  outcome: { type: 'outcome', run: RUN, repo: 'api', pr: 12, reviewedSha: SHA40, mergedSha: SHA64, verdict: 'pass', unchanged: true, mergedBy: 'al' },
+  resume: { type: 'resume', run: RUN, by: 'al', choice: 'resume', ceiling: { costMicroUsd: 5000000, timeMin: 120 } },
+  end: { type: 'end', run: RUN, state: 'stopped', units: { total: 4, done: 2, skipped: 1, held: 1 }, held: [{ unit: UNIT, because: 'stop-2' }], costSoFar: 123, timeSoFar: 'not available', next: ['resume', 'records-pr'] },
+  summary: { type: 'summary', run: RUN, rule: 'Σ2', what: 'the contract surface changed', contractHashBefore: `sha256:${'d'.repeat(64)}`, contractHashAfter: `sha256:${'e'.repeat(64)}` },
+};
+const shuffle = (o) => Object.fromEntries(Object.entries(o).reverse());
+const omit = (o, ...keys) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
+const logFile = (T) => path.join(T, 'autopilot/G-x/run-log.jsonl');
+const bytes = (T) => (fs.existsSync(logFile(T)) ? fs.readFileSync(logFile(T), 'utf8') : null);
+// `rec` is refused with a run-log error, and the log is byte for byte what it was.
+const refused = (T, rec, want = /record: run-log/) => {
+  const before = bytes(T);
+  assert.throws(() => R.appendRunLog(T, 'G-x', rec, { now: NOW }), want, JSON.stringify(rec));
+  assert.equal(bytes(T), before, `nothing written: ${JSON.stringify(rec)}`);
+};
+
+test('TC-23: each of the seven records is written with every field and read back key for key, in order', () => {
+  const T = tmp();
+  try {
+    const wrote = Object.values(FULL).map((rec) => R.appendRunLog(T, 'G-x', shuffle(rec), { now: NOW }));
+    const { records, unreadable } = R.readRunLogFull(T, 'G-x');
+    assert.deepEqual(unreadable, []);
+    assert.equal(records.length, 7);
+    Object.values(FULL).forEach((rec, i) => {
+      const want = { t: '2026-12-16T09:00:00.000Z', goalId: 'G-x', ...rec };
+      assert.deepEqual(wrote[i], want, rec.type);
+      assert.deepEqual(records[i], want, `${rec.type} read back`);
+      assert.deepEqual(Object.keys(records[i]), Object.keys(want), `${rec.type} key order`);
+    });
+    assert.deepEqual(Object.keys(records[4].ceiling), ['costMicroUsd', 'timeMin']);
+    assert.deepEqual(Object.keys(records[5].units), ['total', 'done', 'skipped', 'held']);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: a record with a required field missing (run too) or one extra field is refused, and nothing is written', () => {
+  const T = tmp();
+  try {
+    R.appendRunLog(T, 'G-x', FULL.start, { now: NOW });
+    const optional = { resume: ['unit', 'ceiling'], summary: ['contractHashBefore', 'contractHashAfter'] };
+    for (const rec of Object.values(FULL)) {
+      for (const k of Object.keys(rec).filter((x) => x !== 'type' && !(optional[rec.type] || []).includes(x))) {
+        refused(T, omit(rec, k));
+      }
+      refused(T, { ...rec, extra: 1 }, /has no field "extra"/);
+      refused(T, { ...rec, t: '2026-01-01T00:00:00Z' }, /has no field "t"/);
+    }
+    // A nested object with a key it does not name is refused too, never trimmed.
+    refused(T, { ...FULL.resume, ceiling: { costMicroUsd: 1, timeMin: 1, more: 1 } });
+    refused(T, { ...FULL.end, units: { total: 1, done: 1, skipped: 0, held: 0, lost: 0 } });
+    refused(T, { ...FULL.end, held: [{ unit: UNIT, because: 'stop-1', why: 'x' }] });
+    assert.equal(R.readRunLogFull(T, 'G-x').records.length, 1);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: optional fields may be left out; present and bad, or against Owner decisions 8, 9 and 12, refused', () => {
+  const T = tmp();
+  try {
+    // Left out: written without them.
+    assert.deepEqual(Object.keys(R.appendRunLog(T, 'G-x', omit(FULL.resume, 'ceiling'), { now: NOW })), ['t', 'goalId', 'type', 'run', 'by', 'choice']);
+    const skip = R.appendRunLog(T, 'G-x', { type: 'resume', run: RUN, by: 'al', choice: 'skip', unit: UNIT }, { now: NOW });
+    assert.equal(skip.unit, UNIT);
+    R.appendRunLog(T, 'G-x', { type: 'resume', run: RUN, by: 'al', choice: 'end' }, { now: NOW });
+    assert.deepEqual(Object.keys(R.appendRunLog(T, 'G-x', omit(FULL.summary, 'contractHashBefore', 'contractHashAfter'), { now: NOW })), ['t', 'goalId', 'type', 'run', 'rule', 'what']);
+    // Owner decision 8: a unit exactly when the choice is skip; a ceiling only when it is resume.
+    refused(T, { type: 'resume', run: RUN, by: 'al', choice: 'skip' }, /unit exactly when the choice is skip/);
+    refused(T, { ...FULL.resume, unit: UNIT }, /unit exactly when the choice is skip/);
+    refused(T, { type: 'resume', run: RUN, by: 'al', choice: 'end', ceiling: { costMicroUsd: 1, timeMin: 1 } }, /ceiling only when the choice is resume/);
+    refused(T, { ...FULL.resume, unit: null });
+    refused(T, { ...FULL.resume, ceiling: null });
+    refused(T, { ...FULL.resume, ceiling: { costMicroUsd: 1.5, timeMin: 1 } });
+    // Owner decision 9: `because` is an id, never free text.
+    refused(T, { ...FULL.end, held: [{ unit: UNIT, because: 'the reviewer said no' }] });
+    refused(T, { ...FULL.end, held: [{ unit: 'nope', because: 'stop-1' }] });
+    // Owner decision 12: sha256:<64 hex>, never bare hex or another length.
+    refused(T, { ...FULL.summary, contractHashBefore: 'd'.repeat(64) });
+    refused(T, { ...FULL.summary, contractHashAfter: `sha256:${'e'.repeat(63)}` });
+    refused(T, { ...FULL.summary, contractHashAfter: `sha256:${'E'.repeat(64)}` });
+    refused(T, { ...FULL.summary, contractHashBefore: null });
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: a bad value for each check of the record table is refused', () => {
+  const T = tmp();
+  try {
+    const bad = [
+      ['start', { scope: 'all' }], ['start', { planSha: 'c'.repeat(63) }], ['start', { by: '' }], ['start', { by: ' al' }],
+      ['start', { merge: 'yes' }], ['start', { agents: 0 }], ['start', { agents: 1.5 }], ['start', { notReady: ['x'] }], ['start', { notReady: 'EP-a' }],
+      ['session', { unit: 'EP-x-S01/api' }], ['session', { pgid: 0 }], ['session', { pgid: 1.5 }], ['session', { assistant: 'yad-runner' }],
+      ['session', { assistantVersion: 'a\u001b[31m' }],
+      ['pr', { repo: 'a b' }], ['pr', { repo: 'a/b' }], ['pr', { pr: 0 }], ['pr', { branch: '' }], ['pr', { sha: 'abc1234' }],
+      ['pr', { sha: 'A'.repeat(40) }], ['pr', { unit: 'EP-x-S01/web/pr' }], ['pr', { unit: 'EP-x-S01/api/review' }],
+      ['outcome', { reviewedSha: null }], ['outcome', { mergedSha: 'abc' }], ['outcome', { verdict: 'ok' }], ['outcome', { unchanged: 1 }],
+      ['outcome', { mergedBy: '' }], ['outcome', { pr: -1 }],
+      ['resume', { by: 7 }], ['resume', { choice: 'retry' }],
+      ['end', { state: 'done' }], ['end', { units: { total: 1, done: 1, skipped: 0 } }], ['end', { units: { total: -1, done: 0, skipped: 0, held: 0 } }],
+      ['end', { held: {} }], ['end', { costSoFar: -1 }], ['end', { timeSoFar: 'unknown' }],
+      ['end', { next: ['deploy'] }], ['end', { next: ['resume', 'resume'] }], ['end', { next: 'resume' }],
+      ['summary', { rule: 'Σ3' }], ['summary', { what: 'x'.repeat(201) }],
+    ];
+    // Holes in an array are refused, never written as null.
+    // eslint-disable-next-line no-sparse-arrays
+    bad.push(['start', { notReady: [, 'EP-a'] }], ['end', { next: [, 'resume'] }], ['end', { held: [, { unit: UNIT, because: 'stop-1' }] }]);
+    bad.push(['resume', { ceiling: { costMicroUsd: -0, timeMin: 1 } }], ['end', { units: { total: -0, done: 0, skipped: 0, held: 0 } }]);
+    for (const [type, change] of bad) refused(T, { ...FULL[type], ...change });
+    for (const type of Object.keys(FULL)) refused(T, { ...FULL[type], run: '../x' }, /needs a run id/);
+    // The nulls the table allows are written.
+    const out = R.appendRunLog(T, 'G-x', { ...FULL.outcome, mergedSha: null, mergedBy: null, verdict: 'block', unchanged: false }, { now: NOW });
+    assert.equal(out.mergedSha, null);
+    assert.equal(out.mergedBy, null);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: a field read once, own fields only, and arrays copied: the record returned is the record read back', () => {
+  const T = tmp();
+  try {
+    // An inherited field is not the record's.
+    refused(T, Object.assign(Object.create({ choice: 'end' }), { type: 'resume', run: RUN, by: 'al' }), /needs choice/);
+    refused(T, Object.assign(Object.create({ run: RUN }), omit(FULL.summary, 'run')), /needs a run id/);
+    // A value that changes between reads is checked and written as one value.
+    let reads = 0;
+    const shifty = { type: 'resume', run: RUN, by: 'al', get choice() { reads++; return reads === 1 ? 'end' : 'bogus'; } };
+    assert.equal(R.appendRunLog(T, 'G-x', shifty, { now: NOW }).choice, 'end');
+    // Prototype words as keys are extra fields.
+    refused(T, JSON.parse(`{"type":"summary","run":"${RUN}","rule":"Σ1","what":"x","__proto__":{}}`), /has no field "__proto__"/);
+    refused(T, { ...FULL.summary, constructor: 1 }, /has no field "constructor"/);
+    // The caller's arrays are copied: changing them later does not change the returned record.
+    const rec = JSON.parse(JSON.stringify(FULL.start));
+    const out = R.appendRunLog(T, 'G-x', rec, { now: NOW });
+    rec.notReady.push('EP-junk');
+    const end = JSON.parse(JSON.stringify(FULL.end));
+    const outEnd = R.appendRunLog(T, 'G-x', end, { now: NOW });
+    end.next.push('release');
+    end.held[0].because = 'stop-9';
+    const back = R.readRunLogFull(T, 'G-x').records;
+    assert.deepEqual(back.at(-2), out);
+    assert.deepEqual(back.at(-1), outEnd);
+    // Empty lists are written as empty.
+    assert.deepEqual(R.appendRunLog(T, 'G-x', { ...FULL.end, held: [], next: [] }, { now: NOW }).held, []);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-23: step, review and merge are not written yet: they carry an actor and come in T04', () => {
+  const T = tmp();
+  try {
+    for (const type of ['step', 'review', 'merge']) refused(T, { type, run: RUN }, /not written yet: step, review and merge records carry an actor/);
+    refused(T, { type: 'deploy', run: RUN }, /not a run-log type/);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 

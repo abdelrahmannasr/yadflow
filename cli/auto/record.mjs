@@ -117,10 +117,12 @@ export function readRunLogFull(root, goalId) {
 export const readRunLog = (root, goalId) => readRunLogFull(root, goalId).records;
 
 // EP-autopilot-S08 — the run-log append (contract: Events, `run-log.jsonl`). Every line of a goal's run log is
-// written here, by yad only (the guard and the file-edit hook refuse an agent's write of the file). This epic
-// writes three record types; the runner's `step` and `summary` records come in the next epic (architecture D10),
-// so they are refused here.
-export const RUN_LOG_TYPES = Object.freeze(['warning', 'stop', 'notice']);
+// written here, by yad only (the guard and the file-edit hook refuse an agent's write of the file). `warning`,
+// `stop` and `notice` came first (S08); EP-autopilot-run-S04 adds the runner's own records. A new record is
+// checked strictly: exactly the contract's fields, each valid, and nothing dropped (RUN_RECORDS below).
+// `step`, `review` and `merge` carry an actor and are not written yet: they come in S04 T04.
+export const RUN_LOG_TYPES = Object.freeze(['warning', 'stop', 'notice', 'start', 'session', 'pr', 'outcome', 'resume', 'end', 'summary']);
+const ACTOR_TYPES = Object.freeze(['step', 'review', 'merge']);
 export const NOTICE_CHANNELS = Object.freeze(['terminal', 'log', 'desktop']);
 // The longest trigger kept: a command or a path list, cut so a long line does not fill the log.
 export const TRIGGER_MAX = 200;
@@ -133,10 +135,135 @@ export const STOP_REASONS = Object.freeze(['reviewer-unavailable', 'usage-unread
 export const STOP_CHOICES = Object.freeze(['resume', 'skip', 'end']);
 const given = (v) => v !== undefined && v !== null;
 
+// ---- EP-autopilot-run-S04 — the runner's records (contract: Events, the `run-log.jsonl` record table) ----------
+
+// The words of the spec's checks. Text is the actor block's rule (actor.mjs): 1 to 200 characters, trimmed, with
+// no control character, since a record is printed on terminals and committed.
+const MAX_TEXT = 200;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const textOk = (v) => typeof v === 'string' && v.length > 0 && v.length <= MAX_TEXT && v.trim() === v && !CONTROL.test(v);
+// -0 is refused: it is written as 0, so the record returned would not be the record read back.
+const whole = (v) => Number.isSafeInteger(v) && v >= 0 && !Object.is(v, -0);
+const count1 = (v) => Number.isSafeInteger(v) && v >= 1;
+// An array whose every item passes `ok`, as a fresh copy (a hole is read as undefined, so it fails `ok`; and the
+// record never shares the caller's array), or null.
+const listOf = (v, ok) => {
+  if (!Array.isArray(v)) return null;
+  const out = Array.from(v);
+  return out.every(ok) ? out : null;
+};
+const shaOk = (v) => typeof v === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(v);
+const epicIdOk = (v) => typeof v === 'string' && /^EP-[a-z0-9-]+$/.test(v);
+const repoOk = (v) => textOk(v) && !/[/\s]/.test(v);
+const oneOf = (...words) => (v) => words.includes(v);
+const bool = (v) => typeof v === 'boolean';
+const STOP_ID = /^stop-[1-9][0-9]*$/;
+export const VERDICTS = Object.freeze(['pass', 'changes', 'block']);
+export const END_NEXT = Object.freeze(['resume', 'checkpoint-push', 'records-pr', 'review-prs', 'release']);
+// An object with exactly `keys`, each passing `ok`: rebuilt in that order, or null.
+const exact = (v, keys, ok) => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const have = Object.keys(v);
+  if (have.length !== keys.length || !keys.every((k) => have.includes(k) && ok(v[k], k))) return null;
+  return Object.fromEntries(keys.map((k) => [k, v[k]]));
+};
+// One field: [name, check, why], with `opt` when the contract marks it `?`. A check gives true, or the value to
+// write (a nested object rebuilt in its order); anything else refuses.
+const f = (name, check, why, opt = false) => ({ name, check, why, opt });
+const RUN_RECORDS = {
+  start: [
+    f('scope', oneOf('build', 'full'), 'build or full'),
+    f('planSha', (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v), '64 hex characters'),
+    f('by', textOk, 'text'),
+    f('merge', bool, 'true or false'),
+    f('agents', count1, 'a whole number of 1 or more'),
+    f('notReady', (v) => listOf(v, epicIdOk), 'an array of epic ids'),
+  ],
+  session: [
+    f('unit', unitIdOk, 'a unit id'),
+    f('pgid', count1, 'a whole number of 1 or more'),
+    f('assistant', oneOf('claude-code', 'codex'), 'claude-code or codex'),
+    f('assistantVersion', textOk, 'text'),
+  ],
+  pr: [
+    f('unit', unitIdOk, 'a unit id'),
+    f('repo', repoOk, 'a repo name'),
+    f('pr', count1, 'a whole number of 1 or more'),
+    f('branch', textOk, 'text'),
+    f('sha', shaOk, 'a SHA'),
+  ],
+  outcome: [
+    f('repo', repoOk, 'a repo name'),
+    f('pr', count1, 'a whole number of 1 or more'),
+    f('reviewedSha', shaOk, 'a SHA'),
+    f('mergedSha', (v) => v === null || shaOk(v), 'a SHA or null'),
+    f('verdict', oneOf(...VERDICTS), VERDICTS.join(', ')),
+    f('unchanged', bool, 'true or false'),
+    f('mergedBy', (v) => v === null || textOk(v), 'text or null'),
+  ],
+  resume: [
+    f('by', textOk, 'text'),
+    f('choice', oneOf(...STOP_CHOICES), STOP_CHOICES.join(', ')),
+    f('unit', unitIdOk, 'a unit id', true),
+    f('ceiling', (v) => exact(v, ['costMicroUsd', 'timeMin'], whole), 'exactly {costMicroUsd, timeMin}, whole numbers', true),
+  ],
+  end: [
+    f('state', oneOf('finished', 'stopped', 'ended'), 'finished, stopped or ended'),
+    f('units', (v) => exact(v, ['total', 'done', 'skipped', 'held'], whole), 'exactly {total, done, skipped, held}, whole numbers'),
+    // Owner decision 9: `because` is an id (the unit it waits on, or a stop), never free text from a session.
+    f('held', (v) => {
+      const out = listOf(v, () => true)?.map((h) => exact(h, ['unit', 'because'], (x, k) => (k === 'unit' ? unitIdOk(x) : unitIdOk(x) || (typeof x === 'string' && STOP_ID.test(x)))));
+      return out?.every(Boolean) ? out : null;
+    }, 'an array of exactly {unit, because}, each a unit id (because: a unit id or a stop id)'),
+    f('costSoFar', wholeOrNa, 'a whole number or "not available"'),
+    f('timeSoFar', wholeOrNa, 'a whole number or "not available"'),
+    f('next', (v) => { const out = listOf(v, (x) => END_NEXT.includes(x)); return out && new Set(out).size === out.length ? out : null; }, `an array of ${END_NEXT.join(', ')}, each once`),
+  ],
+  summary: [
+    f('rule', oneOf('Σ1', 'Σ2'), 'Σ1 or Σ2'),
+    f('what', textOk, 'text'),
+    f('contractHashBefore', (v) => typeof v === 'string' && /^sha256:[0-9a-f]{64}$/.test(v), 'sha256:<64 hex>', true),
+    f('contractHashAfter', (v) => typeof v === 'string' && /^sha256:[0-9a-f]{64}$/.test(v), 'sha256:<64 hex>', true),
+  ],
+};
+// Fields that must agree inside one record (Owner decisions 7 and 8).
+const agree = {
+  pr: (r) => (r.unit.split('/')[1] !== r.repo ? 'its unit\'s repo is not its repo' : r.unit.split('/')[2] !== 'pr' ? 'its unit is not a pr unit' : null),
+  resume: (r) => ((r.choice === 'skip') !== ('unit' in r) ? 'it has a unit exactly when the choice is skip'
+    : 'ceiling' in r && r.choice !== 'resume' ? 'it has a ceiling only when the choice is resume' : null),
+};
+
+// A runner record, strictly: `type`, `run`, then the table's fields in order. → the record, or why it is refused.
+function runRecord(rec) {
+  const fields = RUN_RECORDS[rec.type];
+  const a = `a ${rec.type} record`;
+  const known = new Set(['type', 'run', ...fields.map((x) => x.name)]);
+  const extra = Object.keys(rec).find((k) => !known.has(k));
+  if (extra !== undefined) return `${a} has no field ${JSON.stringify(extra)}`;
+  if (!Object.hasOwn(rec, 'run') || !runIdOk(rec.run)) return `${a} needs a run id in run`;
+  const out = { type: rec.type, run: rec.run };
+  for (const { name, check, why, opt } of fields) {
+    // Own fields only, each read once: an inherited field is not the record's, and a value is checked as written.
+    if (!Object.hasOwn(rec, name)) {
+      if (opt) continue;
+      return `${a} needs ${name} (${why})`;
+    }
+    const v = rec[name];
+    const got = check(v);
+    if (got !== true && !(got && typeof got === 'object')) return `${a}'s ${name} must be ${why}`;
+    out[name] = got === true ? v : got;
+  }
+  const why = agree[rec.type]?.(out);
+  return why ? `${a}: ${why}` : out;
+}
+
 // The record as it is written, or a reason it is refused (a string).
 function runLogRecord(rec) {
   if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return 'not an object';
-  if (!RUN_LOG_TYPES.includes(rec.type)) return `type ${JSON.stringify(rec.type)} is not written in this epic (${RUN_LOG_TYPES.join(', ')})`;
+  if (ACTOR_TYPES.includes(rec.type)) return `type ${JSON.stringify(rec.type)} is not written yet: step, review and merge records carry an actor, and come in EP-autopilot-run-S04 T04`;
+  if (!RUN_LOG_TYPES.includes(rec.type)) return `type ${JSON.stringify(rec.type)} is not a run-log type (${RUN_LOG_TYPES.join(', ')})`;
+  if (RUN_RECORDS[rec.type]) return runRecord(rec);
   if (rec.type === 'warning') {
     if (!/^W[1-3]$/.test(rec.rule)) return 'a warning needs rule W1-W3';
     if (!wholeOrNa(rec.measured) || !wholeOrNa(rec.planned)) return 'a warning needs whole-number measured and planned';
