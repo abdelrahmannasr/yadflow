@@ -25,8 +25,10 @@ export const SELF_NAMES = Object.freeze([...new Set([...SELF_FILES, ...SELF_DIRS
 // S4: the risk tags that mean security, privacy or money.
 const RISK_TAGS = new Set(['auth', 'payments', 'pii']);
 
-// The preflight's conditions, in the order a refusal lists them (S8).
-export const PRECONDITIONS = Object.freeze(['checks-required', 'main-protected', 'no-p0', 'not-stopped', 'lock-on']);
+// The preflight's conditions, in the order a refusal lists them (S8): the first epic's five, then the six of
+// EP-autopilot-run-S06 in the contract's order ("Preflight rows").
+export const PRECONDITIONS = Object.freeze(['checks-required', 'main-protected', 'no-p0', 'not-stopped', 'lock-on',
+  'solo', 'decision', 'ready', 'run-lock', 'gate-token', 'session-integrity']);
 
 // S10 (EP-autopilot-run-S03 R2, architecture AD4): the checks that the guard hook is really on for a session, in
 // the order a trigger lists them. The checks themselves are built in S06 (`integrity.mjs`); S06 may rename an id

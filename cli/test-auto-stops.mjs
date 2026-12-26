@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 process.env.YAD_NO_UPDATE_NOTIFIER = '1';
 process.env.YAD_PLATFORM_LOGIN = '0';
@@ -1082,7 +1083,7 @@ test('notice text: bad ids never reach it; money and shares are whole-number ari
 
 // ---- T05: the preflight ----------------------------------------------------------------------------------
 
-// A Product whose lock is fully on (flag in its settings, env, token in a temp home).
+// A Product whose lock is fully on (flag in its settings, env, token in a temp home), in solo mode.
 function lockedProduct() {
   const T = tmp();
   const home = path.join(T, 'home');
@@ -1092,6 +1093,12 @@ function lockedProduct() {
   fs.writeFileSync(path.join(home, '.config', 'yadflow', 'autopilot-owner'), '');
   return { T, home, env: { YAD_AUTOPILOT: '1' } };
 }
+// The same Product in solo mode, so the `solo` row passes (EP-autopilot-run-S06 R5).
+function soloProduct() {
+  const s = lockedProduct();
+  fs.writeFileSync(path.join(s.T, '.sdlc', 'product.json'), JSON.stringify({ autopilot: true, solo: true }));
+  return s;
+}
 const okRow = (id) => ({ id, status: 'ok', message: `${id} ok` });
 const gapRow = (id, steps) => ({ id, status: 'gap', message: `${id} gap`, fix: { actor: 'person', where: 'settings', url: `https://example.test/${id}`, steps } });
 // `yad ci check`'s answer, every row passing unless replaced.
@@ -1100,11 +1107,45 @@ const ciReport = ({ code = [okRow('required-checks')], product = [okRow('protect
 });
 const noP0 = () => ({ read: true, refs: [], why: null });
 
+// EP-autopilot-run-S06: the goal, and the six new rows' readers, each injected to pass. No test here reaches a
+// platform, runs the real `claude` or reads the real home folder.
+const GOAL = 'G-engine-open-15';
+const PLAN_SHA = 'a'.repeat(64);
+const passReaders = () => ({
+  decision: () => ({ ok: true, scope: 'build', scenario: 'S-balanced', planSha: PLAN_SHA, inputsSha: 'b'.repeat(64) }),
+  ready: () => ({ read: true, ready: ['EP-a'], notReady: [], repos: ['engine'] }),
+  runLock: () => ({ held: false, path: '/clone/.git/yad-autopilot-run.lock', pid: null, runId: null, goalId: null, startedAt: null, alive: null, unreadable: false }),
+  gateToken: () => ({ read: true, present: true }),
+  integrity: (root, repos) => repos.map((repo) => ({ repo, facts: Object.fromEntries(S.INTEGRITY_CHECKS.map((c) => [c, true])), why: {}, failed: [] })),
+});
+// The preflight with every row passing unless `opts` replaces a reader.
+const preflightOf = (T, { env, home }, opts = {}, goalId = GOAL) => P.preflight(T, goalId, { ci: ciReport(), p0: noP0, env, home, ...passReaders(), ...opts });
+// Every row is counted once, as passed or failed, and the text's header says what the answer's message says.
+function countedOnce(r) {
+  const conditions = new Set(r.failed.map((f) => f.condition));
+  assert.equal(conditions.size + r.passed.length, S.PRECONDITIONS.length, 'each row counted exactly once');
+  assert.ok(r.passed.every((id) => !conditions.has(id)), 'no row both passed and failed');
+  assert.deepEqual([...r.passed, ...conditions].sort(), [...S.PRECONDITIONS].sort());
+  assert.deepEqual(r.passed, S.PRECONDITIONS.filter((id) => r.passed.includes(id)), 'passed in the table\'s order');
+  if (r.ok) return;
+  const n = conditions.size;
+  assert.match(r.message, new RegExp(`^Autopilot cannot start .*: ${n} of ${S.PRECONDITIONS.length} checks failed \\(${[...conditions].join(', ')}\\)$`));
+  assert.match(P.preflightLines(r)[0], new RegExp(`: ${n} of ${S.PRECONDITIONS.length} checks failed$`), 'preflightLines counts what the message counts');
+}
+// Every file under a folder, with its bytes: the preflight must leave it as it was.
+const snapshot = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map((f) => {
+  const p = path.join(dir, f);
+  const st = fs.lstatSync(p);
+  return [f, st.isFile() ? fs.readFileSync(p).toString('base64') : st.isDirectory() ? 'dir' : 'other'];
+});
+
 test('TC-53: the preflight passes when every condition holds', () => {
-  const { T, home, env } = lockedProduct();
+  const s = soloProduct();
   try {
-    assert.deepEqual(P.preflight(T, { ci: ciReport(), p0: noP0, env, home }), { ok: true, failed: [] });
-  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+    const r = preflightOf(s.T, s);
+    assert.deepEqual(r, { ok: true, goalId: GOAL, passed: [...S.PRECONDITIONS], failed: [], notReady: [] });
+    countedOnce(r);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
 });
 
 test('TC-53: each failing condition alone refuses YAD-AUTO-PREFLIGHT, listing it with the exact steps from yad ci check', () => {
@@ -1119,33 +1160,41 @@ test('TC-53: each failing condition alone refuses YAD-AUTO-PREFLIGHT, listing it
     ['lock-on', { env: {} }, null],
   ];
   for (const [condition, opt, wantSteps] of cases) {
-    const { T, home, env } = lockedProduct();
+    const s = soloProduct();
     try {
-      if (opt.kill) fs.writeFileSync(path.join(T, '.sdlc', 'automation.json'), JSON.stringify({ kill: { on: true, reason: 'x', date: '2026-12-16' } }));
-      const r = P.preflight(T, { ci: opt.ci ?? ciReport(), p0: opt.p0 ?? noP0, env: opt.env ?? env, home });
+      const { kill, env, ...readers } = opt;
+      if (kill) fs.writeFileSync(path.join(s.T, '.sdlc', 'automation.json'), JSON.stringify({ kill: { on: true, reason: 'x', date: '2026-12-16' } }));
+      const r = preflightOf(s.T, { env: env ?? s.env, home: s.home }, readers);
       assert.equal(r.ok, false, condition);
       assert.equal(r.code, 'YAD-AUTO-PREFLIGHT');
       assert.equal(r.rule, 'S8');
+      assert.equal(r.goalId, GOAL);
       assert.deepEqual(r.failed.map((f) => f.condition), [condition]);
       assert.match(r.message, new RegExp(condition));
       assert.ok(r.failed[0].steps.length > 0);
+      countedOnce(r);
       if (wantSteps) {
         assert.deepEqual(r.failed[0].steps, wantSteps, 'word for word');
         assert.match(r.failed[0].url, /^https:\/\/example\.test\//);
       }
-    } finally { fs.rmSync(T, { recursive: true, force: true }); }
+    } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
   }
 });
 
 test('preflight: an unknown or missing row fails; every failure is listed in the table\'s order; a missing Product fails', () => {
-  const { T, home } = lockedProduct();
+  const { T, home } = soloProduct();
   try {
-    const unknown = P.preflight(T, { ci: ciReport({ code: [{ id: 'required-checks', status: 'unknown', message: 'not read' }], product: [okRow('protected')] }), p0: noP0, env: { YAD_AUTOPILOT: '1' }, home });
+    const unknown = preflightOf(T, { env: { YAD_AUTOPILOT: '1' }, home }, { ci: ciReport({ code: [{ id: 'required-checks', status: 'unknown', message: 'not read' }], product: [okRow('protected')] }) });
     assert.deepEqual(unknown.failed.map((f) => [f.condition, f.row]), [['checks-required', 'required-checks'], ['main-protected', 'force-push']]);
     assert.match(unknown.failed[1].message, /missing/);
-    const all = P.preflight(T, { ci: () => ({ repos: [] }), p0: () => null, env: {}, home });
-    assert.deepEqual(all.failed.map((f) => f.condition), ['checks-required', 'main-protected', 'no-p0', 'lock-on']);
+    // Nothing injected for the six new rows: the real readers run, and each fails on this bare Product. The runner
+    // given to the platform reads fails every program, so nothing reaches gh, glab or claude.
+    const noProgram = () => ({ ok: false, code: 127, stdout: '', stderr: 'not found' });
+    const all = P.preflight(T, GOAL, { ci: () => ({ repos: [] }), p0: () => null, env: {}, home, runner: noProgram });
+    assert.deepEqual(all.failed.map((f) => f.condition), ['checks-required', 'main-protected', 'no-p0', 'lock-on', 'decision', 'ready', 'run-lock', 'gate-token', 'session-integrity']);
     assert.deepEqual(all.failed[3].parts, ['env']);
+    assert.deepEqual(all.passed, ['not-stopped', 'solo']);
+    countedOnce(all);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
@@ -1282,17 +1331,18 @@ test('preflightLines: a passed answer, or no answer, gives no lines', () => {
 });
 
 test('preflightLines: today\'s five rows print their messages and steps word for word (Owner decision 16)', () => {
-  const { T, home } = lockedProduct();
+  const { T, home } = soloProduct();
   try {
     const steps = ['In the branch ruleset, turn on "Require status checks to pass".', 'Then run `yad ci check` again.'];
-    const r = P.preflight(T, { ci: ciReport({ code: [gapRow('required-checks', steps)] }), p0: () => ({ read: false, refs: [], why: 'gh is not logged in' }), env: {}, home });
-    const lines = P.preflightLines({ ...r, goalId: 'G-x', passed: ['main-protected', 'not-stopped'], notReady: [] });
-    const want = ['✗ Autopilot cannot start G-x: 3 of 5 checks failed'];
+    const r = preflightOf(T, { env: {}, home }, { ci: ciReport({ code: [gapRow('required-checks', steps)] }), p0: () => ({ read: false, refs: [], why: 'gh is not logged in' }) }, 'G-x');
+    const lines = P.preflightLines(r);
+    assert.deepEqual(r.failed.map((f) => f.condition), ['checks-required', 'no-p0', 'lock-on']);
+    const want = ['✗ Autopilot cannot start G-x: 3 of 11 checks failed'];
     for (const f of r.failed) {
       want.push(`  ✗ ${f.condition}: ${f.message}`, ...f.steps.map((s) => `    → ${s}`));
       if (f.url) want.push(`    → ${f.url}`);
     }
-    want.push('  ✓ 2 other checks passed (7 with --merge)', '  next: fix these, then run yad auto run G-x again');
+    want.push('  ✓ 8 other checks passed (13 with --merge)', '  next: fix these, then run yad auto run G-x again');
     assert.deepEqual(lines, want);
     assert.ok(lines.includes('  ✗ checks-required: engine: required-checks gap'));
     assert.ok(lines.includes('    → Then run `yad ci check` again.'));
@@ -1308,6 +1358,347 @@ test('preflightLines: it is pure: it reads no file, imports nothing from stops.m
   const from = src.indexOf('export function preflightLines');
   const body = src.slice(from, src.indexOf('\n}\n', from));
   assert.doesNotMatch(body, /PRECONDITIONS|readFileSync|readJSON|readPlain|existsSync|statSync/);
+});
+
+// ---- EP-autopilot-run-S06 T08: the eleven rows, wired ----------------------------------------------------
+
+const I = await import('./auto/integrity.mjs');
+const { buildInputs } = await import('./auto/inputs.mjs');
+const { stableStringify } = await import('./auto/model.mjs');
+const { closingRecord } = await import('./epic-state.mjs');
+const sha = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+test('TC-38a: PRECONDITIONS is the five old rows in today\'s order, then the six new rows in the contract\'s order', () => {
+  assert.deepEqual(S.PRECONDITIONS, ['checks-required', 'main-protected', 'no-p0', 'not-stopped', 'lock-on', 'solo', 'decision', 'ready', 'run-lock', 'gate-token', 'session-integrity']);
+  assert.ok(Object.isFrozen(S.PRECONDITIONS));
+});
+
+const SOLO_STEP = ['`yad mode solo` switches it (the person\'s decision).'];
+const READY_STEP = [`finish Shape for one epic (its stories and test cases approved), then \`yad auto plan <goal> --id ${GOAL}\` and choose again.`];
+const TOKEN_STEP = 'create the token and add it as a repository secret (your step); see docs/branch-protection.md';
+const AGAIN = [`\`yad auto plan <goal> --id ${GOAL}\`, then choose again`];
+// A lock another run holds, as readRunLock answers it.
+const heldLock = (o = {}) => ({ held: true, path: '/clone/.git/yad-autopilot-run.lock', pid: 4242, runId: 'R-20261226-0905', goalId: GOAL, startedAt: '2026-12-26T09:05:00.000Z', alive: true, unreadable: false, ...o });
+const integrityFailing = (byRepo) => (root, repos) => repos.map((repo) => ({ repo, facts: {}, why: {}, failed: byRepo[repo] ?? [] }));
+
+// A plan record for GOAL written by hand in the shapes `yad auto plan` and `choose` write: the real buildInputs,
+// a v2 plan that hashes it, and the person's Autopilot choice of its balanced build scenario.
+function recordPlan(root, { formulaVersion = 'autopilot-model/2', epics = [{ id: 'EP-a', repos: ['engine'] }] } = {}) {
+  const dir = path.join(root, 'autopilot', GOAL);
+  fs.mkdirSync(dir, { recursive: true });
+  const goal = {
+    source: 'issues:engine#1', items: [{ ref: 'engine#1', repo: 'engine', type: 'feature', priority: 'P1' }],
+    epics: epics.map(({ id, repos }) => ({ id, refs: ['engine#1'], stories: repos.map((r) => ({ id: `${id}-S01`, repo: r, ref: `${id}-S01@${r}` })) })),
+    covered: ['engine#1'],
+  };
+  const inputs = stableStringify(buildInputs({ goal }));
+  const plan = stableStringify({ formulaVersion, inputsSha: sha(inputs), tracks: { 'autopilot-build': { fastest: 'S-b', cheapest: 'S-b', balanced: 'S-b' } },
+    scenarios: [{ id: 'S-b', timeMin: 90, costMicroUsd: { total: 1_500_000 } }] });
+  fs.writeFileSync(path.join(dir, 'inputs.json'), inputs);
+  fs.writeFileSync(path.join(dir, 'plan.json'), plan);
+  fs.writeFileSync(path.join(dir, 'decision.json'), JSON.stringify({ track: 'autopilot', scope: 'build', scenario: 'S-b', planSha: sha(plan) }));
+}
+// An epic in Build with both reviews closed by a person's solo merge.
+function readyEpic(root, epic) {
+  const dir = path.join(root, 'epics', epic, '.sdlc');
+  fs.mkdirSync(dir, { recursive: true });
+  const closed = closingRecord({ by: 'Owner', date: '2026-12-20', via: 'merge', pr: 7, commit: 'abc1234', hash: 'sha256:aa', mergedBy: 'owner-login', waived: 'solo' });
+  const review = (id) => ({ id, type: 'review+approve', artifact: `${id.replace('-review', '')}.md`, status: 'done', closed });
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ currentStep: 'ready-for-build', steps: [
+    { id: 'stories', type: 'author', status: 'done' }, review('stories-review'), { id: 'test-cases', type: 'author', status: 'done' }, review('test-cases-review')] }));
+}
+
+test('TC-37: each new row failing alone refuses YAD-AUTO-PREFLIGHT, naming only that row and its step; the text has its ✗ line; nothing is written', () => {
+  const cases = [
+    ['solo', 'team mode', { team: true }, 'the Product is in team mode; an Autopilot run needs solo mode', SOLO_STEP],
+    // The real decision reader, on a Product with no choice recorded, and on one whose plan an older planner made.
+    ['decision', 'no decision', { real: 'none' }, `no choice is recorded for ${GOAL}`, [`\`yad auto choose ${GOAL} --track autopilot --scope build\``]],
+    ['decision', 'an old plan', { real: 'old' }, `the plan of ${GOAL} was made by an older planner (autopilot-model/1)`, AGAIN],
+    ['ready', 'no ready epic', { ready: () => ({ read: true, ready: [], notReady: [{ id: 'EP-b', why: 'stories' }, { id: 'EP-a', why: 'stage' }], repos: ['engine'] }) },
+      `no epic of ${GOAL} is ready-for-build with its stories and test cases approved by a person; not ready: EP-a (stage), EP-b (stories)`, READY_STEP],
+    ['run-lock', 'a held lock', { runLock: () => heldLock() }, 'a run is already going in this clone: R-20261226-0905 (pid 4242, started 09:05 UTC)', ['wait for it to end, or stop it: `yad auto stop`']],
+    // The step names the lock's own goal, not the goal asked about.
+    ['run-lock', 'a lock whose process is gone', { runLock: () => heldLock({ alive: false, goalId: 'G-other' }) }, 'a run lock is left in this clone: R-20261226-0905 (pid 4242, no longer running)', ['`yad auto resume G-other` takes it over (S09)']],
+    ['run-lock', 'the run marker set', { marker: true, runLock: () => { throw new Error('the marker is checked first'); } }, 'this command is refused inside an Autopilot run', ['run `yad auto run` from your own terminal, not from an agent session']],
+    ['run-lock', 'an unreadable lock', { runLock: () => heldLock({ unreadable: true, pid: null, runId: null }) }, 'the run lock could not be read (/clone/.git/yad-autopilot-run.lock)', ['look at the file; remove it yourself only if no run is going']],
+    ['run-lock', 'a lock git cannot place', { runLock: () => heldLock({ path: null, unreadable: true }) }, 'the run lock could not be read (git could not name this clone\'s folder)', ['look at the file; remove it yourself only if no run is going']],
+    ['gate-token', 'the gate token absent', { gateToken: () => ({ read: true, present: false }) }, 'the Product has no SDLC_GATE_TOKEN secret, so gate-sync cannot push to a protected main', [TOKEN_STEP]],
+    ['session-integrity', 'one S10 check false', { integrity: integrityFailing({ engine: ['hook-timeout'] }) }, 'engine: hook-timeout', [I.INTEGRITY_STEPS['hook-timeout']]],
+  ];
+  for (const [condition, label, opt, message, steps] of cases) {
+    const s = soloProduct();
+    try {
+      const { team, real, marker, ...readers } = opt;
+      if (team) fs.writeFileSync(path.join(s.T, '.sdlc', 'product.json'), JSON.stringify({ autopilot: true }));
+      // `real`: the real decision reader on a plan an older planner made, or on no plan at all.
+      if (real) { recordPlan(s.T, { formulaVersion: 'autopilot-model/1' }); if (real === 'none') fs.rmSync(path.join(s.T, 'autopilot'), { recursive: true }); }
+      const env = marker ? { ...s.env, YAD_AUTOPILOT_RUN: 'R-1' } : s.env;
+      const before = snapshot(s.T);
+      const r = preflightOf(s.T, { env, home: s.home }, { ...readers, ...(real ? { decision: undefined } : {}) });
+      assert.deepEqual(snapshot(s.T), before, `${label}: nothing written`);
+      assert.equal(r.ok, false, label);
+      assert.equal(r.code, 'YAD-AUTO-PREFLIGHT');
+      assert.equal(r.rule, 'S8');
+      assert.equal(r.goalId, GOAL);
+      assert.deepEqual(r.failed.map((f) => f.condition), [condition], label);
+      assert.equal(r.failed[0].message, message, label);
+      assert.deepEqual(r.failed[0].steps, steps, label);
+      assert.equal(r.message, `Autopilot cannot start ${GOAL}: 1 of 11 checks failed (${condition})`);
+      countedOnce(r);
+      const lines = P.preflightLines(r);
+      assert.equal(lines[0], `✗ Autopilot cannot start ${GOAL}: 1 of 11 checks failed`);
+      assert.equal(lines[1], `  ✗ ${condition}: ${message}`);
+      assert.deepEqual(lines.slice(2, 2 + steps.length), steps.map((x) => `    → ${x}`));
+      assert.ok(lines.includes('  ✓ 10 other checks passed (13 with --merge)'), label);
+    } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+  }
+});
+
+test('preflight: a reader that throws, or answers null or a shape it cannot use, fails its row (R3)', () => {
+  const boom = () => { throw new Error('read failed\u001b[31m'); };
+  const cases = [
+    ['decision', boom, ['decision']], ['decision', () => null, ['decision']], ['decision', () => ({ ok: true }), ['decision']],
+    // `session-integrity` checks the repos `ready` gives: with no answer from it, there is no repo to check.
+    ['ready', boom, ['ready', 'session-integrity']], ['ready', () => null, ['ready', 'session-integrity']],
+    ['ready', () => ({ read: false, why: 'no plan is recorded for G-engine-open-15' }), ['ready', 'session-integrity']],
+    ['ready', () => ({ read: true, ready: ['EP-a'] }), ['ready', 'session-integrity']],
+    ['runLock', boom, ['run-lock']], ['runLock', () => null, ['run-lock']], ['runLock', () => ({}), ['run-lock']],
+    ['gateToken', boom, ['gate-token']], ['gateToken', () => null, ['gate-token']], ['gateToken', () => ({ read: true }), ['gate-token']],
+    ['integrity', boom, ['session-integrity']], ['integrity', () => null, ['session-integrity']], ['integrity', () => [], ['session-integrity']],
+    ['integrity', (root, repos) => repos.map((repo) => ({ repo })), ['session-integrity']],
+    ['integrity', (root, repos) => repos.map((repo) => ({ repo, failed: [7] })), ['session-integrity']],
+    ['ci', boom, ['checks-required', 'main-protected']], ['ci', () => null, ['checks-required', 'main-protected']],
+    ['p0', boom, ['no-p0']], ['p0', () => null, ['no-p0']], ['p0', () => ({ read: true }), ['no-p0']], ['p0', () => ({ read: true, refs: [12] }), ['no-p0']],
+  ];
+  const s = soloProduct();
+  try {
+    for (const [key, reader, want] of cases) {
+      const r = preflightOf(s.T, s, { [key]: reader });
+      assert.equal(r.ok, false, `${key} ${reader}`);
+      assert.deepEqual([...new Set(r.failed.map((f) => f.condition))], want, `${key} ${reader}`);
+      for (const f of r.failed) {
+        assert.ok(typeof f.message === 'string' && f.message.length > 0, key);
+        assert.ok(f.steps.length > 0, key);
+        assert.ok(!f.message.includes('\u001b'), 'a thrown message is made safe');
+      }
+      countedOnce(r);
+    }
+    assert.match(preflightOf(s.T, s, { decision: boom }).failed[0].message, /^the decision check could not be read \(read failed/);
+    assert.equal(preflightOf(s.T, s, { ready: () => ({ read: false, why: 'no plan is recorded for G-engine-open-15' }) }).failed[0].message, `the epics of ${GOAL} could not be read (no plan is recorded for G-engine-open-15)`);
+    assert.equal(preflightOf(s.T, s, { integrity: () => [] }).failed[0].message, 'engine: not checked');
+    assert.equal(preflightOf(s.T, s, { ci: boom }).failed[0].message, '`yad ci check` could not be read (read failed [31m)');
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('preflight: the solo row reads the Product settings: team mode and an unreadable file each fail it; review_gate.solo passes', () => {
+  const s = soloProduct();
+  const settings = path.join(s.T, '.sdlc', 'product.json');
+  try {
+    fs.writeFileSync(settings, JSON.stringify({ autopilot: true, review_gate: { solo: true } }));
+    assert.equal(preflightOf(s.T, s).ok, true);
+    fs.writeFileSync(settings, '{ not json');
+    const r = preflightOf(s.T, s);
+    // The lock's flag is in the same file, so lock-on fails with it.
+    assert.deepEqual(r.failed.map((f) => f.condition), ['lock-on', 'solo']);
+    assert.equal(r.failed[1].message, 'the Product settings (.sdlc/product.json) could not be read, so solo mode is not known');
+    assert.deepEqual(r.failed[1].steps, SOLO_STEP);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('preflight: a goal id that is not one fails decision, ready and session-integrity, and nothing is read for it', () => {
+  const s = soloProduct();
+  try {
+    const called = [];
+    const spy = (name) => () => { called.push(name); return null; };
+    const r = preflightOf(s.T, s, { decision: spy('decision'), ready: spy('ready'), integrity: spy('integrity') }, '../x\u001b[2J');
+    assert.deepEqual(called, []);
+    assert.deepEqual(r.failed.map((f) => f.condition), ['decision', 'ready', 'session-integrity']);
+    for (const f of r.failed) {
+      assert.equal(f.message, '"../x [2J" is not a goal id');
+      assert.deepEqual(f.steps, ['a goal id is G- and lower-case words joined by -, at most 64 characters (G-engine-nine)']);
+    }
+    assert.deepEqual(r.passed, ['checks-required', 'main-protected', 'no-p0', 'not-stopped', 'lock-on', 'solo', 'run-lock', 'gate-token']);
+    assert.equal(r.message, 'Autopilot cannot start ../x [2J: 3 of 11 checks failed (decision, ready, session-integrity)');
+    assert.deepEqual(r.notReady, []);
+    countedOnce(r);
+    for (const bad of [undefined, null, 42, '']) assert.deepEqual(P.preflight(s.T, bad, { ci: ciReport(), p0: noP0, env: s.env, home: s.home, ...passReaders() }).failed.map((f) => f.condition), ['decision', 'ready', 'session-integrity'], String(bad));
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('preflight: session-integrity checks every repo ready gives; with none there is no code repo to check; each failed step once', () => {
+  const s = soloProduct();
+  try {
+    let asked = null;
+    const two = { ready: () => ({ read: true, ready: ['EP-a'], notReady: [], repos: ['engine', 'yadflow-site'] }) };
+    const opts = { sessionSettings: { hooks: {} }, guardPath: '/opt/yad/agent-guard.mjs', runner: () => ({ ok: false }) };
+    const r = preflightOf(s.T, s, { ...two, ...opts, integrity: (root, repos, o) => { asked = { root, repos, o }; return integrityFailing({ engine: ['hook-configured', 'hook-timeout'], 'yadflow-site': ['hook-timeout'] })(root, repos); } });
+    assert.deepEqual(asked.repos, ['engine', 'yadflow-site']);
+    assert.equal(asked.root, s.T);
+    assert.equal(asked.o.sessionSettings, opts.sessionSettings, 'the session settings go to S10 (Owner decision 8)');
+    assert.equal(asked.o.guardPath, opts.guardPath);
+    assert.equal(asked.o.runner, opts.runner);
+    assert.equal(asked.o.home, s.home);
+    assert.deepEqual(r.failed.map((f) => f.condition), ['session-integrity']);
+    assert.equal(r.failed[0].message, 'engine: hook-configured, hook-timeout; yadflow-site: hook-timeout');
+    assert.deepEqual(r.failed[0].steps, [I.INTEGRITY_STEPS['hook-configured'], I.INTEGRITY_STEPS['hook-timeout']]);
+    // One repo passing and one missing from the answer: the missing one is not checked, so it fails.
+    const clean = Object.fromEntries(S.INTEGRITY_CHECKS.map((c) => [c, true]));
+    const half = preflightOf(s.T, s, { ...two, integrity: () => [{ repo: 'engine', facts: clean, failed: [] }] });
+    assert.equal(half.failed[0].message, 'yadflow-site: not checked');
+    // A repo answered twice is not checked, even when one answer passes.
+    const twice = preflightOf(s.T, s, { integrity: () => [{ repo: 'engine', facts: clean, failed: [] }, { repo: 'engine', facts: clean, failed: ['hook-timeout'] }] });
+    assert.deepEqual(twice.failed.map((f) => [f.condition, f.message]), [['session-integrity', 'engine: answered more than once']]);
+    // `failed: []` beside a false or missing fact is not a pass: the S10 rule decides, and names the checks.
+    const quiet = preflightOf(s.T, s, { integrity: () => [{ repo: 'engine', facts: { ...clean, 'hook-timeout': false }, failed: [] }] });
+    assert.deepEqual(quiet.failed.map((f) => [f.condition, f.message, f.steps]), [['session-integrity', 'engine: hook-timeout', [I.INTEGRITY_STEPS['hook-timeout']]]]);
+    const noFacts = preflightOf(s.T, s, { integrity: () => [{ repo: 'engine', failed: [] }] });
+    assert.equal(noFacts.failed[0].message, `engine: ${S.INTEGRITY_CHECKS.join(', ')}`);
+    // `ready` read, but no lane names a repo: only session-integrity fails (ready can pass alone, and the reverse).
+    const none = preflightOf(s.T, s, { ready: () => ({ read: true, ready: ['EP-a'], notReady: [], repos: [] }), integrity: () => { throw new Error('not called'); } });
+    assert.deepEqual(none.failed.map((f) => [f.condition, f.message]), [['session-integrity', `no code repo of ${GOAL} to check`]]);
+    assert.deepEqual(none.failed[0].steps, READY_STEP);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('preflight: the default ci and p0 readers get the runner and env; with a fake runner nothing reaches the real gh or glab', () => {
+  const s = soloProduct();
+  try {
+    fs.writeFileSync(path.join(s.T, '.sdlc', 'product.json'), JSON.stringify({ autopilot: true, solo: true, platform: 'github', git_url: 'git@github.com:acme/product.git' }));
+    fs.writeFileSync(path.join(s.T, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'engine', platform: 'github', git_url: 'git@github.com:acme/engine.git' }] }));
+    const calls = [];
+    const runner = (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { ok: false, code: 1, stdout: '', stderr: 'not here' }; };
+    // Only the runner is given for the platform reads: the real `yad ci check` and P0 readers run with it.
+    const r = P.preflight(s.T, GOAL, { ...passReaders(), env: { ...s.env, PATH: '' }, home: s.home, runner });
+    assert.ok(calls.length >= 2, calls.join('\n'));
+    assert.ok(calls.every((x) => x.startsWith('gh ') || x.startsWith('which ') || x.startsWith('git ')), calls.join('\n'));
+    assert.deepEqual([...new Set(r.failed.map((f) => f.condition))], ['checks-required', 'main-protected', 'no-p0']);
+    assert.match(r.failed.find((f) => f.condition === 'no-p0').message, /^the engine issues could not be read \(/);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('preflight: the decision row makes the reader\'s message and steps safe; a refusal with no steps gets the choose step', () => {
+  const s = soloProduct();
+  try {
+    const r = preflightOf(s.T, s, { decision: () => ({ ok: false, message: 'bad\u001b[2Jplan', steps: ['step\u001b[31m'] }) });
+    assert.deepEqual(r.failed.map((f) => [f.condition, f.message, f.steps]), [['decision', 'bad [2Jplan', ['step [31m']]]);
+    const bare = preflightOf(s.T, s, { decision: () => ({ ok: false, message: 'x' }) });
+    assert.deepEqual(bare.failed.map((f) => [f.message, f.steps]), [['x', [`\`yad auto choose ${GOAL} --track autopilot --scope build\``]]]);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('preflight: the goal-id step is decisionState\'s own, word for word; a long goal id or reason is cut', async () => {
+  const { decisionState } = await import('./auto/plan.mjs');
+  const s = soloProduct();
+  try {
+    const r = preflightOf(s.T, s, {}, 'bad');
+    assert.deepEqual(r.failed[0].steps, [decisionState(s.T, 'bad').steps[0]]);
+    const long = preflightOf(s.T, s, {}, `G-${'x'.repeat(300)}`);
+    assert.ok(long.failed[0].message.length < 100, long.failed[0].message);
+    assert.ok(long.message.length < 200, long.message);
+    const why = preflightOf(s.T, s, { gateToken: () => ({ read: false, why: 'y'.repeat(500) }), ready: () => ({ read: false, why: 'z'.repeat(500) }) });
+    for (const f of why.failed) assert.ok(f.message.length < 200, f.message);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('preflight: a lock with no usable goal id is unreadable, so its step never names a null goal', () => {
+  const s = soloProduct();
+  try {
+    for (const goalId of [null, '', '../x']) {
+      const r = preflightOf(s.T, s, { runLock: () => heldLock({ alive: false, goalId }) });
+      assert.deepEqual(r.failed.map((f) => [f.condition, f.message, f.steps]), [['run-lock', 'the run lock could not be read (/clone/.git/yad-autopilot-run.lock)', ['look at the file; remove it yourself only if no run is going']]], String(goalId));
+    }
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('preflight: a missing Product settings file fails solo; a reader that answers a Promise fails its row; a goal id that cannot be shown refuses', () => {
+  const s = soloProduct();
+  try {
+    fs.rmSync(path.join(s.T, '.sdlc', 'product.json'));
+    const missing = preflightOf(s.T, s);
+    assert.deepEqual(missing.failed.map((f) => f.condition), ['lock-on', 'solo']);
+    assert.equal(missing.failed[1].message, 'the Product settings (.sdlc/product.json) could not be read, so solo mode is not known');
+    fs.writeFileSync(path.join(s.T, '.sdlc', 'product.json'), JSON.stringify({ autopilot: true, solo: true }));
+    const later = (v) => () => Promise.resolve(v);
+    const pass = passReaders();
+    for (const [key, want] of [['decision', ['decision']], ['ready', ['ready', 'session-integrity']], ['runLock', ['run-lock']], ['gateToken', ['gate-token']],
+      ['integrity', ['session-integrity']], ['ci', ['checks-required', 'main-protected']], ['p0', ['no-p0']]]) {
+      const v = key === 'ci' ? ciReport()() : key === 'p0' ? noP0() : key === 'integrity' ? [] : pass[key]();
+      const r = preflightOf(s.T, s, { [key]: later(v) });
+      assert.deepEqual([...new Set(r.failed.map((f) => f.condition))], want, key);
+      countedOnce(r);
+    }
+    const odd = { toString() { throw new Error('no'); } };
+    const r = P.preflight(s.T, odd, { ci: ciReport(), p0: noP0, env: s.env, home: s.home, ...passReaders() });
+    assert.deepEqual(r.failed.map((f) => f.condition), ['decision', 'ready', 'session-integrity']);
+    assert.equal(r.failed[0].message, '"(a goal id that cannot be shown)" is not a goal id');
+    // A notReady entry that throws when read fails ready (and so session-integrity), and does not throw.
+    const trap = preflightOf(s.T, s, { ready: () => ({ read: true, ready: ['EP-a'], notReady: [{ get id() { throw new Error('trap'); }, why: 'x' }], repos: ['engine'] }) });
+    assert.deepEqual(trap.failed.map((f) => [f.condition, f.message]), [['ready', `the epics of ${GOAL} could not be read (trap)`], ['session-integrity', `no code repo of ${GOAL} to check`]]);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('TC-38: the gate token read failing (a fake gh) gives read: false and fails gate-token, with the login step', () => {
+  const s = soloProduct();
+  try {
+    fs.writeFileSync(path.join(s.T, '.sdlc', 'product.json'), JSON.stringify({ autopilot: true, solo: true, platform: 'github', git_url: 'git@github.com:acme/product.git' }));
+    const calls = [];
+    // The real reader: gh is there and logged in, and the secret read fails.
+    const runner = (cmd, args) => {
+      calls.push([cmd, ...args].join(' '));
+      if (args[0] === 'api') return { ok: false, code: 1, stdout: '', stderr: 'gh: Resource not accessible by integration (HTTP 403)' };
+      return { ok: true, code: 0, stdout: '', stderr: '' };
+    };
+    const real = preflightOf(s.T, { ...s, env: { ...s.env, PATH: '' } }, { gateToken: undefined, runner });
+    assert.ok(calls.some((x) => x.startsWith('gh api') && x.endsWith('repos/acme/product/actions/secrets/SDLC_GATE_TOKEN')), calls.join('\n'));
+    assert.deepEqual(real.failed.map((f) => f.condition), ['gate-token']);
+    assert.match(real.failed[0].message, /^the Product's secrets could not be read \(.+\), so SDLC_GATE_TOKEN is not known to be there$/);
+    assert.deepEqual(real.failed[0].steps, [TOKEN_STEP, 'then check the login: `gh auth status` (or `glab auth status`)']);
+    // The same through an injected answer.
+    const fake = preflightOf(s.T, s, { gateToken: () => ({ read: false, why: 'gh is not logged in' }) });
+    assert.equal(fake.failed[0].message, 'the Product\'s secrets could not be read (gh is not logged in), so SDLC_GATE_TOKEN is not known to be there');
+    countedOnce(fake);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('TC-38b: ready passes with one epic not ready, and the answer lists it (sorted by id); a refusal keeps it too', () => {
+  const s = soloProduct();
+  try {
+    const ready = () => ({ read: true, ready: ['EP-a'], notReady: [{ id: 'EP-c', why: 'stage' }, { id: 'EP-b', why: 'test-cases' }], repos: ['engine'] });
+    const r = preflightOf(s.T, s, { ready });
+    assert.deepEqual(r, { ok: true, goalId: GOAL, passed: [...S.PRECONDITIONS], failed: [], notReady: [{ id: 'EP-b', why: 'test-cases' }, { id: 'EP-c', why: 'stage' }] });
+    const refused = preflightOf(s.T, s, { ready, gateToken: () => ({ read: true, present: false }) });
+    assert.deepEqual(refused.notReady, r.notReady);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('preflight: nothing is written — the real decision, ready, run-lock, solo, stop and lock reads leave a git Product and its common dir as they were', () => {
+  const s = soloProduct();
+  const g = (...a) => execFileSync('git', ['-C', s.T, ...a], { stdio: 'pipe', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).toString().trim();
+  try {
+    g('init', '-q', '-b', 'main');
+    recordPlan(s.T);
+    readyEpic(s.T, 'EP-a');
+    g('add', '-A');
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'x');
+    const common = path.resolve(s.T, g('rev-parse', '--git-common-dir'));
+    // Only the platform and `claude` reads are fakes.
+    const fakes = { ci: ciReport(), p0: noP0, integrity: passReaders().integrity, env: s.env, home: s.home };
+    const before = [snapshot(s.T), snapshot(common)];
+    const refused = P.preflight(s.T, GOAL, { ...fakes, gateToken: () => ({ read: true, present: false }) });
+    assert.deepEqual(refused.failed.map((f) => f.condition), ['gate-token']);
+    const passed = P.preflight(s.T, GOAL, { ...fakes, gateToken: () => ({ read: true, present: true }) });
+    assert.deepEqual(passed, { ok: true, goalId: GOAL, passed: [...S.PRECONDITIONS], failed: [], notReady: [] });
+    assert.deepEqual([snapshot(s.T), snapshot(common)], before, 'no file, no lock, no record');
+    assert.equal(fs.existsSync(path.join(common, 'yad-autopilot-run.lock')), false, 'no lock is taken');
+    // The real run-lock read sees a lock in the common dir, and the real decision read an edited inputs.json.
+    fs.writeFileSync(path.join(common, 'yad-autopilot-run.lock'), JSON.stringify({ pid: process.pid, runId: 'R-1', goalId: GOAL, startedAt: '2026-12-26T09:05:00.000Z' }));
+    const held = P.preflight(s.T, GOAL, { ...fakes, gateToken: () => ({ read: true, present: true }) });
+    assert.deepEqual(held.failed.map((f) => [f.condition, f.message]), [['run-lock', `a run is already going in this clone: R-1 (pid ${process.pid}, started 09:05 UTC)`]]);
+    fs.rmSync(path.join(common, 'yad-autopilot-run.lock'));
+    fs.appendFileSync(path.join(s.T, 'autopilot', GOAL, 'inputs.json'), '\n');
+    const edited = P.preflight(s.T, GOAL, { ...fakes, gateToken: () => ({ read: true, present: true }) });
+    assert.deepEqual(edited.failed.map((f) => [f.condition, f.message]), [['decision', `the inputs of ${GOAL} do not match its plan (inputsSha)`]]);
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
 });
 
 // ---- T06: the guard — command rules inside a run, and the run log ---------------------------------------
@@ -1788,9 +2179,9 @@ test('review: with the run marker set, a run context that throws refuses the com
 });
 
 test('review: the preflight fails checks-required when no code repo is listed', () => {
-  const { T, home, env } = lockedProduct();
+  const { T, home, env } = soloProduct();
   try {
-    const r = P.preflight(T, { ci: () => ({ repos: [{ name: 'Product', kind: 'product', findings: [okRow('protected'), okRow('force-push')] }] }), p0: noP0, env, home });
+    const r = preflightOf(T, { env, home }, { ci: () => ({ repos: [{ name: 'Product', kind: 'product', findings: [okRow('protected'), okRow('force-push')] }] }) });
     assert.equal(r.ok, false);
     assert.deepEqual(r.failed.map((f) => f.condition), ['checks-required']);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
