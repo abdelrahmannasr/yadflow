@@ -1,6 +1,7 @@
 // `yad commit` — commit by the SDLC conventions (CONTRIBUTING.md / config.yaml build).
 // Subject is Conventional Commits; trailers are emitted in the fixed order
-// Task -> Contract-Change -> Ledger-Override -> Co-Authored-By. The human git author OWNS the commit;
+// Task -> Contract-Change -> Autopilot-Run -> Ledger-Override -> Co-Authored-By (Autopilot-Run is the runner's,
+// set in process only, and never with Ledger-Override). The human git author OWNS the commit;
 // the AI is only a co-author (flagged with --ai, or `none` for human-only). An atomic-commit guard keeps diffs small.
 // An explicit --task id is validated against the spec-link gate contract (<story>-T<NN>) so a
 // malformed trailer fails locally rather than after a push.
@@ -14,13 +15,14 @@ import { spawnSync } from 'node:child_process';
 import { c, log, ok, info, warn, fail, run, exists, copyFile } from './lib.mjs';
 import {
   COMMIT_TYPES, AI_COAUTHORS, ATOMIC_FILE_LIMIT, SPEC_LINK_EXEMPT_TYPES,
-  TASK_TRAILER, CONTRACT_CHANGE_TRAILER, LEDGER_OVERRIDE_TRAILER, COAUTHOR_TRAILER, TASK_ID_RE,
+  TASK_TRAILER, CONTRACT_CHANGE_TRAILER, AUTOPILOT_RUN_TRAILER, LEDGER_OVERRIDE_TRAILER, COAUTHOR_TRAILER, TASK_ID_RE,
   productConfigPath,
 } from './manifest.mjs';
 import { OWNING_COMMIT_ENV, stagedLedgerHits } from './hook.mjs';
+import { runIdOk } from './auto/record.mjs';
 
 // PURE — unit tested directly. Build the full commit message text.
-export function buildCommitMessage({ type, subject, task, contractChange = false, ai = 'none', body = '', override = null }) {
+export function buildCommitMessage({ type, subject, task, contractChange = false, ai = 'none', body = '', override = null, autopilotRun = null }) {
   if (!COMMIT_TYPES.includes(type)) throw new Error(`invalid commit type "${type}" (one of: ${COMMIT_TYPES.join(', ')})`);
   if (!subject || !subject.trim()) throw new Error('commit subject is required');
   if (!(ai in AI_COAUTHORS)) throw new Error(`unknown --ai "${ai}" (one of: ${Object.keys(AI_COAUTHORS).join(', ')})`);
@@ -39,9 +41,15 @@ export function buildCommitMessage({ type, subject, task, contractChange = false
     throw new Error('--reason must be one non-empty line (it becomes the Ledger-Override trailer)');
   }
 
+  // The runner's run id (EP-autopilot-run-S04, R9): a run id, or no trailer. The runner never commits past the
+  // ledger hook, which is a person's door (Owner decision 4), so the two never come together.
+  if (autopilotRun !== null && !runIdOk(autopilotRun)) throw new Error('autopilotRun must be a run id (it becomes the Autopilot-Run trailer)');
+  if (autopilotRun !== null && override !== null) throw new Error('an Autopilot-Run commit cannot also be a Ledger-Override (--manual is a person\'s act)');
+
   const trailers = [];
   if (task) trailers.push(`${TASK_TRAILER}: ${task}`);
   if (contractChange) trailers.push(`${CONTRACT_CHANGE_TRAILER}: yes`);
+  if (autopilotRun !== null) trailers.push(`${AUTOPILOT_RUN_TRAILER}: ${autopilotRun}`);
   if (override !== null) trailers.push(`${LEDGER_OVERRIDE_TRAILER}: ${override.trim()}`);
   const co = AI_COAUTHORS[ai];
   if (co) trailers.push(`${COAUTHOR_TRAILER}: ${co.name} <${co.email}>`);
@@ -125,11 +133,14 @@ export async function runCommit(root, opts = {}) {
       contractChange: !!opts.contractChange, ai: opts.ai || 'none',
       override: opts.manual ? String(opts.reason) : null,
       body: typeof opts.body === 'string' ? opts.body : '',
+      // Set only by the runner, in process: `yad commit` has no flag for it (Owner decision 5).
+      autopilotRun: opts.autopilotRun ?? null,
     });
   } catch (e) { fail(e.message); process.exitCode = 1; return; }
 
   // The --json answer (E1): what was (or would be) committed.
-  const answer = { message, task: task || null, files: staged, contractChange: !!opts.contractChange, manual: !!opts.manual, reason: opts.manual ? String(opts.reason).trim() : null };
+  const answer = { message, task: task || null, files: staged, contractChange: !!opts.contractChange, manual: !!opts.manual, reason: opts.manual ? String(opts.reason).trim() : null,
+    ...(opts.autopilotRun != null ? { autopilotRun: opts.autopilotRun } : {}) };
   if (opts.dryRun) { log('\n' + c.dim(message) + '\n'); info('dry run — not committed'); return { ...answer, committed: false, dryRun: true }; }
 
   // Only yad's own hook is skipped — any other pre-commit hook (husky, lint-staged) still runs.

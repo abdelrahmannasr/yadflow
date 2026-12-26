@@ -710,6 +710,108 @@ test('R3: yad status shows a yad-runner act, from a Shape step or a Build lane, 
   } finally { fs.rmSync(P, { recursive: true, force: true }); }
 });
 
+// ---- EP-autopilot-run-S04 T05 / TC-25: the runner's commits carry Autopilot-Run --------------------------
+
+const { buildCommitMessage, runCommit } = await import('./commit.mjs');
+// A code repo on a task branch, with `main` as the baseline and the story's link staged for the next commit.
+function commitRepo() {
+  const T = tmp('yad-actor-commit-');
+  git(T, 'init', '-q', '-b', 'main');
+  git(T, 'config', 'user.name', 'alice');
+  git(T, 'config', 'user.email', 'alice@corp.io');
+  git(T, 'config', 'commit.gpgsign', 'false');
+  write(T, { 'a.txt': '1' });
+  git(T, 'add', '-A');
+  git(T, 'commit', '-q', '-m', 'seed');
+  git(T, 'checkout', '-q', '-b', 'feat/EP-demo-S01-T01-thing');
+  write(T, { 'src/thing.js': 'x', 'specs/EP-demo-S01/link.md': 'story: EP-demo-S01\n' });
+  git(T, 'add', 'src/thing.js', 'specs/EP-demo-S01/link.md');
+  return T;
+}
+const runCommitIn = (T, opts) => quiet(() => runCommit(T, { type: 'feat', message: 'add thing', ...opts })).then((x) => x.value);
+
+test('TC-25: runCommit with an autopilotRun commits Task, Contract-Change, Autopilot-Run, Co-Authored-By; both gates pass', async () => {
+  const T = commitRepo();
+  const before = process.exitCode;
+  // A run id from runIdOk's own rule, apart from the actor's (a run id is what the runner mints).
+  const runId = 'R-20261226-07';
+  try {
+    const answer = await runCommitIn(T, { task: 'EP-demo-S01-T01', contractChange: true, autopilotRun: runId, ai: 'claude' });
+    assert.equal(answer.committed, true);
+    assert.equal(answer.autopilotRun, runId);
+    const body = git(T, 'log', '-1', '--format=%B');
+    const trailers = body.split('\n\n').pop().split('\n');
+    assert.deepEqual(trailers, ['Task: EP-demo-S01-T01', 'Contract-Change: yes', `Autopilot-Run: ${runId}`, 'Co-Authored-By: Claude <noreply@anthropic.com>']);
+    assert.equal(answer.message, body.trimEnd());
+    for (const gate of GATES('commit-message.sh')) {
+      const r = runGate(gate, T);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /PASS \[commit-message\]/);
+    }
+    for (const gate of GATES('spec-link.sh')) {
+      const r = runGate(gate, T);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /PASS \[spec-link\]: [0-9a-f]+ EP-demo-S01-T01 -> specs\/EP-demo-S01\/link\.md/);
+    }
+    assert.equal(process.exitCode, before);
+  } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-25: a runCommit answer without autopilotRun has no autopilotRun key, and its message has no trailer for it', async () => {
+  const T = commitRepo();
+  const before = process.exitCode;
+  try {
+    const dry = await runCommitIn(T, { task: 'EP-demo-S01-T01', dryRun: true });
+    assert.equal('autopilotRun' in dry, false);
+    const answer = await runCommitIn(T, { task: 'EP-demo-S01-T01' });
+    assert.equal(answer.committed, true);
+    assert.equal('autopilotRun' in answer, false);
+    assert.doesNotMatch(git(T, 'log', '-1', '--format=%B'), /Autopilot-Run/);
+  } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-25: a bad run id, or Autopilot-Run with Ledger-Override, is refused; without it the message is as before', async () => {
+  for (const bad of ['../x', 'a\nb', '', ' R1', 7, {}]) {
+    assert.throws(() => buildCommitMessage({ type: 'feat', subject: 'x', autopilotRun: bad }), /autopilotRun must be a run id/, JSON.stringify(bad));
+  }
+  assert.throws(() => buildCommitMessage({ type: 'fix', subject: 'x', autopilotRun: 'R-1', override: 'lost in #12' }), /cannot also be a Ledger-Override/);
+  // The messages the existing tests pin (test.mjs, `yad commit` — message builder), with and without autopilotRun: null.
+  const cases = [
+    [{ type: 'feat', subject: 'add create path', task: 'EP-x-S01-T01', contractChange: true, ai: 'claude' },
+      'feat: add create path\n\nTask: EP-x-S01-T01\nContract-Change: yes\nCo-Authored-By: Claude <noreply@anthropic.com>'],
+    [{ type: 'fix', subject: 'patch', task: 'EP-x-S01-T02', ai: 'none' }, 'fix: patch\n\nTask: EP-x-S01-T02'],
+    [{ type: 'fix', subject: 'restore the ledger', task: 'EP-x-S01-T02', contractChange: true, ai: 'claude', override: '  lost in #12 ' },
+      'fix: restore the ledger\n\nTask: EP-x-S01-T02\nContract-Change: yes\nLedger-Override: lost in #12\nCo-Authored-By: Claude <noreply@anthropic.com>'],
+    [{ type: 'docs', subject: 'x', body: 'Why.' }, 'docs: x\n\nWhy.'],
+  ];
+  for (const [args, want] of cases) {
+    assert.equal(buildCommitMessage(args), want);
+    assert.equal(buildCommitMessage({ ...args, autopilotRun: null }), want);
+    assert.equal(buildCommitMessage({ ...args, autopilotRun: undefined }), want);
+  }
+  // A runCommit with a bad run id is refused before git is asked, and nothing is committed.
+  const T = commitRepo();
+  const before = process.exitCode;
+  try {
+    const head = git(T, 'rev-parse', 'HEAD');
+    await runCommitIn(T, { task: 'EP-demo-S01-T01', autopilotRun: 'a/b' });
+    assert.equal(process.exitCode, 1);
+    assert.equal(git(T, 'rev-parse', 'HEAD'), head);
+  } finally { process.exitCode = before; fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+test('TC-25: bin/yad.mjs never names autopilotRun or --autopilot-run: only the runner sets it, in process', () => {
+  const yadSrc = fs.readFileSync(path.join(ROOT, 'bin/yad.mjs'), 'utf8');
+  // (`EP-autopilot-run-S05` in a comment is the epic's name, not a flag: only the option name and the flag count.)
+  assert.doesNotMatch(yadSrc, /autopilotRun|--autopilot-run\b/);
+  const flags = fs.readFileSync(path.join(ROOT, 'cli/argv-flags.mjs'), 'utf8');
+  assert.doesNotMatch(flags, /--autopilot-run\b|autopilotRun/);
+  // The commit command's call passes no run id: its options are the ones it names, and `run` is not one.
+  const call = yadSrc.split('\n').find((l) => l.includes('commands.runCommit('));
+  assert.ok(call, 'the commit call is found');
+  assert.doesNotMatch(call, /\brun\b|o\.run/);
+});
+
 // TC-25b (S04 R12, AD2): no CLI command takes `--actor`. Only the runner records who acted; a session never
 // names an actor. The scan runs on the real sources, and once more on a copy with each of its four points
 // broken, so a scan that stopped looking would fail here too. It checks the three build calls in bin/yad.mjs;
