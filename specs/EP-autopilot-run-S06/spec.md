@@ -82,8 +82,9 @@ The task that uses each fact checks it before its PR merges, and fixes this spec
 
   T03 reads all of these. It also refuses a hook with an `if` filter, `async` or `asyncRewake`, because such a hook
   does not run on every call.
-- **T03, a gap left for S07.** On `PreToolUse`, a command hook that times out or fails does not block the tool
+- **T03, the `onFailure` gap.** On `PreToolUse`, a command hook that times out or fails does not block the tool
   call unless it sets `"onFailure": "block"`. So a timeout of 22 s or more does not by itself make the guard a gate.
+  Owner decision 23 closes this.
 - **T04, from docs.github.com and docs.gitlab.com:**
   - The two paths are right.
   - GitHub answers 404 when the login may not see the secret.
@@ -437,6 +438,23 @@ recommended option.
       repos a run could touch, and `ready` can then fail alone.
     - (b) Check only the ready epics' repos, and let `session-integrity` fail with `ready`. Fewer repos read, but
       TC-37's "fails it only" cannot hold for the no-ready-epic case.
+
+The reviews of T03 and T06 raised three more points. The owner chose (a) for each on 2026-12-26.
+
+21. **An epic whose route has no test-cases review** (a `chore` or `spike` epic). `readyEpics` takes it in at plan
+    time, but R7's condition 3 would always refuse it, with a step its owner cannot carry out.
+    - (a) Skip condition 3 when the epic's route has no `test-cases-review` step (`routeLacksStep` in
+      `cli/epic-state.mjs`). **Chosen.**
+    - (b) Keep the rule, so these epics never run on Autopilot.
+22. **A story lane in the Product repo.** A story may name `repos: [Product]`, so `readyNow`'s `repos` can hold it.
+    - (a) Keep it in `repos`, and let `session-integrity` check its guard files like any other repo's. An agent
+      working on a Product story runs a session there. **Chosen.**
+    - (b) Drop it from `repos`.
+23. **A guard hook that crashes or times out.** On `PreToolUse`, such a hook lets the tool call through unless it
+    sets `"onFailure": "block"` (Claude Code 2.1.295 or later).
+    - (a) `hook-configured` also requires `"onFailure": "block"` on the hook, and S07 writes it.
+      `version-tested` keeps the tested versions new enough. **Chosen.**
+    - (b) Leave it to S07.
 
 ## Not in this story
 
