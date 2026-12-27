@@ -308,6 +308,14 @@ Words used below.
        values (`integrityFacts({ sessionSettings: settings, guardPath, env, … })`).
   - It writes no record and no file in any repo. S08 writes the `session` record in `onSpawn` and the `step`
     record after.
+  - **The session's PATH and its program** (Owner decision 36). After `cleanEnv`, the environment's `PATH` is
+    rebuilt from its absolute, non-empty entries only (`.`, `bin`, `node_modules/.bin`, `~/x` and empty entries
+    are dropped). Entries whose real path is inside the worktree, the Product or a repo, or cannot be read, are
+    dropped too; a `PATH` left empty starts nothing. That one environment is used for the program lookup, the version check (R17), `startGroup` and
+    the returned `env`. The program (`claude`, `codex`) is looked up once, before anything starts, in that
+    `PATH`, and the one absolute file found is what runs. A program whose real path lies inside the worktree,
+    the Product or a registered repo given (`repoDirs`) is refused, and nothing starts. The same holds for the
+    reviewer (R17), with the Product and the repos.
 - **R17 — `startReviewer(opts)`**: `codexVersionOk` (R15), `reviewScratch` and `scratchOk` (R13), `cleanEnv`
   (R7), `startGroup('codex', reviewerArgs(…), { cwd: dir, input: <inputs> … })`, `parseCodexStream` (R14). It
   answers `{ ok: true, pgid, kind, tokens, finalText, elapsedMin, stopped, timedOut }` and removes the scratch
@@ -316,8 +324,9 @@ Words used below.
 
 ### Outside a run
 
-- **R18 — nothing else changes.** `bin/yad.mjs`, `cli/auto.mjs`, `cli/hook.mjs`, `cli/agent-guard.mjs`,
-  `cli/auto/integrity.mjs` and `cli/auto/preflight.mjs` do not change. `runChecks` answers byte for byte as
+- **R18 — nothing else changes.** `bin/yad.mjs`, `cli/auto.mjs`, `cli/agent-guard.mjs`, `cli/auto/integrity.mjs`
+  and `cli/auto/preflight.mjs` do not change. `cli/hook.mjs` changes only in T11 and T12 (Owner decisions 32 and
+  37), and only inside a run. `runChecks` answers byte for byte as
   today. No new dependency. The full suite, `npm run coverage` and lint pass.
 
 ## Owner decisions
@@ -496,7 +505,7 @@ takes its recommended option.
 
 ### Owner decisions added during the build
 
-The task reviews found five more choices. The owner took the recommended option of each on 2026-12-27.
+The task reviews found eight more choices. The owner took the recommended option of each on 2026-12-27.
 
 31. **How the allow-list names the file tools** (R6; found in the T04 review). Claude Code's permission docs: "With
     an `Edit(*)`, `Write(*)`, or `NotebookEdit(*)` allow rule, you pre-approve the tool only in the working
@@ -534,6 +543,37 @@ The task reviews found five more choices. The owner took the recommended option 
     - (a) Remove the five variables, and switch off `core.askPass` with a second empty entry in the git config
       environment (`GIT_CONFIG_COUNT=2`). **Recommended.**
     - (b) Keep R7 as it is, and write the gaps in R7c.
+36. **The session's PATH** (R16, R17; found in the T09 re-check). The clean environment keeps the owner's `PATH`
+    as it is, relative entries too (`.`, `node_modules/.bin`). Node looks a program up in the child's `PATH`
+    after moving to its working folder, and so do the programs the session starts. The re-check proved that the
+    real npm `claude` (`#!/usr/bin/env node`) then ran a `node` planted in the worktree, and `sh -c 'git status'`
+    ran a planted `./git`: no guard hook, and the Claude login kept.
+    - (a) In `session.mjs`, rebuild the session's `PATH` from its absolute, non-empty entries only, and refuse a
+      program whose real path lies inside the worktree, the Product or a repo. **Recommended.**
+    - (b) The same filter in `cleanEnv`, for the checks too.
+    - (c) Record it only.
+    - T10 checks whether Claude Code's Bash tool rebuilds `PATH` from the owner's shell profile, which would bring
+      relative entries back.
+37. **The guard and a run's own worktree** (found in the T09 build). Inside a run the guard finds the repo a call
+    runs in by its registry path, then by its `origin` URL; `guardRunContext` keeps only
+    `findProduct(root)?.root` (`cli/hook.mjs:1208`) and drops the `repo` that `findProduct` already found. A
+    story worktree sits beside its repo (`<repo>--<story>`). So, with the hook's root the worktree:
+    - with no workspace file above the worktree, no Product is found, and every tool call is refused as stopped;
+    - with a workspace file but an `origin` URL that does not match the registry's `git_url`, the repo is not
+      known, and every redirect is refused, one inside the worktree too.
+    Each refuses, so neither is a safety hole, but a real run would stop at its first step.
+    - (a) A new task, T12, now. **Recommended.**
+    - (b) Leave it to S08.
+38. **A Product marker written inside the run's worktree** (found in the T12 review; the guard had it before
+    S07). `findProduct` walks up from the worktree and stops at the first folder holding `.sdlc/product.json`.
+    The writer's `Write` tool may create `<worktree>/.sdlc/product.json`, so the worktree itself is taken to be the
+    Product. The guard then reads the stop file and the kill switch from the worktree, and with the owner's stop
+    set, `git status` was allowed. This breaks R4 ("stopped means stopped"). Redirects stay refused.
+    - (a) In T12: inside a run, the guard ignores a Product found inside the run's own worktree, and keeps
+      looking above it for the real one; with none, it refuses as today. **Recommended.**
+    - (b) Refuse the file through S5 in `cli/agent-guard.mjs` (frozen by R18).
+    - (c) Both.
+    - (d) A defect epic later, before any real run.
 
 ### Mismatches found between the inputs
 
@@ -562,7 +602,8 @@ The task reviews found five more choices. The owner took the recommended option 
 - Clearing a stale session at `resume` (S09). This story only gives `groupAlive`.
 - The reviewer's inputs, checking a verdict against the schema, pricing Codex's tokens, and the `review` record
   (S10).
-- Any change to the guard (`cli/hook.mjs`, `cli/agent-guard.mjs`) or to S10 (`integrity.mjs`).
+- Any change to the guard (`cli/hook.mjs`, `cli/agent-guard.mjs`) or to S10 (`integrity.mjs`), except T11's and
+  T12's run-only checks in `cli/hook.mjs` (Owner decisions 32 and 37).
 - Windows support (Owner decision 23).
 
 ## Plan
@@ -595,7 +636,7 @@ and PR. So:
 |---|---|---|
 | 0 | T01, then T02 | now; T02 once T01 is merged |
 | 1 | T03, T04, T05, T06, T07, T08, all at the same time | T02 is merged |
-| 2 | T09 | T03 to T08 are all merged |
+| 2 | T09; T11 and T12 (each needs only T01) | T03 to T08 are all merged (T09) |
 | 3 | T10 (the manual check; needs the owner's yes) | T09 is merged |
 
 **Dependencies.**
@@ -621,6 +662,7 @@ and PR. So:
 | T09 | 2 | `cli/auto/session.mjs` (new), `cli/test-auto-session/run.mjs` (new) |
 | T10 | 3 | `cli/auto/tested-versions.json` (new), `cli/test-auto-integrity.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
 | T11 | 2 | `cli/hook.mjs`, `cli/test-auto-run-guard.mjs` |
+| T12 | 2 | `cli/hook.mjs`, `cli/test-auto-run-guard.mjs` |
 
 No existing test changes on purpose. The `test-run-checks.mjs` tests must pass unchanged after T04, and the
 `test-auto-integrity.mjs` tests unchanged after T10 (T10 only adds one).
@@ -980,7 +1022,14 @@ engine checkout; `$T` is a new temp folder.
      after: `--ephemeral`);
    - the same command without `--skip-git-repo-check` refuses to run (record its message).
 
-6. **Clean up:** `rm -rf "$T"` and the scratch folder.
+6. **The guard in a run's worktree** (Owner decision 37, after T12). In a Product with a workspace file, make a
+   story worktree beside a registered repo (`yad worktree add --story`). From it, with the run marker set, feed
+   the real guard (`yad hook agent-guard --format exit`) a `Bash` call `git log -1 > x.txt`: it must be allowed
+   (exit 0), and `git log -1 > ../x.txt` refused (exit 2). **Record** whether Claude Code's Bash tool, in step 2,
+   ran with the session's `PATH` or rebuilt it from the owner's shell profile (Owner decision 36): run
+   `echo "$PATH"` as one more Bash call.
+
+7. **Clean up:** `rm -rf "$T"` and the scratch folder.
 
 **Done when:**
 - the owner said yes, and the steps above were run;
@@ -1013,6 +1062,27 @@ a file outside the worktree and `git log > <a path outside the worktree>` are re
 - outside a run, nothing changes: the existing guard tests pass unchanged;
 - tests feed `runCallVerdict` each refused form, and a passing control for each (the same command with no
   redirect, or a redirect into the worktree, or the characters inside single quotes);
+- the whole suite and lint pass.
+
+## T12 — the guard knows a run's own worktree
+**Files:**
+- `cli/hook.mjs`
+- `cli/test-auto-run-guard.mjs`
+
+**Covers:** Owner decisions 37 and 38. Wave 2; needs T01. It shares no file with T09.
+
+**Done when:**
+- `guardRunContext` uses `findProduct(root).repo` (found from the workspace file) before the registry-path and
+  `origin`-URL matches, so a story worktree beside its repo (`<repo>--<story>`) is judged as that repo's
+  worktree, and a redirect inside it passes;
+- a worktree whose Product cannot be found stays refused (fail closed);
+- the repo found through the workspace file counts only when git's top folder for the call's folder, by real
+  path, is the run's root or inside it (a nested `.git` file cannot move it outside);
+- inside a run, a Product found inside the run's own worktree (a `.sdlc/product.json` the session wrote) is
+  ignored, and the stop file and the kill switch are read from the real Product (Owner decision 38);
+- outside a run nothing changes;
+- the existing guard tests pass unchanged; new tests cover the worktree beside its repo, with and without an
+  `origin` URL, and the worktree with no Product found;
 - the whole suite and lint pass.
 <!-- /yad:tasks -->
 
