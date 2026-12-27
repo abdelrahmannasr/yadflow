@@ -168,13 +168,15 @@ Words used below.
   decision 8).
   - Removed: `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `GLAB_TOKEN`, `SSH_AUTH_SOCK` (AD17); and
     `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `CI_JOB_TOKEN`, `SDLC_GATE_TOKEN`, `NPM_TOKEN`,
-    `NODE_AUTH_TOKEN`, `GIT_ASKPASS`, `SSH_ASKPASS`.
+    `NODE_AUTH_TOKEN`, `GIT_ASKPASS`, `SSH_ASKPASS`; and `GITLAB_ACCESS_TOKEN`, `OAUTH_TOKEN`, `YAD_PRODUCT_TOKEN`,
+    `HOMEBREW_GITHUB_API_TOKEN`, `GITHUB_PAT` (Owner decision 35).
   - Removed because each turns the hooks off or weakens the guard: `CLAUDE_CODE_SIMPLE` (what `--bare` sets),
     `CLAUDE_CODE_SAFE_MODE` (what `--safe-mode` sets), `YAD_HOOK_DISABLE`, `YAD_NO_PREAPPROVE`, `YAD_BIN`.
   - Removed: `GIT_CONFIG_COUNT`, every `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, and
-    `GIT_CONFIG_PARAMETERS` from `base` (not `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_NOSYSTEM`), then set
-    `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=credential.helper`, `GIT_CONFIG_VALUE_0=` (empty: this clears every
-    helper set in a lower file). Also `GIT_TERMINAL_PROMPT=0`.
+    `GIT_CONFIG_PARAMETERS` from `base`, whatever their number (not `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_NOSYSTEM`),
+    then set `GIT_CONFIG_COUNT=2`, `GIT_CONFIG_KEY_0=credential.helper`, `GIT_CONFIG_VALUE_0=` (empty: this clears
+    every helper set in a lower file), and `GIT_CONFIG_KEY_1=core.askPass`, `GIT_CONFIG_VALUE_1=` (empty: this turns
+    off an askpass program a config file names; Owner decision 35). Also `GIT_TERMINAL_PROMPT=0`.
   - Set: `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR` to `emptyDir`, and `YAD_AUTOPILOT_RUN` to `marker`
     (for the checks too: Owner decision 29).
   - Kept: everything else, the Claude and Codex logins with it (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
@@ -494,7 +496,7 @@ takes its recommended option.
 
 ### Owner decisions added during the build
 
-The task reviews found four more choices. The owner took the recommended option of each on 2026-12-27.
+The task reviews found five more choices. The owner took the recommended option of each on 2026-12-27.
 
 31. **How the allow-list names the file tools** (R6; found in the T04 review). Claude Code's permission docs: "With
     an `Edit(*)`, `Write(*)`, or `NotebookEdit(*)` allow rule, you pre-approve the tool only in the working
@@ -525,6 +527,13 @@ The task reviews found four more choices. The owner took the recommended option 
     - (a) `ok` also needs `parsed.read === true`; otherwise `error`, so the run stops at that step. The cost is the
       budget either way (Owner decision 30). **Recommended.**
     - (b) `ok`, as R8a first said.
+35. **More login variables, and git's own askpass setting** (R7; found in the T05 review). `glab` also reads
+    `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` (its help text). yad's `YAD_PRODUCT_TOKEN`, Homebrew's
+    `HOMEBREW_GITHUB_API_TOKEN` and `GITHUB_PAT` hold GitHub tokens too. R7 removes `GIT_ASKPASS` but not
+    `core.askPass` set in a config file, which git asks for a password even with `GIT_TERMINAL_PROMPT=0`.
+    - (a) Remove the five variables, and switch off `core.askPass` with a second empty entry in the git config
+      environment (`GIT_CONFIG_COUNT=2`). **Recommended.**
+    - (b) Keep R7 as it is, and write the gaps in R7c.
 
 ### Mismatches found between the inputs
 
