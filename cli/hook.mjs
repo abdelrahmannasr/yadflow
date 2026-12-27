@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { note, readJSON, run } from './lib.mjs';
 import { isVerifiedLedger, mirrorDrift, productConfigPath, HOOK_PROJECT_DIR_ENVS, PROJECT_FILES } from './manifest.mjs';
 import { DISCOVERY_EPIC, FOUNDATION_DIR, FOUNDATION_EPIC } from './epic-state.mjs';
-import { payloadCommand, isCursorPayload, JUDGE_BUDGET_MS, isAutopilotTokenPath } from './agent-guard.mjs';
+import { payloadCommand, isCursorPayload, JUDGE_BUDGET_MS, isAutopilotTokenPath, shellParts } from './agent-guard.mjs';
 import { STOP_FILE, stopState } from './auto/lock.mjs';
 import { isSecretFile, pathRules, ruleById } from './auto/stops.mjs';
 import { goalIdOk, runIdOk } from './auto/record.mjs';
@@ -884,6 +884,9 @@ export async function runCallVerdict(payload, { root = process.cwd(), preapprova
   if (tool === 'Bash') {
     if (typeof command !== 'string' || !command.trim()) return { verdict: runRefusal('a shell call with no command cannot be judged'), pre: null, ctx };
     const { verdict, pre } = await judge(command, preapproval, { inRun: true, run: ctx });
+    // Owner decision 32 (EP-autopilot-run-S07, T11): after the guard's own rules, so their stops (S4, S5) still win.
+    const shell = verdict.allow ? runShellVerdict(command, { cwd, runner, ctx }) : null;
+    if (shell) return { verdict: shell, pre: null, ctx };
     return { verdict, pre: verdict.allow ? pre : null, ctx };
   }
   if (RUN_TOOLS_FREE.has(tool)) return { verdict: { allow: true }, pre: null, ctx };
@@ -927,6 +930,257 @@ function runEditVerdict(payload, paths, { cwd, home, runner }) {
   const lock = autopilotEditVerdict(at, real, { home });
   if (!lock.allow) return lock;
   return autopilotRunLogEditVerdict(at, real, { home });
+}
+
+// EP-autopilot-run-S07 (Owner decision 32, T11): a shell command inside a run, judged once more after the guard's
+// own rules. This is a SECOND wall. Claude Code's allow list (the scoped file tools, R6) is the first. A reader that
+// looks for what to refuse can never be complete: a shell has more ways to write a file or to run code than any list
+// of them. So this check reads the line on the safe side, refuses what it cannot follow, and is not proof.
+// Refused:
+//   - command substitution and code a shell runs from the line itself: `$( … )`, `$(( … ))`, a backtick (outside
+//     single quotes); `<(`, `>(`, `=(` and any unquoted `(` straight after a word (a zsh glob qualifier,
+//     `*(e:'…':)`, runs code); `${(…)…}`, `${~…}`, `${ …; }`, `${|…}`, `${x@P}` and the other `@` forms, a
+//     subscript or an offset in `${…}`, `$[ … ]`, `(( … ))`, `let`, a declare with `-i`, an assignment to `a[…]`,
+//     and an arithmetic test (`-eq`, `-lt`, …) on anything but plain numbers: each can run a value as code;
+//   - `trap` with a command; `alias` and `hash -p` that name a command; a shell that reads its commands from a pipe, `/dev/stdin` or `xargs`; `.` or `source`
+//     of `/dev/…` or of a pipe or here-string;
+//   - an output redirect (`>`, `>>`, `>|`, `&>`, `2>`, `<>`, a bare `>&`, any fd) whose target is outside the git
+//     worktree the command runs in, or cannot be told: built at run time (`$VAR`), starting with `~` or `=` (zsh's
+//     `=git` is the program on PATH), holding a glob or a brace; a relative one when the command may change folder
+//     (a word `cd`, `pushd`, `popd`, `chdir`, `.` or `source` as a command, `env -C`, `find -exec`); any target when
+//     a word is `ln` (a link made on the same line); a link that cannot be followed; and any target when the folder
+//     is not a registered repo's worktree, or is the Product. The run context names the repo, not the run's own
+//     worktree, so the worktree is git's top folder of the call's folder, inside a registered repo.
+// A device (`/dev/null`, `/dev/stderr`, `/dev/fd/N`), a copied fd (`2>&1`) and an input (`<`, `<<<`, a heredoc) are
+// not writes of a file. The line is read by the guard's own reader (`shellParts`), as written and with its
+// `\`-newline joins made (in bash's and zsh's redirect readings too, when they can differ). The lines it carries are
+// read the same way: after a shell's name and a `-c` anywhere in a part (`env -u X bash -c …`), after `eval` as the
+// command, and a heredoc or here-string fed to a shell. All of it within a budget of lines, depth, characters and
+// time, past which the command is refused. → a refusal, or null. Outside a run it is never called.
+const isShellName = (w) => /^[A-Za-z]*sh[0-9.]*$|^fish$|^ksh[0-9.]*$|^bash[0-9.]*$/.test(baseName(w));
+const CHANGES_FOLDER = new Set(['cd', 'pushd', 'popd', 'chdir']);
+const ARITH_TESTS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge']);
+const RUN_SHELL = { depth: 4, lines: 64, chars: 3_000_000, ms: 2500 };
+const baseName = (w) => String(w).split('/').pop();
+// A control character or a space other than the ASCII one, in a redirect target: where it lands is unclear.
+const oddChar = (c) => { const n = c.codePointAt(0); return n < 0x20 || (n >= 0x7f && n <= 0xa0) || n === 0x1680 || (n >= 0x2000 && n <= 0x200f) || n === 0x2028 || n === 0x2029 || n === 0x202f || n === 0x205f || n === 0x3000 || n === 0xfeff; };
+const isAssignment = (w) => /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(w);
+// The words that come before a command and leave it the command: the reserved words and the precommand modifiers
+// of bash and zsh (`command` with its options too).
+const BEFORE_COMMAND = new Set(['{', '}', '!', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', 'time', 'noglob', 'nocorrect', '-', 'exec', 'nohup', 'command', 'builtin', 'coproc']);
+// The command word's index: past assignments, reserved words and precommand modifiers.
+function commandAt(words) {
+  let i = 0;
+  while (i < words.length) {
+    if (isAssignment(words[i]) || BEFORE_COMMAND.has(words[i])) { i++; continue; }
+    if (/^-[A-Za-z]+$/.test(words[i]) && ['command', 'exec', 'time'].includes(words[i - 1])) { i += words[i - 1] === 'exec' && words[i].endsWith('a') ? 2 : 1; continue; }
+    break;
+  }
+  return i;
+}
+// The builtins read as the command wherever they stand as a whole word of a part, on the safe side: among the words
+// before the first option (a word starting with `-`), and never when the command is git (`git log -S let`).
+const RUN_ANYWHERE = new Set(['eval', 'trap', 'source', 'let']);
+function anywhereAt(words, name, at) {
+  if (words[at] === name) return at;
+  if (!RUN_ANYWHERE.has(name) || baseName(words[at] ?? '') === 'git') return -1;
+  for (let k = 0; k < words.length && !words[k].startsWith('-'); k++) if (words[k] === name) return k;
+  return -1;
+}
+// The lines one part carries to another shell reading: after each shell name with a later `-c` (its first word past
+// the options; none there, as `xargs sh -c` gives, is a problem), and after `eval` as the command (its words joined).
+function carriedLines(words, problem) {
+  const out = [];
+  const at = commandAt(words);
+  // `eval` as the command, or as a whole word anywhere: the words after the first one, joined (one line a part).
+  const ev = anywhereAt(words, 'eval', at);
+  if (ev >= 0) out.push(words.slice(ev + 1).join(' '));
+  for (let s = 0; s < words.length; s++) {
+    if (!isShellName(words[s])) continue;
+    const c = words.findIndex((x, n) => n > s && /^-[A-Za-z]*c[A-Za-z]*$/.test(x));
+    if (c < 0) continue;
+    let k = c + 1;
+    while (k < words.length) {
+      if (words[k] === '--' || words[k] === '-') { k++; break; }
+      if (/^[-+][oO]$/.test(words[k])) { k += 2; continue; }
+      if (/^[-+][A-Za-z]+$/.test(words[k])) { k++; continue; }
+      break;
+    }
+    // An option on a shell given a line (`zsh -o globsubst -c …`, `--rcfile`) can make its words run as code.
+    if (words.slice(s + 1, k).some((w) => /^[-+]o$/.test(w) || (w.startsWith('--') && w !== '--'))) problem('a shell given a line with `-o`, `+o` or a long option is refused, because a shell option can make its words run as code');
+    if (k < words.length) out.push(words[k]);
+    else problem('a shell `-c` with no command line after it (it is given one when it runs, as `xargs sh -c` does) is refused');
+  }
+  return out;
+}
+// What the line's own text holds that `shellParts` does not report: read with its quotes, outside comments.
+// `dq` reads the text as inside double quotes (a heredoc's text). → a problem, or null.
+function rawProblem(text, dq = false) {
+  let q = dq ? '"' : null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q === "'") { if (ch === "'") q = null; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (q === '"' && ch === '"' && !dq) { q = null; continue; }
+    if (ch === '$' && text[i + 1] === '{') {
+      const body = text.slice(i + 2, i + 2 + 200);
+      if (/^[\s(|~]/.test(body)) return 'a `${…}` with zsh flags, a glob, or a command in it is refused, because it can run a value as code';
+      const close = body.indexOf('}');
+      const inner = close < 0 ? body : body.slice(0, close);
+      if (/@[A-Za-z]/.test(inner)) return 'a `${…@…}` transform is refused, because `@P` and the like can run a value as code';
+      if (/\[(?![@*]\])/.test(inner)) return 'a subscript in `${…[…]}` is refused, because it is read as arithmetic, which can run a value as code';
+      if (/^#?[A-Za-z_][A-Za-z0-9_]*:(?![-+=?])/.test(inner)) return 'an offset in `${…:…}` is refused, because it is read as arithmetic, which can run a value as code';
+      continue;
+    }
+    if (ch === '$' && /^[\^=]*~/.test(text.slice(i + 1, i + 4))) return 'a `$~`, `$^~` or `$=~` expansion is refused, because zsh then reads the value as a glob, and a glob qualifier runs code';
+    if (ch === '$' && text[i + 1] === '[') return 'a `$[ … ]` arithmetic expansion is refused, because it can run a value as code';
+    if (q === '"') continue;
+    if (ch === '$' && text[i + 1] === "'") {
+      for (i += 2; i < text.length && text[i] !== "'"; i++) if (text[i] === '\\') i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { q = ch; continue; }
+    if (ch === '#' && (i === 0 || /[\s;&|]/.test(text[i - 1]))) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; continue; }
+    if (ch === '(' && text[i + 1] === '(') return 'a `(( … ))` arithmetic command is refused, because it can run a value as code';
+    if (ch === '(' && i > 0 && !/[\s;&|(]/.test(text[i - 1])) {
+      return /[<>=]/.test(text[i - 1])
+        ? 'a process substitution (`<( … )`, `>( … )` or `=( … )`) is refused, because what it runs is not known until it runs. Run each command on its own'
+        : 'a `(` straight after a word (a zsh glob qualifier such as `*(e:…:)`, which runs code, or a function) is refused';
+    }
+  }
+  return null;
+}
+// One part's own problems and facts, into `acc`.
+function partFacts(words, n, parts, acc, fed = []) {
+  const at = commandAt(words);
+  const cmd = words[at] ?? '';
+  // Each of RUN_ANYWHERE stands for the command where it is a whole word; `.` only as the command (`git diff .`).
+  const named = (name) => anywhereAt(words, name, at) >= 0;
+  const after = (name) => words.slice(anywhereAt(words, name, at) + 1);
+  // A variable that makes a shell read a file or run code when it starts or traces (`BASH_ENV=./x.sh bash …`).
+  if (words.slice(0, at).some((w) => /^(?:BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|BASHOPTS|PROMPT_COMMAND|PS4)\+?=/.test(w))) acc.problem('setting BASH_ENV, ENV, ZDOTDIR, SHELLOPTS, BASHOPTS, PROMPT_COMMAND or PS4 for a command is refused, because a shell then runs code that is not on the line');
+  // A subscript holding a value read when the line runs (`print -v 'a[$(x)]'`, `[[ -v 'a[$(x)]' ]]`) is arithmetic.
+  if (words.some((w) => /\[[^]*[$`]/.test(w))) acc.problem('a word with a `[` followed by `$` or a backtick is refused, because a subscript is read as arithmetic, which can run a value as code');
+  if (/[$`]/.test(cmd)) acc.problem('a command word built when the line runs (`$e`, `${…}`, `$SHELL`) is refused, because what it runs is not on the line');
+  for (const w of words.slice(0, at)) if (/^[A-Za-z_][A-Za-z0-9_]*\[/.test(w)) acc.problem('an assignment to `a[…]` is refused, because its subscript is read as arithmetic, which can run a value as code');
+  if (words.some((w) => CHANGES_FOLDER.has(baseName(w)))) acc.cd = true;
+  if (words.some((w) => baseName(w) === 'ln')) acc.link = true;
+  if (words.some((w) => baseName(w) === 'env') && words.some((w) => /^(?:-[A-Za-z]*C|--chdir)/.test(w))) acc.cd = true;
+  if (words.some((w) => baseName(w) === 'find') && words.some((w) => /^-(?:exec|execdir|ok|okdir)$/.test(w))) acc.cd = true;
+  const piped = parts.piped.has(n);
+  for (const src of ['.', 'source']) {
+    if (!named(src)) continue;
+    acc.cd = true;
+    if (piped || fed.length || after(src).some((w) => /^(?:\/dev\/|\/proc\/|-$)/.test(w))) acc.problem('`.` or `source` of a pipe, a here-string, a heredoc or `/dev/…` is refused, because the commands it runs are not on the line');
+  }
+  if (named('trap') && after('trap').some((w) => !['-p', '-l', '--'].includes(w))) acc.problem('`trap` with a command is refused, because it runs that command later, where it cannot be judged');
+  if ((cmd === 'alias' && words.length > at + 1) || (cmd === 'hash' && words.slice(at + 1).some((w) => /^-[A-Za-z]*p/.test(w)))) acc.problem(`\`${cmd}\` that names a command is refused, because a later word may then run something else`);
+  if (named('let') || cmd === 'integer') acc.problem(`\`${cmd === 'integer' ? cmd : 'let'}\` is refused, because it reads its words as arithmetic, which can run a value as code`);
+  if (['declare', 'typeset', 'local', 'export', 'readonly', 'float'].includes(cmd) && words.slice(at + 1).some((w) => /^[-+][A-Za-z]*i/.test(w))) acc.problem('a declare with `-i` is refused, because its values are read as arithmetic, which can run a value as code');
+  // A name with a subscript is read as arithmetic (`a[$(x)]`), and `functions[…]` or `aliases[…]` define code.
+  const declares = ['declare', 'typeset', 'local', 'export', 'readonly', 'float', 'integer', 'read', 'unset', 'mapfile', 'readarray'].includes(cmd) || (cmd === 'printf' && words.slice(at + 1).some((w) => /^-[A-Za-z]*v/.test(w)));
+  if (declares && words.slice(at + 1).some((w) => w.includes('['))) acc.problem(`\`${cmd}\` of a name with a \`[\` is refused, because a subscript is read as arithmetic, and \`functions[…]\` or \`aliases[…]\` define code, either of which can run a value`);
+  if (['mapfile', 'readarray'].includes(cmd) && words.slice(at + 1).some((w) => /^-[A-Za-z]*C/.test(w))) acc.problem(`\`${cmd} -C\` is refused, because it runs a command for the lines it reads`);
+  // Shell options that make later words run as code (zsh's globsubst and promptsubst, an emulation that sets them).
+  if (['setopt', 'unsetopt', 'emulate'].includes(cmd) || (cmd === 'set' && words.slice(at + 1).some((w) => /^[-+]o/.test(w)))) acc.problem(`\`${cmd}\` is refused inside a run, because a shell option (such as globsubst or promptsubst) can make later words run as code`);
+  if (['[[', 'test', '['].includes(cmd)) {
+    words.forEach((w, k) => {
+      if (ARITH_TESTS.has(w) && ![words[k - 1], words[k + 1]].every((x) => /^-?[0-9]+$/.test(x ?? ''))) acc.problem(`an arithmetic test (\`${w}\`) on anything but plain numbers is refused, because it can run a value as code`);
+    });
+  }
+  const shells = words.filter(isShellName);
+  if (shells.length) {
+    const hasC = words.some((x, k) => k > words.indexOf(shells[0]) && /^-[A-Za-z]*c[A-Za-z]*$/.test(x));
+    if (words.some((w) => ['xargs', 'parallel'].includes(baseName(w)))) acc.problem('a shell run by `xargs` is refused, because the commands it runs are not on the line');
+    else if (piped && !hasC) acc.problem('a shell that reads its commands from a pipe is refused, because the commands it runs are not on the line');
+    if (words.some((w) => /^\/dev\/(?:stdin|fd\/0)$|^\/proc\//.test(w))) acc.problem('a shell that reads its commands from `/dev/stdin` is refused, because the commands it runs are not on the line');
+    // A shell reads the heredoc or here-string it is fed as commands.
+    for (const f of fed) acc.carried.add(f.text);
+  }
+  for (const c of carriedLines(words, acc.problem)) acc.carried.add(c);
+}
+// Every reading of `line`, and of each line it carries, into `acc`.
+function runShellReadings(line, acc, depth) {
+  if (acc.seen.has(line)) return;
+  acc.chars += line.length;
+  if (depth > RUN_SHELL.depth || acc.seen.size >= RUN_SHELL.lines || acc.chars > RUN_SHELL.chars || Date.now() > acc.deadline) { acc.tooMuch = true; return; }
+  acc.seen.add(line);
+  const carried = acc.carried = new Set();
+  const joined = line.replace(/\\\r?\n/g, '');
+  for (const text of joined === line ? [line] : [line, joined]) {
+    // bash's and zsh's redirect readings differ from main's only at `>&`, `<&`, `!` or `|` after a `>`.
+    const redirs = /[<>]&|>>?[!|]|&>>?[!|]/.test(text) ? ['', 'bash', 'zsh'] : [''];
+    for (const redir of redirs) {
+      const parts = shellParts(text, { redir });
+      if (parts.tooComplex) acc.tooComplex = true;
+      if (parts.subs.length) acc.subs = true;
+      for (const t of parts.redirectWrites) acc.targets.add(t);
+      if (redir === '') {
+        // The text the reader did not read as commands (a heredoc's) is read on its own, as inside double quotes.
+        // One pass: the bodies come in the order of the text, so each is looked for after the one before.
+        const kept = [];
+        let from = 0;
+        for (const b of parts.bodies) {
+          const p = rawProblem(b.text, true);
+          if (p) acc.problem(p);
+          const k = b.text ? text.indexOf(b.text, from) : -1;
+          if (k >= 0) { kept.push(text.slice(from, k)); from = k + b.text.length; }
+          if (Date.now() > acc.deadline) { acc.tooMuch = true; return; }
+        }
+        kept.push(text.slice(from));
+        const p = rawProblem(kept.join(''));
+        if (p) acc.problem(p);
+      }
+      // The text each part is fed (heredocs, here-strings), grouped by part once.
+      const fedTo = new Map();
+      for (const f of [...parts.bodies, ...parts.herestrings]) if (f.text) { if (!fedTo.has(f.part)) fedTo.set(f.part, []); fedTo.get(f.part).push(f); }
+      for (let n = 0; n < parts.length; n++) {
+        partFacts(parts[n], n, parts, acc, fedTo.get(n));
+        if (Date.now() > acc.deadline) { acc.tooMuch = true; return; }
+      }
+    }
+  }
+  for (const c of carried) {
+    runShellReadings(c, acc, depth + 1);
+    if (acc.tooMuch) return;
+  }
+}
+function runShellVerdict(command, { cwd, runner, ctx }) {
+  const problems = [];
+  const r = { seen: new Set(), targets: new Set(), carried: new Set(), subs: false, cd: false, link: false, tooComplex: false, tooMuch: false, chars: 0, deadline: Date.now() + RUN_SHELL.ms, problem: (p) => problems.push(p) };
+  try { runShellReadings(command, r, 0); } catch (e) {
+    return runRefusal(`a shell command that cannot be read for its redirects and command substitution is refused (${e?.message ?? e})`);
+  }
+  if (r.tooMuch) return runRefusal('a shell command this long, or that carries this many shell lines, or nests them this deep, cannot be read for its redirects in time, so it is refused. Run each command on its own');
+  if (r.tooComplex) return runRefusal('a shell command too complex to read for its redirects and command substitution is refused');
+  if (r.subs) return runRefusal('a shell command with command substitution (`$( … )` or a backtick, outside single quotes) is refused, because what it runs is not known until it runs. Run each command on its own, with plain words');
+  if (problems.length) return runRefusal(`a shell command is refused: ${problems[0]}`);
+  if (!r.targets.size) return null;
+  let top = null;
+  const topOut = runner('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
+  if (topOut.ok && topOut.stdout && path.isAbsolute(topOut.stdout.trim())) {
+    top = topOut.stdout.trim();
+    try { top = fs.realpathSync(top); } catch { /* as git gave it */ }
+  }
+  let product = ctx?.product ?? null;
+  try { if (product) product = fs.realpathSync(product); } catch { /* as found */ }
+  for (const t of r.targets) {
+    const shown = `\`${String(t).slice(0, 120)}\``;
+    if (!top) return runRefusal(`a shell redirect to ${shown} is refused: the command does not run in a git worktree, so where the file lands cannot be checked`);
+    if (typeof ctx?.repo !== 'string' || ctx.repo === 'Product' || top === product) return runRefusal(`a shell redirect to ${shown} is refused: the command runs in the Product or in a folder that is not a registered repo's worktree`);
+    if (/[$`]/.test(t)) return runRefusal(`a shell redirect to ${shown} is refused: the target is built when the command runs, so where it lands cannot be checked`);
+    if (t.startsWith('~')) return runRefusal(`a shell redirect to ${shown} is refused: \`~\` is a home folder, outside the worktree`);
+    if ([...t].some(oddChar)) return runRefusal(`a shell redirect to ${shown} is refused: a control character or an unusual space in the target makes where it lands unknown`);
+    if (t.startsWith('=')) return runRefusal(`a shell redirect to ${shown} is refused: to zsh, \`=name\` is the program of that name on PATH`);
+    if (/[*?[\]{}]/.test(t)) return runRefusal(`a shell redirect to ${shown} is refused: a glob or a brace in the target makes where it lands unknown`);
+    if (r.link) return runRefusal(`a shell redirect to ${shown} is refused: the command may make a link (\`ln\`), so where the file lands cannot be checked`);
+    if (r.cd && !path.isAbsolute(t)) return runRefusal(`a shell redirect to ${shown} is refused: the command may change folder (\`cd\`, \`env -C\`, \`find -exec\`, \`.\` or \`source\`), so where a relative target lands cannot be checked`);
+    const abs = realTarget(t, cwd);
+    if (abs === null) return runRefusal(`a shell redirect to ${shown}, through a link that cannot be followed, is refused`);
+    const rel = path.relative(top, abs);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return runRefusal(`a shell redirect to ${shown} is refused: it writes outside the worktree. Write only to files inside the worktree, or to /dev/null`);
+  }
+  return null;
 }
 
 // EP-autopilot-S07 (R9, architecture D3), EP-autopilot-run-S02 (R1): whether this hook judges a command inside an
