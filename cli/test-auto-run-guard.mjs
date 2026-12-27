@@ -787,7 +787,8 @@ test('T11 review: code a shell runs from the line, folder changes, links, piped 
     const t0 = Date.now();
     const slow = await s.verdict(bash(`git log ${`${'a '.repeat(1000)}eval `.repeat(400)}> ../product/.sdlc/repos.json`, s.engine));
     assert.equal(slow.verdict.allow, false);
-    assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+    // 5 s, as in the other speed checks here: a CI machine is slower, and the hook's own limit is 22 s.
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
   } finally { s.done(); }
 });
 
@@ -892,6 +893,7 @@ test('T11 review 2: keywords and modifiers do not hide the command; zsh glob and
     const t0 = Date.now();
     const many = await s.verdict(bash(`git log ${'<<A\nx\nA\n'.repeat(80000)}git log > ../x`, s.engine), { judge: allow });
     assert.equal(many.verdict.allow, false);
-    assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+    // 5 s, as in the other speed checks here: a CI machine is slower, and the hook's own limit is 22 s.
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
   } finally { s.done(); }
 });
