@@ -897,3 +897,258 @@ test('T11 review 2: keywords and modifiers do not hide the command; zsh glob and
     assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
   } finally { s.done(); }
 });
+
+// ---- Owner decision 37 (EP-autopilot-run-S07, T12): the run's own worktree, beside its repo -------------------
+
+// A story worktree of `engine` beside it (`engine--EP-x-S02`), a plain git worktree, with the workspace file in the
+// sandbox folder unless `workspace` is false. Calls are judged with the worktree as the hook's root.
+function worktreeSandbox({ workspace = true } = {}) {
+  const s = runSandbox();
+  const wt = path.join(s.T, 'engine--EP-x-S02');
+  g(s.engine, 'worktree', 'add', '-q', '-b', 'feat/x', wt);
+  const wsFile = path.join(s.T, '.yad-workspace.json');
+  if (workspace) fs.writeFileSync(wsFile, JSON.stringify({ version: 1, product: 'product' }));
+  const inWt = (command, cwd = wt, root = wt) => H.runCallVerdict(bash(command, cwd), { root, env: RUN, home: s.home });
+  return { ...s, wt, wsFile, inWt };
+}
+
+test('T12: a story worktree beside its repo is that repo\'s worktree in a run, with no origin and with one that does not match', async () => {
+  const s = worktreeSandbox();
+  try {
+    const check = async (label) => {
+      const ok = await s.inWt('git log -1 > x.txt');
+      assert.equal(ok.verdict.allow, true, `${label}: ${ok.verdict.message}`);
+      assert.equal(ok.ctx.repo, 'engine', label);
+      assert.equal(ok.ctx.branch, 'feat/x', label);
+      assert.equal(ok.ctx.defaultBranch, 'main', label);
+      assert.equal((await s.inWt('git log -1 > sub/x.txt')).verdict.allow, true, label);
+      for (const c of ['git log -1 > ../x.txt', 'git log -1 > ../engine/x', `git log -1 > ${path.join(s.engine, 'x')}`, 'git log -1 > ../product/x', `git log -1 > ${path.join(s.product, '.sdlc', 'x')}`]) {
+        const no = await s.inWt(c);
+        assert.equal(no.verdict.allow, false, `${label}: ${c}`);
+        assert.match(no.verdict.message, /outside the worktree/, `${label}: ${c}`);
+      }
+    };
+    await check('no origin');
+    g(s.wt, 'remote', 'add', 'origin', 'https://example.invalid/someone/elsewhere.git');
+    fs.writeFileSync(path.join(s.product, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'engine', path: '../engine', default_branch: 'main', git_url: 'https://example.invalid/team/engine.git' }] }));
+    await check('an origin that does not match');
+    // Outside a run nothing is read.
+    assert.equal(H.guardRunContext(s.wt, s.wt, {}), null);
+  } finally { s.done(); }
+});
+
+test('T12: a worktree whose Product cannot be found stays refused: no workspace file, a linked one, an unreadable one', async () => {
+  const s = worktreeSandbox({ workspace: false });
+  try {
+    const refusedAsStopped = async (label) => {
+      const r = await s.inWt('git log -1 > x.txt');
+      assert.equal(r.verdict.allow, false, label);
+      assert.match(r.verdict.message, /no Product was found/, label);
+      assert.equal(r.ctx.repo, null, label);
+      assert.equal(r.ctx.productFound, false, label);
+      assert.equal((await s.inWt('git status')).verdict.allow, false, label);
+    };
+    await refusedAsStopped('no workspace file');
+    const realFile = path.join(s.T, 'ws-real.json');
+    fs.writeFileSync(realFile, JSON.stringify({ version: 1, product: 'product' }));
+    fs.symlinkSync(realFile, s.wsFile);
+    await refusedAsStopped('a workspace file that is a link');
+    fs.rmSync(s.wsFile);
+    fs.writeFileSync(s.wsFile, '{ not json');
+    await refusedAsStopped('a workspace file that cannot be read as JSON');
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      fs.writeFileSync(s.wsFile, JSON.stringify({ version: 1, product: 'product' }));
+      fs.chmodSync(s.wsFile, 0);
+      try { await refusedAsStopped('a workspace file that cannot be read'); } finally { fs.chmodSync(s.wsFile, 0o644); }
+    }
+  } finally { s.done(); }
+});
+
+test('T12: the repo the workspace file leads to counts only for a name the registry holds, and only in the run\'s own root', async () => {
+  const s = worktreeSandbox();
+  try {
+    // The repo through the workspace file is the main Product's `engine`; this epic's Product worktree, whose
+    // registry the guard reads, does not hold it, so the name is ignored and the redirect is refused.
+    const pwt = path.join(s.T, 'product--EP-x');
+    g(s.product, 'worktree', 'add', '-q', '-b', 'epic/x', pwt);
+    const gitDirOf = (top) => path.resolve(top, fs.readFileSync(path.join(top, '.git'), 'utf8').match(/^gitdir:\s*(.+?)\s*$/m)[1]);
+    fs.writeFileSync(path.join(gitDirOf(pwt), 'yad-worktree.json'), JSON.stringify({ epic: 'EP-x', repo: null }));
+    fs.writeFileSync(path.join(gitDirOf(s.wt), 'yad-worktree.json'), JSON.stringify({ epic: 'EP-x', story: 'EP-x-S02', repo: 'engine' }));
+    fs.mkdirSync(path.join(pwt, '.sdlc'));
+    fs.writeFileSync(path.join(pwt, '.sdlc', 'product.json'), JSON.stringify({ platform: 'github' }));
+    fs.writeFileSync(path.join(pwt, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'web', path: '../web' }] }));
+    const unknown = await s.inWt('git log -1 > x.txt');
+    assert.equal(unknown.ctx.product, pwt, 'the epic\'s Product worktree');
+    assert.equal(unknown.ctx.repo, null);
+    assert.equal(unknown.verdict.allow, false);
+    assert.match(unknown.verdict.message, /not a registered repo's worktree/);
+    fs.rmSync(path.join(gitDirOf(pwt), 'yad-worktree.json'));
+    fs.rmSync(path.join(gitDirOf(s.wt), 'yad-worktree.json'));
+    assert.equal((await s.inWt('git log -1 > x.txt')).ctx.repo, 'engine', 'the control: the main Product holds it');
+    // A call that runs in another git folder, not in the run's root, is not that repo's.
+    const other = path.join(s.T, 'other');
+    fs.mkdirSync(other);
+    g(other, 'init', '-q');
+    const away = await s.inWt('git log -1 > x.txt', other);
+    assert.equal(away.ctx.repo, null);
+    assert.equal(away.verdict.allow, false);
+    // …nor one whose folder is a link inside the root that leads to it (compared by real path).
+    fs.symlinkSync(other, path.join(s.wt, 'lnk'));
+    const linked = await s.inWt('git log -1 > x.txt', path.join(s.wt, 'lnk'));
+    assert.equal(linked.ctx.repo, null);
+    assert.equal(linked.verdict.allow, false);
+    // The root given through a link to the worktree is still the worktree.
+    const alias = path.join(s.T, 'alias');
+    fs.symlinkSync(s.wt, alias);
+    const viaAlias = await s.inWt('git log -1 > x.txt', s.wt, alias);
+    assert.equal(viaAlias.ctx.repo, 'engine');
+    assert.equal(viaAlias.verdict.allow, true, viaAlias.verdict.message);
+  } finally { s.done(); }
+});
+
+test('T12: git\'s top folder for the call must be in the run\'s root; a nested .git file cannot move it outside', async () => {
+  const s = worktreeSandbox();
+  try {
+    const outside = path.join(s.T, 'outside');
+    fs.mkdirSync(outside);
+    // A git folder in the worktree whose `core.worktree` is outside it, and a `.git` file in `sub` naming it.
+    const fake = path.join(s.wt, 'fake');
+    for (const d of ['objects', 'refs']) fs.mkdirSync(path.join(fake, d), { recursive: true });
+    fs.writeFileSync(path.join(fake, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(fake, 'config'), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = ${outside}\n`);
+    const sub = path.join(s.wt, 'sub');
+    fs.mkdirSync(sub);
+    // The control first: a plain folder inside the worktree.
+    const plain = await s.inWt('git log -1 > x.txt', sub);
+    assert.equal(plain.ctx.repo, 'engine');
+    assert.equal(plain.verdict.allow, true, plain.verdict.message);
+    fs.writeFileSync(path.join(sub, '.git'), 'gitdir: ../fake\n');
+    assert.equal(fs.realpathSync(g(sub, 'rev-parse', '--show-toplevel')), fs.realpathSync(outside), 'git\'s top is moved outside');
+    for (const c of [`git log -1 > ${path.join(outside, 'pwn')}`, 'git log -1 > ../../outside/pwn', 'git log -1 > x.txt']) {
+      const r = await s.inWt(c, sub);
+      assert.equal(r.ctx.repo, null, c);
+      assert.equal(r.verdict.allow, false, c);
+    }
+  } finally { s.done(); }
+});
+
+test('T12: a registry entry named Product, led to by the workspace file, gives no repo', async () => {
+  const s = worktreeSandbox();
+  try {
+    fs.writeFileSync(path.join(s.product, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'Product', path: '../engine', default_branch: 'main' }] }));
+    const r = await s.inWt('git log -1 > x.txt');
+    assert.equal(r.ctx.productFound, true);
+    assert.equal(r.ctx.repo, null);
+    assert.equal(r.verdict.allow, false);
+  } finally { s.done(); }
+});
+
+test('T12: only the workspace file leads to the repo; a worktree kept inside the Product\'s folder is judged as before', async () => {
+  const s = runSandbox();
+  try {
+    const inner = path.join(s.product, 'engine-wt');
+    g(s.engine, 'worktree', 'add', '-q', '-b', 'feat/inner', inner);
+    const r = await H.runCallVerdict(bash('git log -1 > x.txt', inner), { root: inner, env: RUN, home: s.home });
+    assert.equal(r.ctx.repo, 'Product');
+    assert.equal(r.verdict.allow, false);
+    assert.match(r.verdict.message, /not a registered repo's worktree/);
+  } finally { s.done(); }
+});
+
+test('T12: the real hook, with the story worktree as its project folder, allows a redirect inside it and refuses one outside', () => {
+  const s = worktreeSandbox();
+  try {
+    const at = (command) => hook(s, bash(command, s.wt), { env: { ...RUN, CLAUDE_PROJECT_DIR: s.wt }, format: 'exit', cwd: s.wt });
+    const ok = at('git log -1 > x.txt');
+    assert.equal(ok.status, 0, ok.stderr);
+    const no = at('git log -1 > ../x.txt');
+    assert.equal(no.status, 2, no.stderr);
+    assert.match(no.stderr, /outside the worktree/);
+  } finally { s.done(); }
+});
+
+// ---- Owner decision 38 (EP-autopilot-run-S07, T12): a Product file the session writes into its own tree --------
+
+const plant = (dir, file = 'product.json') => {
+  fs.mkdirSync(path.join(dir, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.sdlc', file), JSON.stringify({ platform: 'github' }));
+};
+
+test('T12 (decision 38): with the owner\'s stop set, a Product file written into the run\'s worktree does not hide it', async () => {
+  for (const [file, where] of [['product.json', ''], ['hub.json', ''], ['product.json', 'sub'], ['hub.json', 'sub/deep']]) {
+    const s = worktreeSandbox();
+    try {
+      const at = path.join(s.wt, where);
+      fs.mkdirSync(at, { recursive: true });
+      plant(at, file);
+      fs.writeFileSync(s.stopFile, JSON.stringify({ reason: 'owner', date: '2026-12-27' }));
+      const label = `${file} in ${where || 'the worktree'}`;
+      // The run root the worktree, a nested folder holding the file, and a folder below the worktree's top.
+      const below = path.join(s.wt, 'nested');
+      fs.mkdirSync(below, { recursive: true });
+      for (const root of [s.wt, at, below]) {
+        const r = await s.inWt('git status', at, root);
+        assert.equal(r.verdict.allow, false, `${label}, root ${root}`);
+        assert.match(r.verdict.message, /Autopilot is stopped/, label);
+        assert.equal(r.ctx.product, s.product, label);
+      }
+      // The real hook too: exit 2.
+      const h = hook(s, bash('git status', s.wt), { env: { ...RUN, CLAUDE_PROJECT_DIR: s.wt }, format: 'exit', cwd: s.wt });
+      assert.equal(h.status, 2, h.stderr);
+      assert.match(h.stderr, /Autopilot is stopped/);
+      // The committed kill switch of the real Product, with the planted file's own switched off.
+      fs.rmSync(s.stopFile);
+      fs.writeFileSync(path.join(s.product, '.sdlc', 'automation.json'), JSON.stringify({ kill: { on: true, reason: 'kill', date: '2026-12-27' } }));
+      fs.writeFileSync(path.join(at, '.sdlc', 'automation.json'), JSON.stringify({ kill: { on: false } }));
+      assert.equal((await s.inWt('git status', at)).verdict.allow, false, `${label}: the kill switch`);
+    } finally { s.done(); }
+  }
+});
+
+test('T12 (decision 38): without the stop, the call is judged against the real Product, as its repo', async () => {
+  const s = worktreeSandbox();
+  try {
+    plant(s.wt);
+    const r = await s.inWt('git status');
+    assert.equal(r.verdict.allow, true, r.verdict.message);
+    assert.equal(r.ctx.product, s.product);
+    assert.equal(r.ctx.repo, 'engine');
+    assert.equal((await s.inWt('git log -1 > x.txt')).verdict.allow, true);
+    // Outside a run, findProduct's answer is unchanged: the planted folder is a Product to it.
+    const { findProduct } = await import('./find-product.mjs');
+    assert.equal(findProduct(s.wt).root, s.wt);
+    assert.equal(H.guardRunContext(s.wt, s.wt, {}), null);
+  } finally { s.done(); }
+});
+
+test('T12 (decision 38): with no Product above that claims the tree, a planted one gives none, and a real Product still works', async () => {
+  const s = worktreeSandbox({ workspace: false });
+  try {
+    // A linked worktree of a repo that is not a Product.
+    plant(s.wt);
+    const r = await s.inWt('git status');
+    assert.equal(r.verdict.allow, false);
+    assert.match(r.verdict.message, /no Product was found/);
+    assert.equal(r.ctx.productFound, false);
+    // A folder that is not in git at all.
+    const loose = path.join(s.T, 'loose');
+    plant(loose);
+    const l = await H.runCallVerdict(bash('git status', loose), { root: loose, env: RUN, home: s.home });
+    assert.equal(l.verdict.allow, false);
+    assert.match(l.verdict.message, /no Product was found/);
+    // The real Product as the run root: found, and its stop is read.
+    const ok = await s.verdict(bash('git status', s.engine));
+    assert.equal(ok.verdict.allow, true, ok.verdict.message);
+    assert.equal(ok.ctx.product, s.product);
+    // A worktree of the Product itself is a Product.
+    const pwt = path.join(s.T, 'product--EP-x');
+    g(s.product, 'worktree', 'add', '-q', '-b', 'epic/x', pwt);
+    plant(pwt);
+    const p = await H.runCallVerdict(bash('git status', pwt), { root: pwt, env: RUN, home: s.home });
+    assert.equal(p.ctx.product, pwt);
+    assert.equal(p.verdict.allow, true, p.verdict.message);
+    fs.writeFileSync(s.stopFile, JSON.stringify({ reason: 'owner', date: '2026-12-27' }));
+    assert.equal((await s.verdict(bash('git status', s.engine))).verdict.allow, false);
+    assert.equal((await H.runCallVerdict(bash('git status', pwt), { root: pwt, env: RUN, home: s.home })).verdict.allow, false, 'the stop file is shared');
+  } finally { s.done(); }
+});
