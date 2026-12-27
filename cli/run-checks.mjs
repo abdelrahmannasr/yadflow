@@ -46,6 +46,24 @@ import { rangeTasks, groupWarnings } from './build.mjs';
 const GITLAB_DESCRIPTION_CUT = 2700;
 const PRODUCT_GATES = new Set(['contract-check', 'lineage-check', 'epic-open', 'reconcile-debt']);
 
+// EP-autopilot-run-S07 (R6a): the code repo gates that run a script, in the order `runChecks` runs them. One list:
+// `runChecks` adds each gate's arguments, and an Autopilot writer session may run each installed script without
+// asking (`cli/auto/session-allow.mjs`). verified-commits is checked with git here, so it runs no script.
+export const CODE_GATES = Object.freeze([
+  { name: 'spec-link', script: 'spec-link.sh' },
+  { name: 'commit-message', script: 'commit-message.sh' },
+  { name: 'pr-title', script: 'pr-title.sh' },
+  { name: 'pr-template', script: 'pr-template.sh' },
+  { name: 'risk-map', script: 'risk-map-check.sh' },
+  { name: 'install-deps', script: 'install-deps.sh' },
+  { name: 'build/test/lint', script: 'build-test-lint.sh' },
+  { name: 'contract-check', script: 'contract-check.sh' },
+  { name: 'lineage-check', script: 'lineage-check.sh' },
+  { name: 'epic-open', script: 'epic-open.sh' },
+  { name: 'reconcile-debt', script: 'reconcile-debt-check.sh' },
+  { name: 'backfill', script: 'backfill-check.sh' },
+].map((g) => Object.freeze(g)));
+
 const git = (cwd, args, opts = {}) => run('git', args, { cwd, ...opts });
 
 // A branch name git accepts, and never one read as an option: a value from a file the PR can shape
@@ -510,6 +528,21 @@ export async function runChecks(dir, opts = {}) {
       ? 'a review branch: pass --title "review: <artifact> (EP-<slug>)" — `yad gate open` writes that title'
       : 'no title: pass --title "<the PR/MR title>" (a branch of one commit uses its subject)';
     const bodyNeeds = bodyFile ? null : 'no description: pass --body <file holding the PR/MR description>';
+    // Each code gate takes the base, except where it says otherwise here.
+    const codeArgs = {
+      'commit-message': { args: ['--profile', profile, base] },
+      'pr-title': { args: ['--profile', profile, title], needs: titleNeeds },
+      'pr-template': { args: ['--profile', profile, bodyFile], needs: bodyNeeds },
+      // The base, as CI passes it: a Unity project skips both, unless its base has a package.json (#496).
+      'install-deps': { build: true },
+      'build/test/lint': { build: true, after: 'install-deps' },
+      backfill: { optional: true },
+    };
+    // verified-commits runs no script; it goes just before backfill, as it always has.
+    const codeGates = CODE_GATES.flatMap((g) => {
+      const gate = { ...g, args: [base], ...codeArgs[g.name] };
+      return g.name === 'backfill' ? [{ name: 'verified-commits', local: true }, gate] : [gate];
+    });
     // The build gates first and the four Product-reading gates together, so the Product copy exists only
     // while they run — in CI the build job never has it.
     const gates = isProduct
@@ -521,22 +554,7 @@ export async function runChecks(dir, opts = {}) {
         { name: 'member-check', script: 'member-check.mjs', node: true, args: [base] },
         { name: 'verified-commits', local: true },
       ]
-      : [
-        { name: 'spec-link', script: 'spec-link.sh', args: [base] },
-        { name: 'commit-message', script: 'commit-message.sh', args: ['--profile', profile, base] },
-        { name: 'pr-title', script: 'pr-title.sh', args: ['--profile', profile, title], needs: titleNeeds },
-        { name: 'pr-template', script: 'pr-template.sh', args: ['--profile', profile, bodyFile], needs: bodyNeeds },
-        { name: 'risk-map', script: 'risk-map-check.sh', args: [base] },
-        // The base, as CI passes it: a Unity project skips both, unless its base has a package.json (#496).
-        { name: 'install-deps', script: 'install-deps.sh', args: [base], build: true },
-        { name: 'build/test/lint', script: 'build-test-lint.sh', args: [base], build: true, after: 'install-deps' },
-        { name: 'contract-check', script: 'contract-check.sh', args: [base] },
-        { name: 'lineage-check', script: 'lineage-check.sh', args: [base] },
-        { name: 'epic-open', script: 'epic-open.sh', args: [base] },
-        { name: 'reconcile-debt', script: 'reconcile-debt-check.sh', args: [base] },
-        { name: 'verified-commits', local: true },
-        { name: 'backfill', script: 'backfill-check.sh', args: [base], optional: true },
-      ];
+      : codeGates;
 
     // Nothing from the shell this runs in may make a gate act as in CI, or read another settings file,
     // platform or git folder. A promotion merge request (#684) is a CI rule, so its variables go too. GITHUB_TOKEN stays: gh reads it to sign in.
