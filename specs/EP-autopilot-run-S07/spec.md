@@ -147,7 +147,9 @@ Words used below.
 
 - **R6 — what a writer may run without asking** (AD5; Owner decisions 5, 6, 7). `allowList(worktree)` answers
   the `--allowedTools` entries, in this order:
-  1. the read and edit tools: `Read`, `Grep`, `Glob`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`;
+  1. the read and edit tools, the file tools in their scoped form (Owner decision 31): `Read(*)`, `Grep`, `Glob`,
+     `Edit(*)`, `Write(*)`, `MultiEdit(*)`, `NotebookEdit(*)`. No bare `Read`, `Edit`, `Write`, `MultiEdit` or
+     `NotebookEdit` is on the list;
   2. read-only git: `Bash(git status *)`, `Bash(git diff *)`, `Bash(git log *)`, `Bash(git show *)`;
   3. one `Bash(bash checks/<script> *)` entry for each script of `CODE_GATES` (R6a) that exists as a plain file
      in `<worktree>/checks/`, in `CODE_GATES` order.
@@ -221,7 +223,7 @@ Words used below.
   2. `timeout` — the runner ended it at its wall time;
   3. `rate-limited` — `parsed.rateLimited`;
   4. `max-budget`, then `max-turns` — from `parsed.kind`;
-  5. `ok` — `parsed.kind` is `ok` and the exit code is 0;
+  5. `ok` — `parsed.kind` is `ok`, the exit code is 0, and `parsed.read` is `true` (Owner decision 34);
   6. `error` — anything else.
 
 ### The process group (`cli/auto/session-proc.mjs`, new)
@@ -490,6 +492,40 @@ takes its recommended option.
       budget. **Recommended.**
     - (b) The session's cap (budget × multiple). Safer for the ceiling, but not the contract's words.
 
+### Owner decisions added during the build
+
+The task reviews found four more choices. The owner took the recommended option of each on 2026-12-27.
+
+31. **How the allow-list names the file tools** (R6; found in the T04 review). Claude Code's permission docs: "With
+    an `Edit(*)`, `Write(*)`, or `NotebookEdit(*)` allow rule, you pre-approve the tool only in the working
+    directories. To pre-approve paths outside them too, write the bare name." Its check of a shell redirect
+    (`> file`) uses the `Edit` rules. So a bare `Edit` would let `git log --format=… > ../product/.sdlc/repos.json`
+    write outside the worktree with no prompt, and `dontAsk` would not refuse it.
+    - (a) The scoped form: `Read(*)`, `Edit(*)`, `Write(*)`, `MultiEdit(*)`, `NotebookEdit(*)`. A write or a redirect
+      outside the working folders needs a prompt, which `dontAsk` refuses. T10 proves it. **Recommended.**
+    - (b) The bare names, as R6 first said, with the guard as the only wall.
+32. **The guard's gaps inside a run** (found in the T04 review, by a probe of `runCallVerdict` with the run marker
+    set). The guard allows a shell redirect whose target is outside the worktree (`git log > ../out`,
+    `git diff >> ~/.zshrc`), and command substitution (`git diff $(curl -s …)`, a backtick).
+    - (a) A new task, T11: inside a run, the guard refuses both. It is a second wall beside Claude Code's own.
+      **Recommended.**
+    - (b) A defect epic later, before any real run.
+    - (c) Rely on Claude Code alone.
+33. **The gate scripts run code the session can edit** (found in the T04 review). `build-test-lint.sh` runs the
+    repo's `package.json` scripts, and `install-deps.sh` runs the package install. The session can edit
+    `package.json`, the lockfile and the code they run, so a gate rule is a path to any shell command and to the
+    network. The clean environment (R7) makes a push as the owner fail; nothing limits the network.
+    - (a) Record it as a gap kept on purpose (in `session-allow.mjs` and here), ask the owner for an architecture
+      risk row through a change, and plan a later story that limits the session's network (for example Claude
+      Code's sandbox) before any real run. **Recommended.**
+    - (b) Limit the network in S07.
+    - (c) Record it only.
+34. **A stream that is not fully read** (R8a; found in the T06 build and review). A valid success `result`, then a
+    broken last line, with exit code 0, gave `ok`.
+    - (a) `ok` also needs `parsed.read === true`; otherwise `error`, so the run stops at that step. The cost is the
+      budget either way (Owner decision 30). **Recommended.**
+    - (b) `ok`, as R8a first said.
+
 ### Mismatches found between the inputs
 
 | # | What | Where | Taken up in |
@@ -575,6 +611,7 @@ and PR. So:
 | T08 | 1 | `cli/auto/session-review.mjs` (new), `cli/test-auto-session/review.mjs` (new) |
 | T09 | 2 | `cli/auto/session.mjs` (new), `cli/test-auto-session/run.mjs` (new) |
 | T10 | 3 | `cli/auto/tested-versions.json` (new), `cli/test-auto-integrity.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
+| T11 | 2 | `cli/hook.mjs`, `cli/test-auto-run-guard.mjs` |
 
 No existing test changes on purpose. The `test-run-checks.mjs` tests must pass unchanged after T04, and the
 `test-auto-integrity.mjs` tests unchanged after T10 (T10 only adds one).
@@ -947,6 +984,27 @@ engine checkout; `$T` is a new temp folder.
 - the new test in `cli/test-auto-integrity.mjs`: `readTestedVersions()` on the shipped file gives a list with
   each version as `x.y.z`, and the file has exactly the keys `claude-code` and `codex`;
 - the whole suite passes.
+
+The manual check also shows, with the real `claude -p` and the R6 list (Owner decisions 31 and 32): an `Edit` of
+a file outside the worktree and `git log > <a path outside the worktree>` are refused, and no file is written;
+`git diff $(id)` is refused.
+
+## T11 — the guard refuses redirects out of the worktree and command substitution, inside a run
+**Files:**
+- `cli/hook.mjs`
+- `cli/test-auto-run-guard.mjs`
+
+**Covers:** Owner decision 32. Wave 2; needs T01. It shares no file with T09.
+
+**Done when:** inside a run (the run marker set), the guard's verdict for a Bash call:
+- refuses a command with an output redirect (`>`, `>>`, `>|`, `&>`, `2>` and the like) whose target is not
+  inside the worktree: an absolute path elsewhere, a `../` path that leaves it, `~`, or a target it cannot
+  resolve. A redirect to `/dev/null`, or to a path inside the worktree, is still judged as today;
+- refuses a command that holds command substitution: `$( … )` or a backtick, outside single quotes;
+- outside a run, nothing changes: the existing guard tests pass unchanged;
+- tests feed `runCallVerdict` each refused form, and a passing control for each (the same command with no
+  redirect, or a redirect into the worktree, or the characters inside single quotes);
+- the whole suite and lint pass.
 <!-- /yad:tasks -->
 
 ## Manual check record
