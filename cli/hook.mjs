@@ -36,7 +36,8 @@ import { payloadCommand, isCursorPayload, JUDGE_BUDGET_MS, isAutopilotTokenPath,
 import { STOP_FILE, stopState } from './auto/lock.mjs';
 import { isSecretFile, pathRules, ruleById } from './auto/stops.mjs';
 import { goalIdOk, runIdOk } from './auto/record.mjs';
-import { findProduct } from './find-product.mjs';
+import { findProduct, gitTopOf, hasProduct, readWorkspace, registeredRepoHolding, codeWorktreeOf, linkedRepoWorktreeOf, epicProductWorktree, WORKSPACE_FILE } from './find-product.mjs';
+import { linkedGitDir, commonDirOf } from './worktree-record.mjs';
 
 // The CI-owned files, exactly as `templates/checks/ledger-guard.sh` lists them. NOT `contract-lock.json`
 // (artifact-side: the architect commits it with the architecture) and NOT `change.json` — both are a
@@ -1197,15 +1198,95 @@ export function guardRunFor(_command, _root, env = process.env) {
 // the hook's OWN environment, R1 above). `productFound` says whether a Product was found from the project folder;
 // with none, `goalId` is null, so no stop record is ever written into the worktree. From the marker `<goal-id>/<run-id>`:
 // the goal and run ids, each checked (a bad marker still applies the rules, and writes no record). The repo is the
-// registered repo the command runs in (by its path, then by its `origin` URL), or `Product`; its branch, whether the
+// registered repo the command runs in (by its path, then by its `origin` URL), or `Product`. First (Owner decision
+// 37, EP-autopilot-run-S07 T12): a story worktree sits beside its repo (`<repo>--<story>`), so neither match finds
+// it; the repo the workspace file leads `findProduct` to for the run's own root is used, but only when the call
+// runs in that root (both by real path) and the registry read here holds that repo's name. Its branch, whether the
 // branch is pushed (an upstream, or a remote-tracking branch of the same name; null when git cannot tell) and its
 // default branch, from git and the registry; and `defaultBranches`, every registered repo's default branch and the
 // Product's (`main` when one is not set, or when its file cannot be read), for S2. Local git reads only: no network.
 const normUrl = (u) => String(u ?? '').trim().toLowerCase().replace(/\.git$/, '').replace(/\/+$/, '').replace(/^(?:https?:\/\/|ssh:\/\/)?(?:[^@/]+@)?/, '').replace(/:(?!\d)/, '/');
+// Owner decision 38 (EP-autopilot-run-S07, T12): inside a run, the Product. The session can write
+// `.sdlc/product.json` (or `hub.json`) into its own worktree, and `findProduct` stops at the first folder holding
+// one, so the worktree would be the Product and its own stop file and kill switch would be read: the owner's stop
+// ignored. A Product found inside the run root's own git tree (its top folder, by real path, or the root itself)
+// is kept only when nothing says otherwise: it is ignored when a Product above claims that tree as a registered
+// repo or its worktree (that Product is used), when the tree is a linked worktree whose main checkout is not a
+// Product, or when the tree is not in git at all. Then, with no Product above that claims it, none is found and
+// every call is refused as stopped. Left open: a main checkout with a Product file and nothing above is what a
+// real Product looks like. → findProduct's answer, the one above, or null.
+const realOf = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
+const inDir = (p, dir) => p === dir || p.startsWith(`${dir}${path.sep}`);
+export function runProduct(root) {
+  let fp;
+  try { fp = findProduct(root); } catch { return null; }
+  if (!fp?.root) return fp;
+  const rootAt = realOf(root);
+  const productAt = realOf(fp.root);
+  if (!rootAt || !productAt) return null;
+  const top = gitTopOf(rootAt);
+  const topAt = top ? realOf(top) : null;
+  const tree = topAt ?? rootAt;
+  if (!inDir(productAt, tree)) return fp;
+  if (!topAt) return null;
+  const above = productClaiming(tree);
+  if (above) return above;
+  const gitDir = linkedGitDir(topAt);
+  if (gitDir) {
+    const common = commonDirOf(gitDir);
+    if (!common || path.basename(common) !== '.git' || !hasProduct(path.dirname(common))) return null;
+  }
+  return fp;
+}
+// The Product above `tree` that claims it (a registered repo, or a worktree of one), found as `findProduct` finds
+// it from `tree` (the same walk, from the folder above): a Product folder, or a usable workspace file. Else null.
+function productClaiming(tree) {
+  const shared = new Set([os.homedir(), os.tmpdir()].map(realOf).filter(Boolean));
+  for (let d = path.dirname(tree); ; d = path.dirname(d)) {
+    if (hasProduct(d)) {
+      const repo = registeredRepoHolding(d, tree) ?? (codeWorktreeOf(d, tree) || linkedRepoWorktreeOf(d, tree))?.meta ?? null;
+      return repo ? { root: d, via: 'above', repo } : null;
+    }
+    if (fs.existsSync(path.join(d, WORKSPACE_FILE))) {
+      const at = realOf(d);
+      if (!at || gitTopOf(d) || shared.has(at) || path.dirname(at) === at) return null;
+      const ws = readWorkspace(d);
+      if (ws.problem) return null;
+      const repo = registeredRepoHolding(ws.product, tree);
+      if (repo) return { root: ws.product, via: 'workspace', workspace: d, repo };
+      const wt = codeWorktreeOf(ws.product, tree);
+      if (wt) return { root: epicProductWorktree(ws.product, wt.epic) ?? ws.product, via: 'workspace', workspace: d, repo: wt.meta };
+      const plain = linkedRepoWorktreeOf(ws.product, tree);
+      return plain ? { root: ws.product, via: 'workspace', workspace: d, repo: plain.meta } : null;
+    }
+    if (path.dirname(d) === d) return null;
+  }
+}
+// The registry entry for the run's own worktree, from `findProduct(root)` through the workspace file; else null.
+// Fails closed: no workspace file (or one `findProduct` would not read: a link, unreadable), a name the registry
+// does not hold, or a call outside the root gives null, and the matches by path and `origin` URL decide. git's top
+// folder for the call must be in the root too: a nested `.git` file can name a git folder whose `core.worktree` is
+// outside it, and the redirect check judges targets against that top. All by real path, as the disk spells it.
+function runRootEntry(fp, entries, root, here, runner) {
+  if (fp?.via !== 'workspace' || typeof fp.repo?.name !== 'string' || !fp.repo.name || fp.repo.name === 'Product') return null;
+  const entry = entries.find((e) => e.name === fp.repo.name) ?? null;
+  if (!entry) return null;
+  let top;
+  let at;
+  try { top = fs.realpathSync.native(root); at = fs.realpathSync.native(here); } catch { return null; }
+  const inRoot = (p) => p === top || p.startsWith(`${top}${path.sep}`);
+  if (!inRoot(at)) return null;
+  const shown = runner('git', ['-C', here, 'rev-parse', '--show-toplevel']);
+  if (!shown.ok || !shown.stdout || !path.isAbsolute(shown.stdout.trim())) return null;
+  let gitTop;
+  try { gitTop = fs.realpathSync.native(shown.stdout.trim()); } catch { return null; }
+  return inRoot(gitTop) ? entry : null;
+}
 export function guardRunContext(root, cwd = root, env = process.env, _home = os.homedir(), runner = run) {
   if (!guardRunFor(null, root, env)) return null;
-  let found = null;
-  try { found = findProduct(root)?.root ?? null; } catch { /* no Product */ }
+  let fp = null;
+  try { fp = runProduct(root); } catch { /* no Product */ }
+  const found = fp?.root ?? null;
   const productFound = typeof found === 'string' && found !== '';
   const product = productFound ? found : root;
   const [g, r, ...more] = String(env.YAD_AUTOPILOT_RUN).split('/');
@@ -1215,7 +1296,8 @@ export function guardRunContext(root, cwd = root, env = process.env, _home = os.
   const within = (dir) => here === dir || here.startsWith(`${dir}${path.sep}`);
   const reg = readJSON(path.join(product, PROJECT_FILES.reposRegistry), null);
   const entries = (Array.isArray(reg?.repos) ? reg.repos : []).filter((e) => e && typeof e.name === 'string' && e.name);
-  let entry = entries.find((e) => typeof e.path === 'string' && e.path && within(path.resolve(product, e.path))) ?? null;
+  let entry = runRootEntry(fp, entries, root, here, runner);
+  if (!entry) entry = entries.find((e) => typeof e.path === 'string' && e.path && within(path.resolve(product, e.path))) ?? null;
   const git = (...args) => runner('git', ['-C', here, ...args]);
   if (!entry) {
     const origin = git('remote', 'get-url', 'origin');
