@@ -18,7 +18,7 @@ import { runnerGuard, sessionLimits, sessionSettings, writerArgs } from '../auto
 import { allowList } from '../auto/session-allow.mjs';
 import { groupAlive } from '../auto/session-proc.mjs';
 import { reviewerArgs } from '../auto/session-review.mjs';
-import { VERSION_TIMEOUT_MS, absolutePath, programPath, sessionPath, shorterOf, startReviewer, startWriter, wallOf } from '../auto/session.mjs';
+import { VERSION_TIMEOUT_MS, absolutePath, addOnsOf, programPath, sessionPath, shorterOf, startReviewer, startWriter, wallOf } from '../auto/session.mjs';
 
 const unix = { skip: process.platform === 'win32' && 'process groups and POSIX paths', timeout: 20000 };
 const GIT_ENV = { PATH: process.env.PATH, HOME: os.tmpdir(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull };
@@ -92,9 +92,26 @@ process.stdin.on('end', async () => {
   if (mode === 'child') { const g = spawn('sleep', ['60'], { stdio: 'ignore' }); log({ grand: g.pid }); }
   if (mode === 'hang' || mode === 'child') { setInterval(() => {}, 1000); return; }
   // The saved stream, piped out; with nothing else to wait for, the fake then exits 0.
+  // \`late\`: log SIGINT and SIGTERM and go on; print the stream only once the test writes \`go\`, then never end.
+  if (mode === 'late') {
+    for (const sg of ['SIGINT', 'SIGTERM']) process.on(sg, () => log({ sig: sg }));
+    const wait = setInterval(() => {
+      if (!fs.existsSync(path.join(dir, 'go'))) return;
+      clearInterval(wait);
+      fs.createReadStream(path.join(dir, 'stream.txt')).pipe(process.stdout, { end: false });
+      setInterval(() => {}, 1000);
+    }, 10);
+    return;
+  }
+  // \`big-first\`: one line longer than session-proc.mjs keeps comes first, then the stream, then never end.
+  if (mode === 'big-first') process.stdout.write(Buffer.concat([Buffer.from('{"type":"system","subtype":"init","x":"'), Buffer.alloc(17 * 1024 * 1024, 97), Buffer.from('"}\\n')]));
   const rs = fs.createReadStream(path.join(dir, 'stream.txt'));
   rs.pipe(process.stdout, { end: false });
-  rs.on('end', () => { if (mode === 'big') process.stdout.write(Buffer.concat([Buffer.alloc(17 * 1024 * 1024, 97), Buffer.from('\\n')])); });
+  rs.on('end', () => {
+    if (mode === 'big') process.stdout.write(Buffer.concat([Buffer.alloc(17 * 1024 * 1024, 97), Buffer.from('\\n')]));
+    // \`stream-hang\`: print the stream, then never end, so only the runner can end it.
+    if (mode === 'stream-hang' || mode === 'big-first') { log({ printed: true }); setInterval(() => {}, 1000); }
+  });
 });
 `;
 
@@ -726,5 +743,214 @@ test('decision 36: an absolute PATH entry inside a repo or the worktree (or a li
   assert.equal(cpath.includes(productBin), false);
   assert.equal(cpath[0], s.bin);
   assert.equal(sessionPath(['/no/such/dir', s.bin].join(path.delimiter), []), s.bin, 'an entry that cannot be read is dropped');
+  await allGone(s);
+});
+
+// ---- T14 (Owner decision 39): a session that loads an add-on is ended ------------------------------------------
+
+// The init event Claude Code 2.1.358 printed in T10 step 2: seven built-in plug-ins, and Orca's outside one.
+const BUILTIN_PLUGINS = ['agents-md', 'telemetry', 'privacy', 'plugin-authoring', 'flag-gate', 'flag', 'verbs']
+  .map((n) => ({ name: `cc-plugin-${n}`, path: 'builtin', source: `cc-plugin-${n}@builtin` }));
+const ORCA = { name: 'orca-agent-view', path: '/Users/someone/orca-agent-view', source: 'orca-agent-view@inline', version: '0.2.0' };
+const initWith = (o) => JSON.stringify({ ...INIT, plugins: BUILTIN_PLUGINS, mcp_servers: [], ...o });
+const TOOL_USE = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: { command: 'git status' } }] } });
+
+test('T14: an outside plug-in or another tool server ends the session at once; no later line is read', unix, async (t) => {
+  const s = world(t);
+  const cases = [
+    [{ plugins: [...BUILTIN_PLUGINS, ORCA] }, /the plug-in orca-agent-view \(\/Users\/someone\/orca-agent-view\)/],
+    [{ mcp_servers: [{ name: 'claude-artifacts', status: 'connected' }, { name: 'github', status: 'connected' }] }, /the tool server github/],
+  ];
+  for (const [o, why] of cases) {
+    // The init, then a tool use and a result that would read as ok: none of them may be acted on.
+    s.stream(`${initWith(o)}\n${TOOL_USE}\n${JSON.stringify(RESULT)}\n`);
+    const lines = [];
+    const at = Date.now();
+    const r = await s.writer({ env: s.env({ FAKE_MODE: 'stream-hang' }), onLine: (l) => lines.push(l) });
+    assert.equal(r.ok, true, r.why);
+    assert.ok(Date.now() - at < 5000, `ended in ${Date.now() - at} ms, not at the wall time`);
+    assert.equal(r.result, 'error');
+    assert.match(r.addOnWhy, /not built in/);
+    assert.match(r.addOnWhy, why);
+    assert.equal(r.stopBy, 'add-on', 'ended for its add-ons (the way end() ends it)');
+    assert.deepEqual(lines, [], 'no line was handed on, the init line included');
+    assert.equal(r.usage.read, false);
+    assert.equal(r.usage.costMicroUsd, BUDGET.costMicroUsd);
+    assert.equal(r.denied, 0, 'the result line was not read');
+    // The init values are kept on a refusal.
+    assert.equal(r.init.version, '2.1.358');
+    assert.equal(r.init.model, 'claude-x');
+    assert.equal(r.init.sessionId, 's-1');
+    await allGone(s);
+  }
+});
+
+test('T14: the built-in plug-ins and claude-artifacts are allowed and listed in the answer', unix, async (t) => {
+  const s = world(t);
+  s.stream(`${initWith({})}\n${JSON.stringify(RESULT)}\n`);
+  const builtins = await s.writer();
+  assert.equal(builtins.result, 'ok', builtins.addOnWhy);
+  assert.equal(builtins.addOnWhy, null);
+  assert.deepEqual(builtins.addOns, { plugins: BUILTIN_PLUGINS.map(({ name, source }) => ({ name, source })), mcpServers: [] });
+  s.stream(`${initWith({ plugins: [], mcp_servers: [{ name: 'claude-artifacts', status: 'connected' }] })}\n${JSON.stringify(RESULT)}\n`);
+  const artifacts = await s.writer();
+  assert.equal(artifacts.result, 'ok', artifacts.addOnWhy);
+  assert.deepEqual(artifacts.addOns, { plugins: [], mcpServers: ['claude-artifacts'] });
+  // A system event before the init is allowed (a hook's own event).
+  s.stream(`${JSON.stringify({ type: 'system', subtype: 'hook_started' })}\n${initWith({})}\n${JSON.stringify(RESULT)}\n`);
+  assert.equal((await s.writer()).result, 'ok');
+  await allGone(s);
+});
+
+test('T14: a malformed add-on list, an event before the init, or no init at all fails closed', unix, async (t) => {
+  const s = world(t);
+  const hang = [
+    [initWith({ plugins: 'cc-plugin-flag' }), /the plug-in list is not a list/],
+    [initWith({ plugins: [{ name: 'p', path: 'builtin', source: 'p@inline' }] }), /the plug-in p/],
+    [initWith({ plugins: [{ name: 'p', source: 'p@builtin' }] }), /the plug-in p/],
+    [initWith({ plugins: ['cc-plugin-flag'] }), /the plug-in cc-plugin-flag/],
+    [initWith({ mcp_servers: undefined }), /the tool server list is not a list/],
+    [initWith({ mcp_servers: ['claude-artifacts'] }), /the tool server claude-artifacts/],
+    [initWith({ plugins: [{ name: 5, path: 'builtin', source: 'x@builtin' }] }), /the plug-in 5/],
+    [TOOL_USE, /an event of type assistant came before the init event/],
+    ['not json', /not a JSON object/],
+  ];
+  for (const [first, why] of hang) {
+    s.stream(`${first}\n${initWith({})}\n${JSON.stringify(RESULT)}\n`);
+    const r = await s.writer({ env: s.env({ FAKE_MODE: 'stream-hang' }) });
+    assert.equal(r.result, 'error', first);
+    assert.match(r.addOnWhy, why, first);
+    assert.equal(r.stopBy, 'add-on');
+    assert.equal(r.usage.read, false);
+    await allGone(s);
+  }
+  // A result first is an event before the init; a session that prints nothing and exits 0 never said what it
+  // loaded. Both are errors.
+  s.stream(`${JSON.stringify(RESULT)}\n`);
+  const resultFirst = await s.writer();
+  assert.equal(resultFirst.result, 'error');
+  assert.match(resultFirst.addOnWhy, /an event of type result came before the init event/);
+  s.stream('');
+  const none = await s.writer();
+  assert.equal(none.exitCode, 0);
+  assert.equal(none.result, 'error');
+  assert.match(none.addOnWhy, /no init event/);
+  assert.equal(none.usage.read, false);
+  // Stopped or timed out before any line: the runner's own reason stands.
+  const timedOut = await s.writer({ env: s.env({ FAKE_MODE: 'hang' }), wallMs: 300 });
+  assert.equal(timedOut.result, 'timeout');
+  assert.equal(timedOut.addOnWhy, null);
+  await allGone(s);
+});
+
+test('T14: addOnsOf reads only what it owns', () => {
+  assert.deepEqual(addOnsOf(null).refused, ['the plug-in list is not a list', 'the tool server list is not a list']);
+  const a = addOnsOf({ plugins: [ORCA, BUILTIN_PLUGINS[0]], mcp_servers: [{ name: 'x\u001b[31m' }] });
+  assert.deepEqual(a.plugins, [{ name: 'cc-plugin-agents-md', source: 'cc-plugin-agents-md@builtin' }]);
+  assert.equal(a.refused.length, 2);
+  assert.equal(a.refused.join(' ').includes('\u001b'), false, 'no control character reaches the reason');
+});
+
+test('T14: every init event is judged: a second one with an outside plug-in ends the session', unix, async (t) => {
+  const s = world(t);
+  s.stream(`${initWith({})}\n${initWith({ plugins: [ORCA] })}\n${TOOL_USE}\n${JSON.stringify(RESULT)}\n`);
+  const lines = [];
+  const r = await s.writer({ env: s.env({ FAKE_MODE: 'stream-hang' }), onLine: (l) => lines.push(l) });
+  assert.equal(r.result, 'error');
+  assert.match(r.addOnWhy, /orca-agent-view/);
+  assert.equal(r.stopBy, 'add-on');
+  assert.equal(lines.length, 1, 'only the first, allowed init was handed on');
+  assert.equal(r.init.version, '2.1.358', 'the first init\'s values');
+  assert.equal(r.denied, 0, 'the result after the second init was not read');
+  await allGone(s);
+});
+
+test('T14: claude-artifacts is allowed whatever its status', unix, async (t) => {
+  const s = world(t);
+  s.stream(`${initWith({ mcp_servers: [{ name: 'claude-artifacts', status: 'failed' }] })}\n${JSON.stringify(RESULT)}\n`);
+  const r = await s.writer();
+  assert.equal(r.result, 'ok', r.addOnWhy);
+  assert.deepEqual(r.addOns.mcpServers, ['claude-artifacts']);
+  await allGone(s);
+});
+
+test('T14: an init line too long to keep, then a tool use, is refused by the before-init rule', unix, async (t) => {
+  const s = world(t);
+  s.stream(`${TOOL_USE}\n${initWith({})}\n${JSON.stringify(RESULT)}\n`);
+  const r = await s.writer({ env: s.env({ FAKE_MODE: 'big-first' }) });
+  assert.equal(r.result, 'error');
+  assert.match(r.addOnWhy, /an event of type assistant came before the init event/);
+  assert.equal(r.stopBy, 'add-on');
+  await allGone(s);
+});
+
+test('T14: when the owner\'s stop or the wall time came first, its result stands and the add-on is still recorded', unix, async (t) => {
+  const s = world(t);
+  s.stream(`${initWith({ plugins: [ORCA] })}\n${JSON.stringify(RESULT)}\n`);
+  const go = () => writeFileAtomic(path.join(s.fake, 'go'), 'go', { within: s.T });
+  const ungo = () => rmTree(path.join(s.fake, 'go'), { within: s.T });
+  // The stop file first: startGroup sends SIGTERM (the fake goes on), then the init with an outside plug-in.
+  const p1 = s.writer({ env: s.env({ FAKE_MODE: 'late' }), stopKillMs: 3000 });
+  await waitLog(s, (l) => l.recorded);
+  const stop = stopFilePath(s.product);
+  writeFileAtomic(stop, JSON.stringify({ on: true, reason: 'owner' }), { within: path.dirname(stop) });
+  await waitLog(s, (l) => l.sig === 'SIGTERM');
+  go();
+  const stopped = await p1;
+  assert.equal(stopped.result, 'stopped');
+  assert.equal(stopped.stopBy, 'file');
+  assert.match(stopped.addOnWhy, /orca-agent-view/);
+  assert.equal(stopped.usage.read, false);
+  await allGone(s);
+  rmTree(stop, { within: path.dirname(stop) });
+  ungo();
+  // The wall time first: SIGINT (the fake goes on), then the init with an outside plug-in. The add-on still ends
+  // the group at once (end(): SIGKILL after stopKillMs), not after the wall path's 4 s + 2 s of grace.
+  const before = s.lines().filter((l) => l.sig === 'SIGINT').length;
+  const p2 = s.writer({ env: s.env({ FAKE_MODE: 'late' }), wallMs: 300, intGraceMs: 4000, termGraceMs: 2000 });
+  for (const until = Date.now() + 5000; s.lines().filter((l) => l.sig === 'SIGINT').length <= before; await sleep(20)) {
+    if (Date.now() > until) assert.fail('no SIGINT was seen');
+  }
+  go();
+  const released = Date.now();
+  const timedOut = await p2;
+  assert.ok(Date.now() - released < 4000, `the group took ${Date.now() - released} ms to end after the add-on`);
+  assert.equal(timedOut.result, 'timeout');
+  assert.equal(timedOut.stopBy, null);
+  assert.match(timedOut.addOnWhy, /orca-agent-view/);
+  await allGone(s);
+});
+
+test('T14: a later init\'s allowed entries are listed too, once by name', unix, async (t) => {
+  const s = world(t);
+  const extra = { name: 'cc-plugin-extra', path: 'builtin', source: 'cc-plugin-extra@builtin' };
+  s.stream(`${initWith({})}\n${initWith({ plugins: [BUILTIN_PLUGINS[0], extra], mcp_servers: [{ name: 'claude-artifacts' }] })}\n${JSON.stringify(RESULT)}\n`);
+  const r = await s.writer();
+  assert.equal(r.result, 'ok', r.addOnWhy);
+  assert.deepEqual(r.addOns.plugins.map((x) => x.name), [...BUILTIN_PLUGINS.map((x) => x.name), 'cc-plugin-extra']);
+  assert.deepEqual(r.addOns.mcpServers, ['claude-artifacts']);
+  await allGone(s);
+});
+
+test('T14: a stop file seen at the refusal and removed before startGroup reads it still ends the group at once', unix, async (t) => {
+  const s = world(t);
+  s.stream(`${initWith({ plugins: [ORCA] })}\n${JSON.stringify(RESULT)}\n`);
+  // startGroup reads the stop file only every 5 s here, so only the refusal sees it.
+  const p = s.writer({ env: s.env({ FAKE_MODE: 'late' }), stopPollMs: 5000, wallMs: 8000 });
+  await waitLog(s, (l) => l.recorded);
+  const stop = stopFilePath(s.product);
+  writeFileAtomic(stop, JSON.stringify({ on: true, reason: 'owner' }), { within: path.dirname(stop) });
+  const released = Date.now();
+  writeFileAtomic(path.join(s.fake, 'go'), 'go', { within: s.T });
+  await waitLog(s, (l) => l.sig === 'SIGTERM');
+  rmTree(stop, { within: path.dirname(stop) });
+  // Well before startGroup's first read at 5 s (as a real removal would beat its 250 ms watch).
+  assert.ok(Date.now() - released < 3000, 'the stop file was not removed within 3 s');
+  const r = await p;
+  assert.ok(Date.now() - released < 4000, `the group took ${Date.now() - released} ms to end, not about stopKillMs`);
+  assert.equal(r.result, 'stopped');
+  assert.equal(r.stopBy, 'file');
+  assert.match(r.addOnWhy, /orca-agent-view/);
+  assert.equal(r.usage.read, false);
   await allGone(s);
 });
