@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { rmTree, writeFileAtomic } from '../lib.mjs';
 
 const {
-  cleanEnv, makeEmptyDir, emptyDirOk, runChecksClean, LOGIN_VARS, GUARD_VARS, ENGINE_ROOT, STDERR_TAIL_BYTES,
+  cleanEnv, makeEmptyDir, emptyDirOk, runChecksClean, LOGIN_VARS, GUARD_VARS, CLAUDE_LOGIN_VARS, HOST_KEPT_VARS, ENGINE_ROOT, STDERR_TAIL_BYTES,
 } = await import('../auto/session-env.mjs');
 
 const MARKER = 'G-env-check/R-20261227-0001';
@@ -32,6 +32,7 @@ async function gone(pid, ms = 3000) {
 const REMOVED = ['GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'GLAB_TOKEN', 'SSH_AUTH_SOCK', 'GH_ENTERPRISE_TOKEN',
   'GITHUB_ENTERPRISE_TOKEN', 'CI_JOB_TOKEN', 'SDLC_GATE_TOKEN', 'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'GIT_ASKPASS', 'SSH_ASKPASS',
   'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'YAD_PRODUCT_TOKEN', 'HOMEBREW_GITHUB_API_TOKEN', 'GITHUB_PAT',
+  'CODEX_GITHUB_PERSONAL_ACCESS_TOKEN', 'CODEX_CONNECTORS_TOKEN',
   'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SAFE_MODE', 'YAD_HOOK_DISABLE', 'YAD_NO_PREAPPROVE', 'YAD_BIN'];
 const KEPT = { ANTHROPIC_API_KEY: 'sk-ant-keep', CLAUDE_CODE_OAUTH_TOKEN: 'oauth-keep', CLAUDE_CONFIG_DIR: '/x/claude',
   OPENAI_API_KEY: 'sk-openai-keep', CODEX_API_KEY: 'codex-keep', CODEX_HOME: '/x/codex', HOME: '/x/home', PATH: '/x/bin:/usr/bin',
@@ -54,6 +55,97 @@ test('S07 R7: the Claude and Codex logins, HOME and PATH stay, with their values
     assert.equal(env[k], KEPT[k], k);
   }
   assert.equal(Object.values(env).includes('gh-secret'), false, 'no value of a removed variable is left under another name');
+});
+
+// Owner decisions 39 and 40: what T10's first real session inherited from the Claude Code session (in Orca) it ran
+// in, the further families the T13 review found, and new names of each, which the prefixes drop too.
+const PARENT = {
+  'CLAUDE_CODE_*': ['CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_EXECPATH',
+    'CLAUDE_CODE_FORCE_TERMINAL_IMAGES', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_PLUGIN_DIRS',
+    'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS',
+    'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_TMPDIR', 'CLAUDE_CODE_CERT_STORE',
+    'CLAUDE_CODE_SOME_FUTURE_NAME', 'CLAUDE_CODE_'],
+  'CLAUDE_* (other)': ['CLAUDE_PLUGIN_DATA', 'CLAUDE_PLUGIN_ROOT', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'CLAUDE_ENV_FILE', 'CLAUDE_BG_X',
+    'CLAUDE_BRIDGE_SESSION_ID', 'CLAUDE_RUNNER_X', 'CLAUDE_SSH_X', 'CLAUDE_REMOTE_X', 'CLAUDE_SDK_X', 'CLAUDE_AGENT_SDK_VERSION',
+    'CLAUDE_SESSION_ID', 'CLAUDE_TRUSTED_DEVICE_TOKEN', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CHROME_X', 'CLAUDE_COWORK_X',
+    'CLAUDE_DEV_MODS_DIR', 'CLAUDE_CC_X', 'CLAUDE_JOB_DIR', 'CLAUDE_SKILL_DIR', 'CLAUDE_PROJECT_DIR', 'CLAUDE_CODEX', 'CLAUDE_PIDS', 'CLAUDE_'],
+  'CCR_*': ['CCR_SESSION_ID', 'CCR_SOME_FUTURE_NAME', 'CCR_'],
+  'MCP_*': ['MCP_TIMEOUT', 'MCP_SERVER_URL', 'MCP_'],
+  'CODEX_*': ['CODEX_COMPANION_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_EXEC_SERVER_URL', 'CODEX_SOME_FUTURE_NAME'],
+  'ORCA_*': ['ORCA_AGENT_HOOK_TOKEN', 'ORCA_AGENT_LAUNCH_TOKEN', 'ORCA_WORKTREE_ID', 'ORCA_SOME_FUTURE_NAME'],
+  'VSCODE_*': ['VSCODE_INSPECTOR_OPTIONS', 'VSCODE_GIT_IPC_HANDLE', 'VSCODE_GIT_ASKPASS_NODE', 'VSCODE_GIT_ASKPASS_MAIN', 'VSCODE_IPC_HOOK_CLI'],
+  CLAUDECODE: ['CLAUDECODE'],
+  FORCE_AUTOUPDATE_PLUGINS: ['FORCE_AUTOUPDATE_PLUGINS'],
+  ANTHROPIC_UNIX_SOCKET: ['ANTHROPIC_UNIX_SOCKET'],
+  NODE_OPTIONS: ['NODE_OPTIONS'],
+  NODE_PATH: ['NODE_PATH'],
+  TMUX: ['TMUX'],
+  TMUX_PANE: ['TMUX_PANE'],
+};
+// The Claude Code login and provider variables kept on purpose, the whole kept list, and names close to the
+// dropped ones that stay.
+const CLAUDE_LOGINS = ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN', 'CLAUDE_CODE_OAUTH_SCOPES', 'CLAUDE_CODE_CUSTOM_OAUTH_URL',
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+  'CLAUDE_CODE_SKIP_BEDROCK_AUTH', 'CLAUDE_CODE_SKIP_VERTEX_AUTH', 'CLAUDE_CODE_SKIP_FOUNDRY_AUTH', 'CLAUDE_CODE_SKIP_MANTLE_AUTH',
+  'CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH', 'CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH',
+  'CLAUDE_CODE_PROXY_RESOLVES_HOSTS', 'CLAUDE_CODE_ENABLE_PROXY_AUTH_HELPER',
+  'CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS', 'CLAUDE_CODE_SKIP_GOOGLE_CREDENTIAL_CHECK',
+  'CLAUDE_CODE_CLIENT_CERT', 'CLAUDE_CODE_CLIENT_KEY', 'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE', 'CLAUDE_CODE_API_KEY_HELPER_TTL_MS'];
+const HOST_KEPT = ['CLAUDE_CONFIG_DIR', ...CLAUDE_LOGINS, 'CODEX_HOME', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'CODEX_CA_CERTIFICATE'];
+const NEAR_KEPT = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'HTTPS_PROXY',
+  'NODE_ENV', 'NODE_EXTRA_CA_CERTS', 'MCPX', 'XMCP_Y', 'CCRX', 'CODEX', 'ORCA', 'MY_ORCA_X', 'XCLAUDE_CODE_Y', 'CLAUDECODE_X',
+  'CLAUDE', 'TMUXX', 'MY_TMUX', 'VSCODE', 'OPENAI_API_KEY', 'USER', 'HOME'];
+
+test('S07 R7 (decisions 39, 40): each host family is dropped, every name in it', () => {
+  for (const [family, names] of Object.entries(PARENT)) {
+    const base = { ...KEPT, ...Object.fromEntries(names.map((k) => [k, `value-of-${k}`])) };
+    const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+    for (const k of names) assert.equal(Object.hasOwn(env, k), false, `${family}: ${k} is dropped`);
+    for (const [kk, v] of Object.entries(KEPT)) assert.equal(env[kk], v, `${family}: ${kk} stays`);
+  }
+});
+
+test('S07 R7 (decisions 39, 40): the kept lists are exact; each kept login and each near name stays', () => {
+  assert.deepEqual([...CLAUDE_LOGIN_VARS].sort(), [...CLAUDE_LOGINS].sort(), 'the Claude Code kept list is exactly the login and provider names');
+  assert.deepEqual([...HOST_KEPT_VARS].sort(), [...HOST_KEPT].sort(), 'the host kept list is exact');
+  for (const k of [...HOST_KEPT, ...NEAR_KEPT]) {
+    const env = cleanEnv({ [k]: `value-of-${k}`, CLAUDE_CODE_MESSAGING_TOKEN: 'parent' }, { marker: MARKER, emptyDir: '/x/empty' });
+    assert.equal(env[k], `value-of-${k}`, `${k} is kept`);
+    assert.equal(Object.hasOwn(env, 'CLAUDE_CODE_MESSAGING_TOKEN'), false);
+  }
+  // The guard variables stay dropped though they share the CLAUDE_CODE_ prefix.
+  for (const k of ['CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SAFE_MODE']) {
+    assert.equal(HOST_KEPT_VARS.includes(k), false);
+    assert.equal(Object.hasOwn(cleanEnv({ [k]: '1' }, { marker: MARKER, emptyDir: '/x/empty' }), k), false, k);
+  }
+});
+
+test('S07 R7c: ANTHROPIC_BASE_URL and HTTPS_PROXY are kept on purpose (the gateway note)', () => {
+  const env = cleanEnv({ ANTHROPIC_BASE_URL: 'https://gw.example', HTTPS_PROXY: 'http://proxy.example:3128' }, { marker: MARKER, emptyDir: '/x/empty' });
+  assert.equal(env.ANTHROPIC_BASE_URL, 'https://gw.example', 'R7c: a run cannot tell the owner\'s gateway from a host\'s, so it stays');
+  assert.equal(env.HTTPS_PROXY, 'http://proxy.example:3128', 'R7c: the owner\'s proxy may be needed, so it stays');
+});
+
+test('S07 R7 (decision 40): the two Codex tokens are removed, and the claude.ai tool servers are off', () => {
+  for (const k of ['CODEX_GITHUB_PERSONAL_ACCESS_TOKEN', 'CODEX_CONNECTORS_TOKEN']) {
+    assert.ok(LOGIN_VARS.includes(k), `${k} is on the login list`);
+    assert.equal(Object.hasOwn(cleanEnv({ ...KEPT, [k]: 'x' }, { marker: MARKER, emptyDir: '/x/empty' }), k), false, k);
+  }
+  for (const given of [undefined, 'true', '1', 'false']) {
+    const base = given === undefined ? { ...KEPT } : { ...KEPT, ENABLE_CLAUDEAI_MCP_SERVERS: given };
+    assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' }).ENABLE_CLAUDEAI_MCP_SERVERS, 'false', String(given));
+  }
+});
+
+test('S07 R7 (decisions 39, 40): a real child started with cleanEnv sees none of the host variables', () => {
+  const names = Object.values(PARENT).flat();
+  const base = { PATH: process.env.PATH, ...Object.fromEntries(names.map((k) => [k, 'parent-value'])), CLAUDE_CODE_OAUTH_TOKEN: 'login-kept', CODEX_HOME: '/x/codex' };
+  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+  const seen = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(Object.keys(process.env)))'], { env, encoding: 'utf8' });
+  const keys = JSON.parse(seen.stdout);
+  assert.deepEqual(names.filter((k) => keys.includes(k)), []);
+  assert.ok(keys.includes('CLAUDE_CODE_OAUTH_TOKEN') && keys.includes('CODEX_HOME'), 'the logins reach the child');
 });
 
 test('S07 R7: GIT_CONFIG_* from base are replaced by the empty helper and the empty askPass; GIT_CONFIG_GLOBAL and NOSYSTEM stay', () => {

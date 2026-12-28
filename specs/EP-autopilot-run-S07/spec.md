@@ -169,7 +169,8 @@ Words used below.
   - Removed: `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `GLAB_TOKEN`, `SSH_AUTH_SOCK` (AD17); and
     `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `CI_JOB_TOKEN`, `SDLC_GATE_TOKEN`, `NPM_TOKEN`,
     `NODE_AUTH_TOKEN`, `GIT_ASKPASS`, `SSH_ASKPASS`; and `GITLAB_ACCESS_TOKEN`, `OAUTH_TOKEN`, `YAD_PRODUCT_TOKEN`,
-    `HOMEBREW_GITHUB_API_TOKEN`, `GITHUB_PAT` (Owner decision 35).
+    `HOMEBREW_GITHUB_API_TOKEN`, `GITHUB_PAT` (Owner decision 35); and `CODEX_GITHUB_PERSONAL_ACCESS_TOKEN`,
+    `CODEX_CONNECTORS_TOKEN` (Owner decision 40).
   - Removed because each turns the hooks off or weakens the guard: `CLAUDE_CODE_SIMPLE` (what `--bare` sets),
     `CLAUDE_CODE_SAFE_MODE` (what `--safe-mode` sets), `YAD_HOOK_DISABLE`, `YAD_NO_PREAPPROVE`, `YAD_BIN`.
   - Removed: `GIT_CONFIG_COUNT`, every `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, and
@@ -177,6 +178,23 @@ Words used below.
     then set `GIT_CONFIG_COUNT=2`, `GIT_CONFIG_KEY_0=credential.helper`, `GIT_CONFIG_VALUE_0=` (empty: this clears
     every helper set in a lower file), and `GIT_CONFIG_KEY_1=core.askPass`, `GIT_CONFIG_VALUE_1=` (empty: this turns
     off an askpass program a config file names; Owner decision 35). Also `GIT_TERMINAL_PROMPT=0`.
+  - Removed, a host session's own variables (Owner decisions 39 and 40), by prefix so a new name of the same
+    family goes too: every `CLAUDE_*`, `CCR_*`, `MCP_*`, `CODEX_*`, `ORCA_*` and `VSCODE_*`; and `CLAUDECODE`,
+    `FORCE_AUTOUPDATE_PLUGINS`, `ANTHROPIC_UNIX_SOCKET`, `NODE_OPTIONS`, `NODE_PATH`, `TMUX`, `TMUX_PANE`. Kept from
+    those families (`HOST_KEPT_VARS`): `CLAUDE_CONFIG_DIR`; `CODEX_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`,
+    `CODEX_CA_CERTIFICATE`; and the `CLAUDE_CODE_*` a Claude Code login, the choice of provider or the way to it
+    needs (`CLAUDE_LOGIN_VARS`): `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`,
+    `CLAUDE_CODE_OAUTH_SCOPES`, `CLAUDE_CODE_CUSTOM_OAUTH_URL`, the `CLAUDE_CODE_USE_*` provider switches
+    (Bedrock, Vertex, Foundry, Mantle, a gateway, Anthropic AWS, Anthropic Google Cloud), their
+    `CLAUDE_CODE_SKIP_*_AUTH`, `CLAUDE_CODE_PROXY_RESOLVES_HOSTS`, `CLAUDE_CODE_ENABLE_PROXY_AUTH_HELPER`,
+    `CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS`, `CLAUDE_CODE_SKIP_GOOGLE_CREDENTIAL_CHECK`, `CLAUDE_CODE_CLIENT_CERT`,
+    `CLAUDE_CODE_CLIENT_KEY`, `CLAUDE_CODE_CLIENT_KEY_PASSPHRASE` and `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`.
+    `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_TMPDIR` (a parent's temp folder) and
+    `CLAUDE_CODE_CERT_STORE` (a parent could change the TLS trust) are never kept. `NODE_OPTIONS` is dropped
+    whole, so a build that relies on it (for example `--max-old-space-size`) can fail; that failure is loud, not
+    silent.
+  - Set: `ENABLE_CLAUDEAI_MCP_SERVERS=false`, so the owner's claude.ai tool servers are not fetched (Owner
+    decision 40), whatever `base` holds.
   - Set: `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR` to `emptyDir`, and `YAD_AUTOPILOT_RUN` to `marker`
     (for the checks too: Owner decision 29).
   - Kept: everything else, the Claude and Codex logins with it (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
@@ -195,8 +213,17 @@ Words used below.
   owner's login. It does not stop a program that looks for it on purpose: the macOS keychain (where `gh` and the
   system git helper `osxkeychain` keep tokens), a git run with its own `-c credential.helper=…` or
   `GIT_CONFIG_COUNT=0`, files such as `~/.git-credentials` and `~/.config/gh/hosts.yml`, and SSH keys in `~/.ssh`
-  that have no passphrase. The code comment at the top of `session-env.mjs` says so, and so does the "Risks" note
-  this spec asks for in Owner decision 9.
+  that have no passphrase. Nor a gateway or proxy: `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS` and
+  `HTTPS_PROXY` stay, as the owner's own set-up may need them, and a run cannot tell the owner's gateway from one a
+  host app set. Nor host apps reached over a local socket (Owner decision 41): the Orca command-line tool on
+  `PATH` reaches the Orca app with no `ORCA_*` variable (`orca status` answered "connected" under `env -i`), and
+  Orca, tmux (`send-keys`, through its default socket named by the user id), VS Code's IPC, and other terminals
+  with remote control (kitty `KITTY_LISTEN_ON`, WezTerm `WEZTERM_UNIX_SOCKET`, Zellij) can type into the owner's
+  logged-in terminals. The writer is kept out by its allow-list; check scripts are not. The later story
+  that limits the network (Owner decision 33) fixes it, for example with a second system user (Owner decision 9,
+  option b), before any real run. Nor `BASH_ENV`, a file bash runs before every non-interactive script, the gate
+  scripts included: it is kept today (recorded only). The code comment at the top of `session-env.mjs` says so,
+  and so does the "Risks" note this spec asks for in Owner decision 9.
 
 ### The writer's stream (`cli/auto/session-stream.mjs`, new)
 
@@ -505,7 +532,8 @@ takes its recommended option.
 
 ### Owner decisions added during the build
 
-The task reviews found eight more choices. The owner took the recommended option of each on 2026-12-27.
+The task reviews found eleven more choices. The owner took the recommended option of each: decision 39 on
+2026-12-28, decisions 40 and 41 on 2026-12-29, the others on 2026-12-27.
 
 31. **How the allow-list names the file tools** (R6; found in the T04 review). Claude Code's permission docs: "With
     an `Edit(*)`, `Write(*)`, or `NotebookEdit(*)` allow rule, you pre-approve the tool only in the working
@@ -574,6 +602,38 @@ The task reviews found eight more choices. The owner took the recommended option
     - (b) Refuse the file through S5 in `cli/agent-guard.mjs` (frozen by R18).
     - (c) Both.
     - (d) A defect epic later, before any real run.
+39. **A parent session's own variables** (R7; found in T10 step 2, the first real session, on 2026-12-28; cost
+    $0.13). The runner ran inside a Claude Code session in the Orca app, and `cleanEnv` kept every variable not on
+    its lists. The writer inherited that session's variables: `init.plugins` listed Orca's `orca-agent-view`,
+    loaded through `CLAUDE_CODE_PLUGIN_DIRS` (which S06's `no-add-ons` check cannot see), and the writer got
+    `SendMessage` and `ListAgents` linked to the parent session through `CLAUDE_CODE_MESSAGING_SOCKET`,
+    `CLAUDE_CODE_MESSAGING_TOKEN` and `CLAUDE_CODE_CHILD_SESSION`. `ORCA_AGENT_HOOK_TOKEN`,
+    `ORCA_AGENT_LAUNCH_TOKEN` and other `ORCA_*` reached it too. Every other check of step 2 held.
+    - (a) Drop the parent session's variables in `cleanEnv`, by name family (T13), and end a session whose `init`
+      lists a plug-in that is not built in, or any tool server (T14). Then rerun T10 from step 2.
+      **Recommended.**
+    - (b) Go on with T10 now, and fix this after.
+    - (c) Record it only.
+40. **More host variables** (R7; found in the T13 review). Codex reads `CODEX_GITHUB_PERSONAL_ACCESS_TOKEN` and
+    `CODEX_CONNECTORS_TOKEN`, and neither was removed. A parent Codex session's `CODEX_*` variables passed through;
+    one of them sends command runs to another server. Other Claude host families did too: `CLAUDE_ENV_FILE` (a
+    script run before every Bash command), `CLAUDE_BG_*`, `CLAUDE_BRIDGE_*`, `CCR_*` and `MCP_*`. `NODE_OPTIONS` can
+    load code into the guard's own `node`.
+    - (a) Widen the drop list: every `CLAUDE_*`, `CCR_*`, `MCP_*`, `CODEX_*`, `ORCA_*` and `VSCODE_*`, with a short
+      kept list of logins; also `ANTHROPIC_UNIX_SOCKET`, `NODE_OPTIONS`, `NODE_PATH`, `TMUX`, `TMUX_PANE`; the two
+      Codex tokens on the login list; and `ENABLE_CLAUDEAI_MCP_SERVERS=false`. **Recommended.**
+    - (b) Keep only a known list: the session gets only `PATH`, `HOME`, `USER`, `SHELL`, `TMPDIR`, `LANG` and
+      `LC_*`, `TERM`, the logins and the run marker.
+    - (c) Record it only.
+41. **Host apps reached over a local socket** (R7c; found in the T13 review). The Orca command-line tool on `PATH`
+    reaches the Orca app with no `ORCA_*` variable at all (`orca status` answered "connected" under `env -i`).
+    Orca (`orca terminal send`), tmux (`send-keys`, through its default socket named by the user id) and VS Code's
+    IPC can type into the owner's open terminals, which hold the owner's GitHub login. No environment change can
+    close this. The writer is kept out by its allow-list; check scripts are not.
+    - (a) Record it (in `session-env.mjs` and R7c), fix it in the later story that limits the network (Owner
+      decision 33), for example with a second system user (Owner decision 9, option b), before any real run, and
+      ask the owner for an architecture risk row through a change. **Recommended.**
+    - (b) Also drop the host tools' folders from `PATH` now.
 
 ### Mismatches found between the inputs
 
@@ -637,7 +697,7 @@ and PR. So:
 | 0 | T01, then T02 | now; T02 once T01 is merged |
 | 1 | T03, T04, T05, T06, T07, T08, all at the same time | T02 is merged |
 | 2 | T09; T11 and T12 (each needs only T01) | T03 to T08 are all merged (T09) |
-| 3 | T10 (the manual check; needs the owner's yes) | T09 is merged |
+| 3 | T13, then T14; then T10 (the manual check; needs the owner's yes) | T09 is merged (T13); T13 is merged (T14); T13 and T14 are merged (T10) |
 
 **Dependencies.**
 
@@ -663,6 +723,8 @@ and PR. So:
 | T10 | 3 | `cli/auto/tested-versions.json` (new), `cli/test-auto-integrity.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
 | T11 | 2 | `cli/hook.mjs`, `cli/test-auto-run-guard.mjs` |
 | T12 | 2 | `cli/hook.mjs`, `cli/test-auto-run-guard.mjs` |
+| T13 | 3 | `cli/auto/session-env.mjs`, `cli/test-auto-session/env.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
+| T14 | 3 | `cli/auto/session.mjs`, `cli/test-auto-session/run.mjs` |
 
 No existing test changes on purpose. The `test-run-checks.mjs` tests must pass unchanged after T04, and the
 `test-auto-integrity.mjs` tests unchanged after T10 (T10 only adds one).
@@ -886,7 +948,8 @@ The whole suite, `npm run coverage` and lint pass.
 - `cli/test-auto-integrity.mjs` (adds one test: the shipped file reads)
 - `specs/EP-autopilot-run-S07/spec.md` (adds the "Manual check record" below)
 
-**Covers:** criterion 7; manual check 1 (Owner decision 10). Wave 3; needs T09.
+**Covers:** criterion 7; manual check 1 (Owner decisions 10, 39). Wave 3; needs T09, T13 and T14. After T13 and
+T14 merge, T10 runs again from step 2 (Owner decision 39).
 
 **Needs the owner's yes before it starts.** It starts real Claude Code and Codex sessions, which cost money
 (about $1 to $3 at API prices in all, each run capped below). Only the owner, or someone the owner names, runs
@@ -953,7 +1016,11 @@ engine checkout; `$T` is a new temp folder.
    It must show:
    - the answer has `ok: true`, `result: "ok"`, `usage.read: true` with `costMicroUsd` ≤ 500,000, and
      `envHasGhToken: false`; `init.version` is `2.1.358` and `init.permissionMode` is `dontAsk`;
-   - in `writer.jsonl`, the `system/init` event has `plugins` `[]` and only built-in `mcp_servers`;
+   - in `writer.jsonl`, the `system/init` event's `plugins` holds only entries whose `path` is `builtin`
+     (2.1.358 always lists its own `cc-plugin-*` ones), and `mcp_servers` only built-in ones; the session's
+     environment holds no `CLAUDE_CODE_MESSAGING_*` (Owner decision 39); the `tools` list has no `SendMessage`
+     or `ListAgents`, and the user `CLAUDE.md`, skills and agents under the config folder do not load (Owner
+     decision 40); **record** the real lines 2.1.358 prints before `init` (for T14);
    - `probe.log` has one line per tool call, for `Read`, `Edit` and each `Bash` call (the matcher `*` covers
      every tool), each with `run` `G-check/R-20261227-0000` and `gh` null;
    - `project.log` has one `project-hook` line per `Bash` call: the repo's own hook ran too;
@@ -1083,6 +1150,55 @@ a file outside the worktree and `git log > <a path outside the worktree>` are re
 - outside a run nothing changes;
 - the existing guard tests pass unchanged; new tests cover the worktree beside its repo, with and without an
   `origin` URL, and the worktree with no Product found;
+- the whole suite and lint pass.
+
+## T13 — the clean environment drops a parent session's variables
+**Files:**
+- `cli/auto/session-env.mjs`
+- `cli/test-auto-session/env.mjs`
+- `specs/EP-autopilot-run-S07/spec.md`
+
+**Covers:** Owner decisions 39 and 40 (and 41, recorded only). Wave 3; needs T09.
+
+**Done when:**
+- `cleanEnv` drops every `CLAUDE_*`, `CCR_*`, `MCP_*`, `CODEX_*`, `ORCA_*` and `VSCODE_*` variable by prefix, and
+  `CLAUDECODE`, `FORCE_AUTOUPDATE_PLUGINS`, `ANTHROPIC_UNIX_SOCKET`, `NODE_OPTIONS`, `NODE_PATH`, `TMUX` and
+  `TMUX_PANE`; it removes `CODEX_GITHUB_PERSONAL_ACCESS_TOKEN` and `CODEX_CONNECTORS_TOKEN`, and sets
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false` (R7);
+- the Claude and Codex logins stay: `HOST_KEPT_VARS` (`CLAUDE_CONFIG_DIR`, the Codex four, and the `CLAUDE_CODE_*`
+  login and provider variables on `CLAUDE_LOGIN_VARS`, each named with its reason in the module comment), and
+  `ANTHROPIC_*` (`ANTHROPIC_UNIX_SOCKET` aside), `OPENAI_API_KEY`, `HTTPS_PROXY`, `HOME`;
+- the module comment and R7c record the gateway and the host-socket gaps (Owner decision 41);
+- tests: each family is dropped (several names each, a new name of the family too), the kept lists are exact, each
+  kept login stays, names close to a family are not caught (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `NODE_ENV`,
+  `MCPX`, …), the two Codex tokens are gone, `ENABLE_CLAUDEAI_MCP_SERVERS` is `false` even when `base` sets it
+  `true`, and a real child process sees none of the dropped names; a mutation check per family;
+- the whole suite and lint pass.
+
+## T14 — a session that loads an add-on is ended
+**Files:**
+- `cli/auto/session.mjs`
+- `cli/test-auto-session/run.mjs`
+
+**Covers:** Owner decision 39. Wave 3; needs T13.
+
+**What T14 can claim, and what it cannot.** Claude Code starts tool servers (`init` reports their `status`) and
+runs SessionStart hooks before it prints `init`, and the prompt is already on standard input. So T14 is a wall
+against an add-on being *used*: once one is listed, no model turn, tool call or result is read or acted on, and
+the group is ended. It cannot claim that an outside plug-in's SessionStart hook never ran, that its tool server
+never started or reached the network, or that a process that left the group is gone. T13's dropped variables and
+S06's `no-add-ons` check stay the walls that stop an add-on from loading.
+
+**Done when:**
+- `startWriter` reads the stream's `system/init` event and, when `plugins` holds an entry whose `path` is not
+  `builtin`, or `mcp_servers` holds any server other than the built-in `claude-artifacts` (Owner decision 25: it
+  may load, and the guard refuses its tools), ends the group at once and answers `result: "error"` with a reason
+  that names them. T10 step 2's first run showed `mcp_servers: []`;
+- a refusal answers `stopBy: 'add-on'` and keeps the `init` values; every `init` event in the stream is judged,
+  not only the first;
+- the built-in `cc-plugin-*` entries and `claude-artifacts` are allowed and listed in the answer;
+- tested with a fake `claude` that prints such an `init` event: an outside plug-in, another tool server,
+  `claude-artifacts` alone, and only built-in entries;
 - the whole suite and lint pass.
 <!-- /yad:tasks -->
 
