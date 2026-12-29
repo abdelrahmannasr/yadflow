@@ -84,6 +84,54 @@ export function sessionSettings({ command } = {}) {
   return { hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_MIN_S, onFailure: 'block' }] }] } };
 }
 
+// T16 (Owner decision 43): the tools the writer is never offered, by whole name, as one `--disallowedTools` value.
+// This list is best effort, as of Claude Code 2.1.358: a later version can add a tool it does not name. The wall
+// is the guard: inside a run it refuses every tool not on its table (cli/hook.mjs, `runCallVerdict`, its last
+// line: the shell, the read tools Read, Grep, Glob, LS and NotebookRead, the edit tools Edit, Write, MultiEdit and
+// NotebookEdit, and TodoWrite, Skill, BashOutput and KillShell). This list takes the rest away before the model
+// sees them, so it never plans with them. It is every name Claude Code 2.1.358 listed in T10's rerun (2026-12-29),
+// the other tool names found in the 2.1.358 program, and every tool in Claude Code's tools reference
+// (code.claude.com/docs/en/tools-reference, read 2026-12-29) that is not on the guard's table, less
+// `EndConversation` (the docs: a rule can't remove it while any other tool remains) and `TaskOutput` (removed in
+// v2.1.277). `Task` is the name T10 saw and `Agent` the one the docs give; both are listed.
+// The test (cli/test-auto-session/args.mjs) asks the real guard that each name here is refused in a run and that
+// each tool on its table is not here.
+//
+// Two effects to know:
+//   - `ToolSearch` is removed (and the guard refuses it anyway). Claude Code may defer a tool (offer only its
+//     name until ToolSearch loads it), so a deferred allowed tool, `NotebookEdit` say, may be out of reach. T10
+//     checks that the session's `init.tools` holds Bash, Read, Edit, Write, Glob, Grep and Skill.
+//   - In 2.1.x the to-do tools are TaskCreate, TaskGet, TaskList and TaskUpdate (removed here). `TodoWrite`,
+//     `BashOutput` and `KillShell` on the guard's table are older names. So a writer has no to-do tool, and cannot
+//     read or stop a Bash command it put in the background; the end of the session kills the whole process group,
+//     which covers such a command.
+//
+// Why whole names work where session-allow.mjs's scoped rules do not: its `Bash(git log *)`-style deny rules
+// match a command's text as written, so another spelling of the same command passes. A bare tool name is not a
+// pattern. Claude Code's CLI reference (code.claude.com/docs/en/cli-reference, `--disallowedTools`, read
+// 2026-12-29): "A bare tool name removes the matching tools from Claude's context: `"Edit"` removes Edit … A scoped
+// rule such as `Bash(rm *)` leaves the tool available and denies only calls that match as written." Its permissions
+// page (code.claude.com/docs/en/permissions): "A bare tool name like `Bash` removes the tool from Claude's context
+// entirely, so Claude never sees it", and "Rules are evaluated in order: deny, then ask, then allow … An allow rule
+// can't carve an exception out of a deny rule." So the list works with `--allowedTools` and `dontAsk` (which only
+// refuses what would ask): a tool here is gone even if an allow rule named it, which is why writerArgs refuses an
+// allow-list entry whose tool is on this list (it would be removed without a word).
+export const DISALLOWED_TOOLS = Object.freeze([
+  'Agent', 'Task', 'advisor', 'Artifact', 'ArtifactCheck', 'ArtifactComments', 'ArtifactData', 'AskUserQuestion',
+  'CodeHost', 'CronCreate', 'CronDelete', 'CronList', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree',
+  'ExitWorktree', 'ListAgents', 'ListConnectors', 'ListMcpResourcesTool', 'ListPlugins', 'ListSkills', 'LSP',
+  'McpEvents', 'McpTaskCheck', 'Monitor', 'PowerShell', 'PushNotification', 'ReadMcpResourceTool',
+  'ReadNotifications', 'RemoteTrigger', 'REPL', 'ReportFindings', 'SavePlugin', 'ScheduleWakeup',
+  'SearchMcpRegistry', 'SearchPlugins', 'SearchSkills', 'SendFeedback', 'SendMessage', 'SendUserFile',
+  'SendUserMessage', 'ShareOnboardingGuide', 'SubagentHandback', 'SuggestConnectors', 'SuggestPluginInstall',
+  'SuggestSkills', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskStop', 'TaskUpdate', 'TeamCreate', 'TeamDelete',
+  'ToolSearch', 'WaitForMcpServers', 'WebFetch', 'WebSearch', 'Workflow',
+]);
+const DISALLOWED_SET = new Set(DISALLOWED_TOOLS);
+// The tool an allow-list entry names: the text before its `(` (or the whole entry), without the spaces around
+// it, so `WebFetch (x)` is read as WebFetch.
+const toolOf = (entry) => entry.split('(')[0].trim();
+
 // A value given to a flag: text that is not blank, is not read as a flag, and holds no control character.
 const flagValueOk = (v) => typeof v === 'string' && v.trim() !== '' && !v.startsWith('-') && ![...v].some(isControl);
 // Every `(` is closed by a `)` after it, so one rule cannot swallow the next.
@@ -103,6 +151,9 @@ export function writerArgs({ settings, allowList, limits, model, effort } = {}) 
   if (!settingsShapeOk(settings)) throw new TypeError('writerArgs needs the session settings sessionSettings builds, and nothing else in them');
   // One `--allowedTools` value joined by commas, so an entry must not hold a comma.
   if (!Array.isArray(allowList) || !allowList.length || !allowList.every((e) => flagValueOk(e) && !e.includes(',') && bracketsOk(e))) throw new TypeError('writerArgs needs an allow-list of tool rules, none blank, holding a comma or with unbalanced brackets');
+  // A deny rule wins over an allow rule: an allowed tool on DISALLOWED_TOOLS would be taken away without a word.
+  const denied = allowList.find((e) => DISALLOWED_SET.has(toolOf(e)));
+  if (denied !== undefined) throw new TypeError(`writerArgs: the allow-list entry ${shown(denied)} names a tool the session is never offered (DISALLOWED_TOOLS)`);
   // Only sessionLimits' yes: a refused budget starts no session.
   if (!isPlainObject(limits) || limits.ok !== true) throw new TypeError('writerArgs needs the limits sessionLimits gave with ok: true');
   if (!Number.isSafeInteger(limits.turns) || limits.turns < 1) throw new TypeError('writerArgs needs a whole turn limit of at least 1');
@@ -112,7 +163,9 @@ export function writerArgs({ settings, allowList, limits, model, effort } = {}) 
   }
   const args = [
     '-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', 'project', '--strict-mcp-config',
-    '--permission-mode', 'dontAsk', '--allowedTools', allowList.join(','), '--max-turns', String(limits.turns),
+    '--permission-mode', 'dontAsk', '--allowedTools', allowList.join(','),
+    // One value joined by commas, as `--allowedTools`: no name holds a comma (the test checks).
+    '--disallowedTools', DISALLOWED_TOOLS.join(','), '--max-turns', String(limits.turns),
     '--max-budget-usd', limits.usd,
   ];
   if (model !== undefined && model !== null) args.push('--model', model);

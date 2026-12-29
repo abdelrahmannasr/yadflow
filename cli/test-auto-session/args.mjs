@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { run, writeFileAtomic, removeDir } from '../lib.mjs';
 import { integrityFacts, commandWords, HOOK_TIMEOUT_MIN_S } from '../auto/integrity.mjs';
 import { CEILING_PERMILLE } from '../auto/stops.mjs';
-import { runnerGuard, sessionSettings, writerArgs, sessionLimits, ENGINE_ROOT, TURNS_MIN, TURNS_PER_MIN } from '../auto/session-args.mjs';
+import { runnerGuard, sessionSettings, writerArgs, sessionLimits, ENGINE_ROOT, TURNS_MIN, TURNS_PER_MIN, DISALLOWED_TOOLS } from '../auto/session-args.mjs';
+import { runCallVerdict } from '../hook.mjs';
 
 const unix = { skip: process.platform === 'win32' && 'POSIX paths and a node binary named node' };
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -227,7 +228,7 @@ const LIMITS = { ok: true, costMicroUsd: 1200000, usd: '1.200000', wallMs: 12000
 const AD3 = (extra = []) => [
   '-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', 'project', '--strict-mcp-config',
   '--permission-mode', 'dontAsk', '--allowedTools', 'Read,Edit,Bash(git status *),Bash(bash checks/build-test-lint.sh *)',
-  '--max-turns', '60', '--max-budget-usd', '1.200000', ...extra, '--settings', JSON.stringify(SETTINGS),
+  '--disallowedTools', DISALLOWED_TOOLS.join(','), '--max-turns', '60', '--max-budget-usd', '1.200000', ...extra, '--settings', JSON.stringify(SETTINGS),
 ];
 
 test('R4: writerArgs gives exactly AD3\'s array, all text, with no prompt word', () => {
@@ -257,7 +258,7 @@ test('TC-39: the array never holds a refused flag, whatever it is given', () => 
     for (const f of refused) assert.equal(a.includes(f), false, f);
     // Only the flags AD3 names (and the two optional ones) are words that start with a dash.
     const flags = a.filter((x) => x.startsWith('-'));
-    assert.deepEqual(flags.filter((x) => !['--model', '--effort'].includes(x)), ['-p', '--output-format', '--verbose', '--setting-sources', '--strict-mcp-config', '--permission-mode', '--allowedTools', '--max-turns', '--max-budget-usd', '--settings']);
+    assert.deepEqual(flags.filter((x) => !['--model', '--effort'].includes(x)), ['-p', '--output-format', '--verbose', '--setting-sources', '--strict-mcp-config', '--permission-mode', '--allowedTools', '--disallowedTools', '--max-turns', '--max-budget-usd', '--settings']);
   }
 });
 
@@ -305,6 +306,74 @@ test('R4: an allow-list entry that is blank or has unbalanced brackets is refuse
   for (const bad of [[''], ['   '], ['Read', ' '], ['Bash(git status *'], ['Bash git status *)'], ['Bash)(git status *'], ['Bash((git status *)']]) {
     assert.throws(w(bad), TypeError, JSON.stringify(bad));
   }
+});
+
+// ---- T16: the tools the writer is never offered (Owner decision 43) -------------------------------------------
+
+// The guard's table inside a run, as cli/hook.mjs holds it (RUN_TOOLS_EDIT, RUN_TOOLS_READ, RUN_TOOLS_FREE and the
+// shell). A copy: those sets are not exported. The test below asks the real guard, so the copy cannot drift unseen.
+const GUARD_TABLE = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'TodoWrite', 'Skill', 'BashOutput', 'KillShell'];
+// Every tool Claude Code 2.1.358 listed in a session (T10's rerun, 2026-12-29).
+const T10_TOOLS = ['Task', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'Edit', 'EnterWorktree', 'ExitWorktree', 'Glob', 'Grep', 'ListAgents', 'McpTaskCheck', 'Monitor', 'NotebookEdit', 'PushNotification', 'Read', 'RemoteTrigger', 'ReportFindings', 'SavePlugin', 'ScheduleWakeup', 'SendMessage', 'Skill', 'TaskStop', 'ToolSearch', 'WebSearch', 'Workflow', 'Write'];
+const NOT_OFFERED = /is not one a run session may use/;
+
+test('T16: DISALLOWED_TOOLS is whole tool names, each once, none on the guard\'s table; every tool T10 saw is on one of the two', () => {
+  assert.ok(Object.isFrozen(DISALLOWED_TOOLS));
+  assert.equal(new Set(DISALLOWED_TOOLS).size, DISALLOWED_TOOLS.length, 'no name twice');
+  // A whole name: no comma (one value joined by commas), no bracket or `*` (a rule or a pattern), no space.
+  for (const n of DISALLOWED_TOOLS) assert.match(n, /^[A-Za-z]+$/, n);
+  for (const n of GUARD_TABLE) assert.equal(DISALLOWED_TOOLS.includes(n), false, `${n} is a tool the guard allows`);
+  for (const n of T10_TOOLS) assert.ok(GUARD_TABLE.includes(n) || DISALLOWED_TOOLS.includes(n), `${n} is on neither list`);
+  // The ones Owner decision 43 names, and the one a rule cannot remove.
+  for (const n of ['Agent', 'Task', 'SendMessage', 'ListAgents', 'WebFetch', 'WebSearch', 'Workflow', 'CronCreate',
+    'ArtifactComments', 'ArtifactData', 'ArtifactCheck', 'TeamCreate', 'TeamDelete', 'SendUserMessage', 'advisor']) assert.ok(DISALLOWED_TOOLS.includes(n), n);
+  assert.equal(DISALLOWED_TOOLS.includes('EndConversation'), false);
+  const a = writerArgs({ settings: SETTINGS, allowList: ALLOW, limits: LIMITS });
+  assert.equal(a.filter((x) => x === '--disallowedTools').length, 1);
+  assert.deepEqual(a[a.indexOf('--disallowedTools') + 1].split(','), [...DISALLOWED_TOOLS]);
+});
+
+// The guard's own git calls in this test (the run's context) read the real HOME's git config, read only: the
+// `home` given to runCallVerdict is not the HOME its git runs with.
+test('T16: the real guard refuses each DISALLOWED_TOOLS name in a run, and none of the tools on its table as "not one a run may use"', unix, async () => {
+  const T = tmp();
+  try {
+    const product = path.join(T, 'product');
+    const engine = path.join(T, 'engine');
+    const home = path.join(T, 'home');
+    write(path.join(home, '.keep'), '');
+    write(path.join(product, '.sdlc', 'product.json'), JSON.stringify({ platform: 'github' }));
+    write(path.join(product, '.sdlc', 'repos.json'), JSON.stringify({ repos: [{ name: 'engine', path: '../engine', default_branch: 'main' }] }));
+    write(path.join(engine, 'a.txt'), 'a\n');
+    for (const d of [product, engine]) {
+      assert.equal(git(d, 'init', '-q', '-b', 'main').status, 0);
+      assert.equal(git(d, 'commit', '-q', '--allow-empty', '-m', 'x').status, 0);
+    }
+    const env = { YAD_AUTOPILOT_RUN: 'G-x/r1' };
+    const file = path.join(engine, 'a.txt');
+    const ask = async (tool, input = {}) => (await runCallVerdict({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, cwd: engine }, {
+      root: product, env, home, judge: async () => ({ verdict: { allow: true }, pre: null }),
+    })).verdict;
+    // The run's context works: a read in the worktree passes.
+    assert.equal((await ask('Read', { file_path: file })).allow, true);
+    for (const n of DISALLOWED_TOOLS) {
+      const v = await ask(n, { file_path: file, command: 'ls', prompt: 'x' });
+      assert.equal(v.allow, false, n);
+      assert.match(v.message, NOT_OFFERED, n);
+    }
+    for (const n of GUARD_TABLE) {
+      const v = await ask(n, { file_path: file, notebook_path: file, command: 'ls', old_string: 'a', new_string: 'b', content: 'b', pattern: 'a', todos: [] });
+      assert.doesNotMatch(v.message ?? '', NOT_OFFERED, n);
+    }
+  } finally { removeDir(T); }
+});
+
+test('T16: an allow-list entry naming a tool on DISALLOWED_TOOLS is refused (a deny rule would remove it without a word)', () => {
+  const w = (allowList) => () => writerArgs({ settings: SETTINGS, allowList, limits: LIMITS });
+  for (const bad of [['Read', 'WebFetch'], ['Agent'], ['WebFetch(domain:example.com)'], ['Read', 'SendMessage(*)'], ['WebFetch (domain:example.com)'], ['Read', ' Agent']]) assert.throws(w(bad), /DISALLOWED_TOOLS/, JSON.stringify(bad));
+  assert.doesNotThrow(w(['Read', 'Edit(*)', 'Bash(git status *)', 'Grep', 'Glob']));
+  // A name that only starts like one on the list is not on it.
+  assert.doesNotThrow(w(['Read', 'WebFetcher']));
 });
 
 // ---- R5: the limits ------------------------------------------------------------------------------------
