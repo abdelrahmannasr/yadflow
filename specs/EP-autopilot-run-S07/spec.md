@@ -283,7 +283,12 @@ Words used below.
   folder of its own, the owner's zsh aliases and functions do not load in a run. Nor bash's own files: a bash
   started as a login shell still reads `~/.bash_profile`. A bash whose standard input is a socket takes itself to be
   run by a remote shell and reads `~/.bashrc` only when `SHLVL` is missing or 0 (seen with macOS's bash 3.2 and
-  Node's `'pipe'`); `cleanEnv` sets `SHLVL=1`. `BASH_ENV` and `ENV` are no longer kept (Owner decision 48). The
+  Node's `'pipe'`); `cleanEnv` sets `SHLVL=1`. `BASH_ENV` and `ENV` are no longer kept (Owner decision 48). Codex ignores `SHELL`:
+  it runs the login shell from the user database, as a login shell (`/bin/zsh -lc …`; T10 step 5b, codex-cli
+  0.179.0), so the reviewer's start refuses unless that shell is zsh (Owner decision 50; T19), and the system's
+  `/etc/zprofile` (`path_helper`, decision 49) runs for every reviewer command. A zsh outside `/bin` (Homebrew's)
+  may read its own system start files under a folder the owner can write (`/opt/homebrew/etc/zshenv`), which
+  `ZDOTDIR` does not cover; this Mac has only `/bin/zsh`; not checked. The
   `ZDOTDIR` folder's mode `0500` stops accidental writes (zsh's history, a start file), not a script that changes
   the mode first. Nor the logins the writer keeps on purpose (R7,
   `SECRET_KEPT_VARS`): Claude Code passes its environment to its own Bash tool, so they reach every shell command
@@ -597,8 +602,8 @@ takes its recommended option.
 
 ### Owner decisions added during the build
 
-The task reviews and T10's runs found nineteen more choices. The owner took the recommended option of each:
-decision 39 on 2026-12-28, decisions 40 to 49 on 2026-12-29, the others on 2026-12-27.
+The task reviews and T10's runs found twenty more choices. The owner took the recommended option of each:
+decision 39 on 2026-12-28, decisions 40 to 50 on 2026-12-29, the others on 2026-12-27.
 
 31. **How the allow-list names the file tools** (R6; found in the T04 review). Claude Code's permission docs: "With
     an `Edit(*)`, `Write(*)`, or `NotebookEdit(*)` allow rule, you pre-approve the tool only in the working
@@ -762,6 +767,14 @@ decision 39 on 2026-12-28, decisions 40 to 49 on 2026-12-29, the others on 2026-
     - (a) Record it, and check it in T10: its last step-2 run records the Bash tool's `PATH` order and which `git`
       and `node` it finds. **Recommended.**
     - (b) Write a `.zprofile` into the `ZDOTDIR` folder that puts the vetted `PATH` back.
+50. **Codex's shell** (R7c; found in T10 step 5b, on 2026-12-29, with codex-cli 0.179.0 and the login shell
+    `/bin/zsh`). The real Codex, run with `SHELL=/bin/bash` and with `SHELL=/bin/zsh`, both times ran
+    `/bin/zsh -lc '…'` ("/bin/zsh bash=none zsh=5.9"). So Codex ignores `SHELL` and runs the login shell from the
+    user database. For an owner whose login shell is bash, the reviewer would run `bash -lc` and read
+    `~/.bash_profile`, which `ZDOTDIR` does not cover.
+    - (a) T19: the reviewer's start refuses when the login shell is not zsh, before it makes any folder or starts
+      anything. **Recommended.**
+    - (b) Record it only, and fix it in a later story.
 
 ### Mismatches found between the inputs
 
@@ -826,7 +839,7 @@ and PR. So:
 | 0 | T01, then T02 | now; T02 once T01 is merged |
 | 1 | T03, T04, T05, T06, T07, T08, all at the same time | T02 is merged |
 | 2 | T09; T11 and T12 (each needs only T01) | T03 to T08 are all merged (T09) |
-| 3 | T13, then T14; T15 and T16 at the same time; then T17; then T18; then T10 (the manual check; needs the owner's yes) | T09 is merged (T13); T13 is merged (T14); T14 is merged (T15, T16); T15 and T16 are merged (T17); T17 is merged (T18); T13 to T18 are merged (T10) |
+| 3 | T13, then T14; T15 and T16 at the same time; then T17; then T18; then T19; then T10 (the manual check; needs the owner's yes) | T09 is merged (T13); T13 is merged (T14); T14 is merged (T15, T16); T15 and T16 are merged (T17); T17 is merged (T18); T18 is merged (T19); T13 to T19 are merged (T10) |
 
 **Dependencies.**
 
@@ -858,6 +871,7 @@ and PR. So:
 | T16 | 3 | `cli/auto/session-args.mjs`, `cli/test-auto-session/args.mjs` |
 | T17 | 3 | `cli/auto/session-env.mjs`, `cli/test-auto-session/env.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
 | T18 | 3 | `cli/auto/session.mjs`, `cli/test-auto-session/run.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
+| T19 | 3 | `cli/auto/session.mjs`, `cli/test-auto-session/run.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
 
 No existing test changes on purpose. The `test-run-checks.mjs` tests must pass unchanged after T04, and the
 `test-auto-integrity.mjs` tests unchanged after T10 (T10 only adds one).
@@ -1081,8 +1095,8 @@ The whole suite, `npm run coverage` and lint pass.
 - `cli/test-auto-integrity.mjs` (adds one test: the shipped file reads)
 - `specs/EP-autopilot-run-S07/spec.md` (adds the "Manual check record" below)
 
-**Covers:** criterion 7; manual check 1 (Owner decisions 10, 39, 42, 43, 46 to 49). Wave 3; needs T09 and T13
-to T18. After T13 and T14 merge, T10 runs again from step 2 (Owner decision 39); after T15 and T16 merge, it runs
+**Covers:** criterion 7; manual check 1 (Owner decisions 10, 39, 42, 43, 46 to 50). Wave 3; needs T09 and T13
+to T19. After T13 and T14 merge, T10 runs again from step 2 (Owner decision 39); after T15 and T16 merge, it runs
 step 2 again (Owner decisions 42 and 43); after T17 and T18 merge, it runs step 2 once more (Owner decisions 46
 to 49).
 
@@ -1229,7 +1243,8 @@ engine checkout; `$T` is a new temp folder.
      shell in the user database stays zsh), with a prompt that asks it to run `echo "$0 $BASH_VERSION"`, and
      **record** which shell ran. If it ran bash, Codex takes its shell from `SHELL`, and `SHELL=/bin/zsh` is
      enough. If it ran zsh, Codex ignores `SHELL`: then R7c records it, and the reviewer's start refuses when the
-     user database's shell is not zsh (a change after T10).
+     user database's shell is not zsh. Done on 2026-12-29 (step 5b): it ran zsh both times, so T19 adds that
+     refusal (Owner decision 50).
 
 6. **The guard in a run's worktree** (Owner decision 37, after T12). In a Product with a workspace file, make a
    story worktree beside a registered repo (`yad worktree add --story`). From it, with the run marker set, feed
@@ -1427,11 +1442,9 @@ S06's `no-add-ons` check stay the walls that stop an add-on from loading.
   removed now;
 - each refuses with a plain reason, before any session starts, when `shellOk(ZSH_PATH)` is false (the path
   injectable for tests);
-- whether Codex takes its shell from `SHELL` or from the user database (the codex-cli 0.179.0 binary may find it
-  with `getpwuid_r`) is not tested here: a test cannot change the login shell, and the real Codex is not run.
-  T10's step 5 answers it with the real Codex, run with `SHELL=/bin/bash` while the login shell is zsh: if it
-  starts bash, it takes its shell from `SHELL`. If it ignores `SHELL`, R7c records it and the reviewer's start
-  refuses when the user database's shell is not zsh;
+- whether Codex takes its shell from `SHELL` or from the user database is not tested here: a test cannot change
+  the login shell, and the real Codex is not run. T10's step 5b answered it with the real Codex: it ignores
+  `SHELL` and runs the login shell, so T19 adds the refusal (Owner decision 50);
 - `cleanEnv` needs `zdotDir` from every caller only from the next change that touches `session-env.mjs` (its
   stand-in, `emptyDir`, goes then): T18 holds three files with this spec. Before S08 adds another `cleanEnv`
   caller, `zdotDir` must be required;
@@ -1440,6 +1453,33 @@ S06's `no-add-ons` check stay the walls that stop an add-on from loading.
   the refusal with no zsh (a missing file, one that cannot run, a folder, a relative name) makes no folder and
   starts nothing, not even `codex --version`; a mutation check;
 - the whole suite and lint pass.
+
+## T19 — no reviewer unless the login shell is zsh
+**Files:**
+- `cli/auto/session.mjs`
+- `cli/test-auto-session/run.mjs`
+- `specs/EP-autopilot-run-S07/spec.md`
+
+**Covers:** Owner decision 50. Wave 3; needs T18.
+
+**Done when:**
+- `startReviewer` reads the login shell from the user database (`os.userInfo().shell`; a `loginShell` function
+  option for tests) and refuses with a plain reason, beside T18's zsh check and before it makes any folder or
+  starts anything (`codex --version` included), when that shell is not an absolute path to a file this user may
+  run whose last part, and whose real path's last part, is `zsh` (a link named `zsh` to bash refuses), or when it
+  cannot be read (null, a throw);
+- the writer has no such check: Claude Code's Bash tool takes its shell from `SHELL`, which `cleanEnv` sets to
+  zsh. T10 step 2b (2026-12-29): with the login shell zsh and `SHELL=/bin/bash` over `cleanEnv`'s environment,
+  the Bash tool ran bash (`parent=/bin/bash`); Claude Code's docs say the same (env-vars page, the
+  `CLAUDE_CODE_SHELL` row: auto-detection "uses your $SHELL when it points to bash or zsh");
+- R7c says Codex ignores `SHELL` and runs the login shell as a login shell, so `/etc/zprofile`'s `path_helper`
+  runs for the reviewer;
+- tests: a bash login shell, a null, undefined or empty one, a read that throws, a relative or odd name, a folder
+  or a missing file named `zsh`, a file named `zsh` with mode 0644, a link named `zsh` to another shell, and an
+  option that is not a function each refuse with nothing made or started; zsh passes wherever it lives, through
+  a link named `zsh` to a zsh too; the writer starts whatever the login shell; the real default works where the
+  account's login shell is zsh; a mutation check;
+- the session tests and lint pass.
 <!-- /yad:tasks -->
 
 ## Manual check record

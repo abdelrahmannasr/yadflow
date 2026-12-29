@@ -206,7 +206,10 @@ function world(t) {
     }),
     reviewer: (o = {}) => startReviewer({
       unit: 'EP-x-S01/code/review', marker: MARKER, budget: { costMicroUsd: 50000, timeMin: 2 }, input: 'Review this diff.',
-      productRoot: product, repoDirs: [code], env: s.env(), testedVersionsPath: path.join(T, 'tested-versions.json'), tmp, zsh, ...FAST, ...o,
+      productRoot: product, repoDirs: [code], env: s.env(), testedVersionsPath: path.join(T, 'tested-versions.json'), tmp, zsh,
+      // The login shell (Owner decision 50) as the test's own zsh, so the tests read neither the machine's own
+      // account nor a /bin/zsh that a CI runner may not have (GitHub's Ubuntu image has no zsh).
+      loginShell: () => zsh, ...FAST, ...o,
       onSpawn: (pgid, info) => { pids.add(pgid); o.onSpawn?.(pgid, info); },
     }),
   };
@@ -1047,4 +1050,61 @@ test('T18: when cleanEnv throws after both folders exist (a bad marker), both ar
     assert.deepEqual(fs.readdirSync(s.tmp), [], `${name}: neither folder is left`);
   }
   assert.equal(made.length, 2, 'both folders were made before cleanEnv threw');
+});
+
+// T19 (Owner decision 50): Codex runs the login shell, so the reviewer starts only when it is zsh.
+test('T19: a login shell that is not zsh, or cannot be read, starts no reviewer and makes no folder', unix, async (t) => {
+  const s = world(t);
+  const bad = [
+    ['bash', () => '/bin/bash'], ['null', () => null], ['undefined', () => undefined], ['a throw', () => { throw new Error('no such user'); }],
+    ['relative', () => 'zsh'], ['odd name', () => '/bin/zsh5'], ['empty', () => ''], ['not text', () => 7],
+    ['a folder named zsh', () => { const d = path.join(s.T, 'dir', 'zsh'); fs.mkdirSync(d, { recursive: true }); return d; }],
+    ['a missing zsh', () => path.join(s.T, 'none', 'zsh')],
+    ['a zsh that cannot run', () => { const f = path.join(s.T, 'norun', 'zsh'); writeFileAtomic(f, '#!/bin/sh\n', { within: s.T, mode: 0o644 }); return f; }],
+    ['a link named zsh to another shell', () => {
+      const bash = path.join(s.T, 'other', 'bash');
+      writeFileAtomic(bash, '#!/bin/sh\nexit 0\n', { within: s.T, mode: 0o755 });
+      const link = path.join(s.T, 'linked', 'zsh');
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(bash, link);
+      return link;
+    }],
+  ];
+  for (const [name, loginShell] of bad) {
+    const r = await s.reviewer({ loginShell });
+    assert.equal(r.ok, false, name);
+    assert.match(r.why, /so the reviewer was not started \(Codex runs the login shell/, name);
+    assert.deepEqual(fs.readdirSync(s.tmp), [], `${name}: no folder made`);
+  }
+  const notFn = await s.reviewer({ loginShell: '/bin/zsh' });
+  assert.equal(notFn.ok, false);
+  assert.match(notFn.why, /loginShell must be a function/);
+  assert.equal(s.record('codex-record.json'), null, 'no codex started');
+  assert.deepEqual(s.lines(), [], 'not even codex --version');
+  // The writer does not read it: Claude Code's Bash tool runs SHELL.
+  const w = await s.writer({ loginShell: () => '/bin/bash' });
+  assert.equal(w.ok, true, w.why);
+  await allGone(s);
+});
+
+test('T19: a zsh login shell starts the reviewer, wherever zsh lives', unix, async (t) => {
+  const s = world(t);
+  // The test's own zsh (a file that runs, named zsh), a link named zsh to it (as Homebrew's is), and the
+  // system's where there is one.
+  const linkToZsh = path.join(s.T, 'brew', 'bin', 'zsh');
+  fs.mkdirSync(path.dirname(linkToZsh), { recursive: true });
+  fs.symlinkSync(s.zsh, linkToZsh);
+  for (const sh of [s.zsh, linkToZsh, ...['/bin/zsh', '/usr/bin/zsh', '/opt/homebrew/bin/zsh'].filter((p) => fs.existsSync(p))]) {
+    const r = await s.reviewer({ loginShell: () => sh });
+    assert.equal(r.ok, true, `${sh}: ${r.why}`);
+  }
+  await allGone(s);
+});
+
+const ownLogin = (() => { try { return os.userInfo().shell; } catch { return null; } })();
+test('T19: the default reads this account\'s own login shell', { ...unix, skip: unix.skip || (path.basename(String(ownLogin ?? '')) !== 'zsh' && 'this account\'s login shell is not zsh') }, async (t) => {
+  const s = world(t);
+  const r = await s.reviewer({ loginShell: undefined });
+  assert.equal(r.ok, true, r.why);
+  await allGone(s);
 });

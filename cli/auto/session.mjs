@@ -44,7 +44,7 @@
 //
 // Test-only options: `wallMs` and `versionTimeoutMs` only shorten (the smaller of the given value and the real
 // one), because R5 gives at least one minute; `tmp` is where the folders are made; `zsh` is the shell's path and
-// `makeZdot` makes the zsh folder;
+// `makeZdot` makes the zsh folder; `loginShell` reads the login shell (the reviewer's);
 // `engineRoot`, `node`, `env`, `spawn`, the R10/R11 waits and `testedVersionsPath`.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -66,6 +66,26 @@ const minutesOf = (ms) => (Number.isFinite(ms) && ms > 0 ? Math.ceil(ms / 60_000
 
 // No session without zsh (Owner decision 48): the reason, or null.
 const noZsh = (zsh) => (shellOk(zsh) ? null : `the shell ${forTerminal(String(zsh))} is not a file this user may run, so no session starts (a session runs zsh, so the owner's shell files are not read)`);
+
+// Owner decision 50 (T19; T10 step 5b, codex-cli 0.179.0): Codex ignores `SHELL` and runs the login shell from
+// the user database, as a login shell (`/bin/zsh -lc …`). A bash there would read the owner's `~/.bash_profile`,
+// which `ZDOTDIR` does not cover. So the reviewer starts only when that shell is zsh: an absolute path to a file
+// this user may run whose last part is `zsh`, and whose real path's last part is `zsh` too (a link named `zsh` to
+// bash refuses; Homebrew's link to `…/Cellar/zsh/<v>/bin/zsh` passes). A shell that cannot be read refuses too.
+// The writer needs no such check: Claude Code's Bash tool takes its shell from `SHELL`, which cleanEnv sets to
+// zsh. T10 step 2b (2026-12-29) showed it: with the login shell zsh and `SHELL=/bin/bash` over cleanEnv's
+// environment, the Bash tool ran bash (`parent=/bin/bash`). Claude Code's docs say the same (env-vars page, the
+// `CLAUDE_CODE_SHELL` row: auto-detection "uses your $SHELL when it points to bash or zsh").
+const readLoginShell = () => os.userInfo().shell;
+const realName = (p) => { try { return path.basename(fs.realpathSync(p)); } catch { return null; } };
+function noZshLogin(loginShell) {
+  let sh;
+  try { sh = loginShell(); } catch (e) { return `the login shell could not be read (${forTerminal(errText(e))}), so the reviewer was not started (Codex runs the login shell, which must be zsh)`; }
+  // shellOk takes only an absolute path.
+  if (typeof sh === 'string' && path.basename(sh) === 'zsh' && shellOk(sh) && realName(sh) === 'zsh') return null;
+  const what = typeof sh === 'string' && path.basename(sh) === 'zsh' ? 'not a zsh this user can run' : 'not zsh';
+  return `the login shell is ${forTerminal(JSON.stringify(sh ?? null))}, ${what}, so the reviewer was not started (Codex runs the login shell, which would read the owner's shell files)`;
+}
 
 // A folder this module made, removed with all it holds. Never throws: a folder left behind is not worth a crash
 // in the middle of an answer, and it is under the system temp folder.
@@ -427,6 +447,7 @@ export async function startReviewer(opts = {}) {
   const {
     unit, marker, budget, multiplePermille, input, productRoot, repoDirs = [], onSpawn, onLine, onHandle,
     codexBin = 'codex', env = process.env, testedVersionsPath, wallMs, versionTimeoutMs, tmp = os.tmpdir(), zsh = ZSH_PATH, makeZdot = makeZdotDir,
+    loginShell = readLoginShell,
   } = isPlainObject(opts) ? opts : {};
   if (unit !== undefined && !unitIdOk(unit)) return no(`the unit is not a unit id (${unit})`);
   if (typeof input !== 'string' || !input.trim()) return no('the reviewer\'s inputs must be text');
@@ -443,6 +464,8 @@ export async function startReviewer(opts = {}) {
 
   const shellWhy = noZsh(zsh);
   if (shellWhy) return no(shellWhy);
+  const loginWhy = typeof loginShell === 'function' ? noZshLogin(loginShell) : 'loginShell must be a function';
+  if (loginWhy) return no(loginWhy);
 
   let emptyDir = null;
   let zdotDir = null;
