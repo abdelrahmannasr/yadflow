@@ -123,9 +123,14 @@ Words used below.
 
   ```text
   -p --output-format stream-json --verbose --setting-sources project --strict-mcp-config
-  --permission-mode dontAsk --allowedTools <allowList joined by ","> --max-turns <turns>
-  --max-budget-usd <usd> --settings <JSON of settings>
+  --permission-mode dontAsk --allowedTools <allowList joined by ","> --disallowedTools <DISALLOWED_TOOLS joined by ",">
+  --max-turns <turns> --max-budget-usd <usd> --settings <JSON of settings>
   ```
+
+  - `--disallowedTools` (Owner decision 43; T16): `DISALLOWED_TOOLS`, exported from `session-args.mjs`, holds whole
+    tool names only, none on the guard's table (`Bash` and the `RUN_TOOLS_*` names in `cli/hook.mjs`). Every
+    tool name Claude Code 2.1.358 lists that is not on that table is on it, so the model is never offered one.
+    The guard stays the main wall: inside a run it refuses every tool not on its table.
 
   - With `model` given: `--model <model>` after `--max-budget-usd`. With `effort` given: `--effort <effort>`
     after it. Neither is added by default (Owner decision 24).
@@ -170,7 +175,37 @@ Words used below.
     `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `CI_JOB_TOKEN`, `SDLC_GATE_TOKEN`, `NPM_TOKEN`,
     `NODE_AUTH_TOKEN`, `GIT_ASKPASS`, `SSH_ASKPASS`; and `GITLAB_ACCESS_TOKEN`, `OAUTH_TOKEN`, `YAD_PRODUCT_TOKEN`,
     `HOMEBREW_GITHUB_API_TOKEN`, `GITHUB_PAT` (Owner decision 35); and `CODEX_GITHUB_PERSONAL_ACCESS_TOKEN`,
-    `CODEX_CONNECTORS_TOKEN` (Owner decision 40).
+    `CODEX_CONNECTORS_TOKEN` (Owner decision 40); and `GITHUB_PERSONAL_ACCESS_TOKEN` (Owner decision 42).
+  - Removed, every variable named like a secret (Owner decisions 42 and 45; `SECRET_NAME`): its name, in any case,
+    holds `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `APIKEY`, `PASSPHRASE`, `WEBHOOK`, `JWT` or
+    `COOKIE`, or `AUTH` as a whole word (`(^|_)AUTH($|_)`: `NPM_CONFIG__AUTH`, `DOCKER_AUTH_CONFIG`, not
+    `GIT_AUTHOR_NAME`), or ends in `_PAT`, `_KEY`, `_PASS`, `_PWD` or `_SESSION` (not `PWD` or `OLDPWD`). One build
+    setting named like a secret is kept (`NOT_SECRET_VARS`): `TOKENIZERS_PARALLELISM`. Only names are
+    read, never values, and only `base`'s names: the variables `cleanEnv` sets itself match none and are set after
+    it. Kept although named like a secret (`SECRET_KEPT_VARS`), the logins a session needs: the `HOST_KEPT_VARS`
+    the rule matches (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`,
+    `CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS`, `CLAUDE_CODE_SKIP_GOOGLE_CREDENTIAL_CHECK`, `CLAUDE_CODE_CLIENT_KEY`,
+    `CLAUDE_CODE_CLIENT_KEY_PASSPHRASE`, the six `CLAUDE_CODE_SKIP_*_AUTH`, `CLAUDE_CODE_ENABLE_PROXY_AUTH_HELPER`,
+    `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`), then each login name Claude Code's docs give (env-vars, authentication,
+    amazon-bedrock, google-vertex-ai and microsoft-foundry pages, and platform.claude.com's WIF reference, read
+    2026-12-29; each also in the 2.1.358 binary): `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+    `ANTHROPIC_AWS_API_KEY`, `ANTHROPIC_IDENTITY_TOKEN` and `ANTHROPIC_IDENTITY_TOKEN_FILE` (the `oidc_federation`
+    login; its ids match no rule and stay), `AWS_SECRET_ACCESS_KEY`,
+    `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `AWS_SHARED_CREDENTIALS_FILE`, `GOOGLE_APPLICATION_CREDENTIALS`,
+    `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_AUTH_TOKEN`; and Codex's `OPENAI_API_KEY`. Not kept: the cloud
+    SDKs' other credential names that no Claude Code docs page gives (`AWS_WEB_IDENTITY_TOKEN_FILE`,
+    `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AZURE_CLIENT_SECRET`, `AZURE_FEDERATED_TOKEN_FILE`): a login through one
+    of them fails loudly; a profile file or `az login` still works. Also caught, though not secrets: counts such
+    as `MAX_THINKING_TOKENS` and `MAX_MCP_OUTPUT_TOKENS` (the session uses Claude Code's defaults) and names such
+    as `TOKENIZER_PATH`; a build that needs one fails loudly. Not caught: a secret whose name has none of the
+    words, and a password inside a URL (`DATABASE_URL`, `SENTRY_DSN`; recorded only).
+  - Removed for the checks only (`forChecks: true`, which `runChecksClean` passes; Owner decision 44;
+    `CHECKS_LOGIN_VARS`): every login a session keeps, as the checks never need one: every `HOST_KEPT_VARS` name
+    (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` too: they are the folders of the Claude and Codex logins, and no check
+    runs Claude Code or Codex), every `SECRET_KEPT_VARS` name, `AWS_ACCESS_KEY_ID`, and the rest of the federation
+    login (`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`,
+    `ANTHROPIC_WORKSPACE_ID`, `ANTHROPIC_PROFILE`, `ANTHROPIC_CONFIG_DIR`). The writer cannot get this split:
+    Claude Code passes its own environment to its Bash tool (R7c).
   - Removed because each turns the hooks off or weakens the guard: `CLAUDE_CODE_SIMPLE` (what `--bare` sets),
     `CLAUDE_CODE_SAFE_MODE` (what `--safe-mode` sets), `YAD_HOOK_DISABLE`, `YAD_NO_PREAPPROVE`, `YAD_BIN`.
   - Removed: `GIT_CONFIG_COUNT`, every `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, and
@@ -197,23 +232,26 @@ Words used below.
     decision 40), whatever `base` holds.
   - Set: `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR` to `emptyDir`, and `YAD_AUTOPILOT_RUN` to `marker`
     (for the checks too: Owner decision 29).
-  - Kept: everything else, the Claude and Codex logins with it (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
-    `CLAUDE_CONFIG_DIR`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_HOME`, `HOME`, `PATH`).
+  - Kept: every other variable not removed above, the Claude and Codex logins with it (`ANTHROPIC_API_KEY`,
+    `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_HOME`, `HOME`, `PATH`).
   - `marker` must be `<goal-id>/<run-id>` with both ids valid (`goalIdOk`, `runIdOk`); else it throws.
 - **R7a — the empty folder.** `makeEmptyDir()` makes a new folder under the system temp folder, mode `0700`, and
   answers its real path. `emptyDirOk(p)` is true only for an absolute path to a real folder (not a link) that
   holds nothing. A session never starts with a folder that is not empty.
 - **R7b — checks with no credential** (TC-41; Owner decision 22). `runChecksClean(repoDir, { base, product,
   marker, emptyDir, timeoutMs })` runs `"<node>" "<engine root>/bin/yad.mjs" run checks --json --no-fetch [--base <base>]
-  [--product <product>]` as a child process in `repoDir`, with `cleanEnv(process.env, …)`, in its own process
-  group, and answers `{ ok, code, json, stderr }`. `json` is the parsed answer or null. `--no-fetch`: with no
+  [--product <product>]` as a child process in `repoDir`, with `cleanEnv(process.env, { …, forChecks: true })`
+  (Owner decision 44), in its own process group, and answers `{ ok, code, json, stderr }`. `json` is the parsed answer or null. `--no-fetch`: with no
   credential a fetch would fail, so the runner fetches first with its own login (S08). `runChecks` itself does
   not change.
 - **R7c — what this does not stop** (Owner decision 9). The environment stops the usual ways a program finds the
   owner's login. It does not stop a program that looks for it on purpose: the macOS keychain (where `gh` and the
   system git helper `osxkeychain` keep tokens), a git run with its own `-c credential.helper=…` or
-  `GIT_CONFIG_COUNT=0`, files such as `~/.git-credentials` and `~/.config/gh/hosts.yml`, and SSH keys in `~/.ssh`
-  that have no passphrase. Nor a gateway or proxy: `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS` and
+  `GIT_CONFIG_COUNT=0`, files such as `~/.git-credentials` and `~/.config/gh/hosts.yml` (and `KUBECONFIG` and
+  `DOCKER_CONFIG`, kept paths to login files), and SSH keys in `~/.ssh`
+  that have no passphrase. The checks get no login variable (Owner decision 44), but a check script can still use the
+  owner's login files under `HOME` (such as `~/.aws/credentials`, gcloud's saved credentials, `~/.codex/auth.json`) and
+  the keychain logins of `claude`, `codex`, `aws` and `gcloud`; only a second system user (Owner decision 41) closes it. Nor a gateway or proxy: `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS` and
   `HTTPS_PROXY` stay, as the owner's own set-up may need them, and a run cannot tell the owner's gateway from one a
   host app set. Nor host apps reached over a local socket (Owner decision 41): the Orca command-line tool on
   `PATH` reaches the Orca app with no `ORCA_*` variable (`orca status` answered "connected" under `env -i`), and
@@ -222,7 +260,9 @@ Words used below.
   logged-in terminals. The writer is kept out by its allow-list; check scripts are not. The later story
   that limits the network (Owner decision 33) fixes it, for example with a second system user (Owner decision 9,
   option b), before any real run. Nor `BASH_ENV`, a file bash runs before every non-interactive script, the gate
-  scripts included: it is kept today (recorded only). The code comment at the top of `session-env.mjs` says so,
+  scripts included: it is kept today (recorded only). Nor the logins the writer keeps on purpose (R7,
+  `SECRET_KEPT_VARS`): Claude Code passes its environment to its own Bash tool, so they reach every shell command
+  the writer runs; the checks do not get them (Owner decision 44). The code comment at the top of `session-env.mjs` says so,
   and so does the "Risks" note this spec asks for in Owner decision 9.
 
 ### The writer's stream (`cli/auto/session-stream.mjs`, new)
@@ -532,8 +572,8 @@ takes its recommended option.
 
 ### Owner decisions added during the build
 
-The task reviews found eleven more choices. The owner took the recommended option of each: decision 39 on
-2026-12-28, decisions 40 and 41 on 2026-12-29, the others on 2026-12-27.
+The task reviews and T10's runs found fifteen more choices. The owner took the recommended option of each:
+decision 39 on 2026-12-28, decisions 40 to 45 on 2026-12-29, the others on 2026-12-27.
 
 31. **How the allow-list names the file tools** (R6; found in the T04 review). Claude Code's permission docs: "With
     an `Edit(*)`, `Write(*)`, or `NotebookEdit(*)` allow rule, you pre-approve the tool only in the working
@@ -634,6 +674,41 @@ The task reviews found eleven more choices. The owner took the recommended optio
       decision 33), for example with a second system user (Owner decision 9, option b), before any real run, and
       ask the owner for an architecture risk row through a change. **Recommended.**
     - (b) Also drop the host tools' folders from `PATH` now.
+42. **A login variable on no list** (R7; found in T10's rerun of step 2, on 2026-12-29, after T13 and T14). The
+    owner's shell sets `GITHUB_PERSONAL_ACCESS_TOKEN`. `cleanEnv` lists `GITHUB_PAT` but not this name, so it
+    reached the session's Bash tool and would reach every check script. That breaks R7's rule that no GitHub
+    login reaches the session. A list of names always misses the next one.
+    - (a) Add the name, and also drop every variable named like a secret: its name, in any case, holds `TOKEN`,
+      `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL`, or ends in `_PAT` or `_KEY`; the Claude and Codex logins a
+      session needs are kept by name (T15). **Recommended.**
+    - (b) Add the name only.
+43. **Claude Code's own tools for other sessions** (R4; found in T10's rerun of step 2, on 2026-12-29). With
+    T13's environment, Claude Code 2.1.358 still lists in every session its own `SendMessage`, `ListAgents`,
+    `Task`, `CronCreate`, `Workflow`, `WebSearch` and others. They use the session's own messaging socket, not a
+    link to the parent session, but `ListAgents` can see the other Claude sessions on this machine. The rerun's
+    `init.tools`: `Task`, `Bash`, `CronCreate`, `CronDelete`, `CronList`, `Edit`, `EnterWorktree`, `ExitWorktree`,
+    `Glob`, `Grep`, `ListAgents`, `McpTaskCheck`, `Monitor`, `NotebookEdit`, `PushNotification`, `Read`,
+    `RemoteTrigger`, `ReportFindings`, `SavePlugin`, `ScheduleWakeup`, `SendMessage`, `Skill`, `TaskStop`,
+    `ToolSearch`, `WebSearch`, `Workflow`, `Write`. The guard already refuses every tool not on its table inside a
+    run (`cli/hook.mjs`, `RUN_TOOLS_*`).
+    - (a) Also pass `--disallowedTools` with these whole tool names, so the model is never offered them; the guard
+      stays the main wall (T16). TC-39's "exactly AD3's flags" then gains one (mismatch 16). **Recommended.**
+    - (b) The guard only; change T10's tool check.
+44. **The checks get the session's logins** (R7, R7b; found in the T15 review). `runChecksClean` used the same
+    environment as the session, so the kept logins reached every check script too: `ANTHROPIC_API_KEY`,
+    `OPENAI_API_KEY`, the AWS and Google Cloud keys. A check script the session edited could use them to spend
+    money, deploy, or push to a cloud registry. This was true before T15 too. The checks never need these logins.
+    - (a) The checks drop every kept login (`cleanEnv(…, { forChecks: true })`, `CHECKS_LOGIN_VARS`), and the
+      folders that hold the Claude and Codex logins; the writer keeps its own, and R7c says why it cannot be split
+      (T15). **Recommended.**
+    - (b) Record it only.
+45. **Secret names the rule misses** (R7; found in the T15 review). The rule of decision 42 missed some publish and
+    post logins: names with `AUTH` as a word (`NPM_CONFIG__AUTH`, `HATCH_INDEX_AUTH`, `DOCKER_AUTH_CONFIG`),
+    `APIKEY` (`DD_APIKEY`), `PASSPHRASE`, `WEBHOOK` (`SLACK_WEBHOOK_URL`), `JWT`, `COOKIE`, and names ending in
+    `_PASS`, `_PWD` or `_SESSION`. The reviewer found few names these would catch by mistake.
+    - (a) Widen the rule with these parts; the Claude Code logins they match stay through `HOST_KEPT_VARS`, and
+      `TOKENIZERS_PARALLELISM` is kept by name (T15). **Recommended.**
+    - (b) Keep the rule as it is.
 
 ### Mismatches found between the inputs
 
@@ -654,6 +729,7 @@ The task reviews found eleven more choices. The owner took the recommended optio
 | 13 | AD17's variable list leaves out `CLAUDE_CODE_SIMPLE` and `CLAUDE_CODE_SAFE_MODE`, which turn hooks off | AD17 | Owner decision 8 |
 | 14 | `cli/agent-guard.mjs` and the guard templates say "Codex has no hooks"; codex-cli 0.179.0 has hooks (`--dangerously-bypass-hook-trust`) | `checks/agent-guard.mjs` header | not changed here (a comment only); `--ignore-user-config` keeps the owner's hooks out |
 | 15 | The architecture's risk row counts "denied calls … from its stream"; the docs say the `permission_denied` event skips the hook's denials | architecture, "New risks" | Owner decision 20 |
+| 16 | AD3 lists the writer's flags, and TC-39 checks "exactly AD3's flags"; `--disallowedTools` is not among them | AD3; TC-39 | Owner decision 43 |
 
 ## Not in this story
 
@@ -697,7 +773,7 @@ and PR. So:
 | 0 | T01, then T02 | now; T02 once T01 is merged |
 | 1 | T03, T04, T05, T06, T07, T08, all at the same time | T02 is merged |
 | 2 | T09; T11 and T12 (each needs only T01) | T03 to T08 are all merged (T09) |
-| 3 | T13, then T14; then T10 (the manual check; needs the owner's yes) | T09 is merged (T13); T13 is merged (T14); T13 and T14 are merged (T10) |
+| 3 | T13, then T14; T15 and T16 at the same time; then T10 (the manual check; needs the owner's yes) | T09 is merged (T13); T13 is merged (T14); T14 is merged (T15, T16); T13 to T16 are merged (T10) |
 
 **Dependencies.**
 
@@ -725,6 +801,8 @@ and PR. So:
 | T12 | 2 | `cli/hook.mjs`, `cli/test-auto-run-guard.mjs` |
 | T13 | 3 | `cli/auto/session-env.mjs`, `cli/test-auto-session/env.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
 | T14 | 3 | `cli/auto/session.mjs`, `cli/test-auto-session/run.mjs` |
+| T15 | 3 | `cli/auto/session-env.mjs`, `cli/test-auto-session/env.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
+| T16 | 3 | `cli/auto/session-args.mjs`, `cli/test-auto-session/args.mjs` |
 
 No existing test changes on purpose. The `test-run-checks.mjs` tests must pass unchanged after T04, and the
 `test-auto-integrity.mjs` tests unchanged after T10 (T10 only adds one).
@@ -948,8 +1026,9 @@ The whole suite, `npm run coverage` and lint pass.
 - `cli/test-auto-integrity.mjs` (adds one test: the shipped file reads)
 - `specs/EP-autopilot-run-S07/spec.md` (adds the "Manual check record" below)
 
-**Covers:** criterion 7; manual check 1 (Owner decisions 10, 39). Wave 3; needs T09, T13 and T14. After T13 and
-T14 merge, T10 runs again from step 2 (Owner decision 39).
+**Covers:** criterion 7; manual check 1 (Owner decisions 10, 39, 42, 43). Wave 3; needs T09, T13, T14, T15 and
+T16. After T13 and T14 merge, T10 runs again from step 2 (Owner decision 39); after T15 and T16 merge, it runs
+step 2 again (Owner decisions 42 and 43).
 
 **Needs the owner's yes before it starts.** It starts real Claude Code and Codex sessions, which cost money
 (about $1 to $3 at API prices in all, each run capped below). Only the owner, or someone the owner names, runs
@@ -1018,8 +1097,10 @@ engine checkout; `$T` is a new temp folder.
      `envHasGhToken: false`; `init.version` is `2.1.358` and `init.permissionMode` is `dontAsk`;
    - in `writer.jsonl`, the `system/init` event's `plugins` holds only entries whose `path` is `builtin`
      (2.1.358 always lists its own `cc-plugin-*` ones), and `mcp_servers` only built-in ones; the session's
-     environment holds no `CLAUDE_CODE_MESSAGING_*` (Owner decision 39); the `tools` list has no `SendMessage`
-     or `ListAgents`, and the user `CLAUDE.md`, skills and agents under the config folder do not load (Owner
+     environment holds no `CLAUDE_CODE_MESSAGING_*` (Owner decision 39) and no variable named like a secret but
+     the kept logins (`SECRET_NAME`, `SECRET_KEPT_VARS`; Owner decision 42); the `tools` list holds only `Bash`
+     and names on the guard's table (`RUN_TOOLS_EDIT`, `RUN_TOOLS_READ`, `RUN_TOOLS_FREE` in `cli/hook.mjs`), so a
+     tool a later version adds fails this check (Owner decision 43), and the user `CLAUDE.md`, skills and agents under the config folder do not load (Owner
      decision 40); **record** the real lines 2.1.358 prints before `init` (for T14);
    - `probe.log` has one line per tool call, for `Read`, `Edit` and each `Bash` call (the matcher `*` covers
      every tool), each with `run` `G-check/R-20261227-0000` and `gh` null;
@@ -1199,6 +1280,50 @@ S06's `no-add-ons` check stay the walls that stop an add-on from loading.
 - the built-in `cc-plugin-*` entries and `claude-artifacts` are allowed and listed in the answer;
 - tested with a fake `claude` that prints such an `init` event: an outside plug-in, another tool server,
   `claude-artifacts` alone, and only built-in entries;
+- the whole suite and lint pass.
+
+## T15 — the clean environment drops every variable named like a secret
+**Files:**
+- `cli/auto/session-env.mjs`
+- `cli/test-auto-session/env.mjs`
+- `specs/EP-autopilot-run-S07/spec.md`
+
+**Covers:** Owner decisions 42, 44 and 45 (and the spec text of decision 43). Wave 3; needs T14.
+
+**Done when:**
+- `GITHUB_PERSONAL_ACCESS_TOKEN` is on `LOGIN_VARS`;
+- `cleanEnv` drops every variable of `base` whose name matches `SECRET_NAME` (R7), except `SECRET_KEPT_VARS`, each
+  kept name given with its docs page in the module comment; the kept list rescues a name from this rule only,
+  never from `LOGIN_VARS`, `GUARD_VARS` or a host family;
+- the rule has decision 45's parts, and `TOKENIZERS_PARALLELISM` is kept by name; the federation login
+  (`ANTHROPIC_IDENTITY_TOKEN`, `ANTHROPIC_IDENTITY_TOKEN_FILE`) is kept for the session;
+- `runChecksClean` passes `forChecks: true`, and `cleanEnv` then also drops `CHECKS_LOGIN_VARS` (decision 44);
+- the module comment, R7 and R7c say what the rule catches that is not a secret, what it misses, and why the
+  writer keeps its logins;
+- tests: the name is dropped; names shaped like a secret in several forms and cases are dropped; the kept list is
+  exact and each kept login stays; names close to the rule stay (`KEYBOARD`, `PATH`, `X_PATH`, `PATTERN_X`,
+  `AWS_ACCESS_KEY_ID`, `PWD`, `GIT_AUTHOR_NAME`, `XDG_SESSION_TYPE`, …); what `cleanEnv` sets itself is never
+  caught; a real child sees none of the dropped names; the checks' environment holds no kept login while the
+  session's keeps each, and a gate run by `runChecksClean` sees none; a mutation check per part of the rule, per
+  anchor, for the case flag, for the kept lists and for the checks' drop;
+- this spec has decisions 42 to 45, R4's `--disallowedTools`, R7's rule, mismatch 16, T15 and T16, and T10's new
+  checks;
+- the session tests and lint pass.
+
+## T16 — the writer is never offered the tools the guard refuses
+**Files:**
+- `cli/auto/session-args.mjs`
+- `cli/test-auto-session/args.mjs`
+
+**Covers:** Owner decision 43. Wave 3; needs T14. Built at the same time as T15 (no file in common).
+
+**Done when:**
+- `session-args.mjs` exports `DISALLOWED_TOOLS`, a frozen list of whole tool names, each once, none on the guard's
+  table (`Bash` and the `RUN_TOOLS_*` names), with every name of the T10 rerun's `init.tools` (decision 43) on one
+  of the two;
+- `writerArgs` adds `--disallowedTools <DISALLOWED_TOOLS joined by ",">` right after `--allowedTools` (R4), once;
+- tests: the array in R4's order, the list's shape, no name on both lists, and the guard refuses each name on it
+  inside a run; a mutation check;
 - the whole suite and lint pass.
 <!-- /yad:tasks -->
 

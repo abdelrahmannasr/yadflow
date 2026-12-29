@@ -1,8 +1,9 @@
-// EP-autopilot-run-S07 (R7–R7c; architecture AD17; Owner decisions 8, 9, 22, 29): the clean environment an agent
+// EP-autopilot-run-S07 (R7–R7c; architecture AD17; Owner decisions 8, 9, 22, 29, 42): the clean environment an agent
 // session and its checks run in. `cleanEnv` takes the owner's environment and answers a copy with no GitHub or
-// GitLab login in it, nothing that turns the hooks off or weakens the guard, git's credential helpers cleared,
-// `gh` and `glab` pointed at an empty folder, and the run marker set. The Claude and Codex logins stay: a session
-// needs them to work. `runChecksClean` runs `yad run checks` as a child process in that environment (TC-41).
+// GitLab login in it, no other variable named like a secret, nothing that turns the hooks off or weakens the guard,
+// git's credential helpers cleared, `gh` and `glab` pointed at an empty folder, and the run marker set. The Claude
+// and Codex logins stay: a session needs them to work. `runChecksClean` runs `yad run checks` as a child process
+// in that environment (TC-41).
 //
 // What this does NOT stop (R7c; Owner decision 9). The environment stops the usual ways a program finds the
 // owner's login. It does not stop a program that looks for it on purpose:
@@ -64,6 +65,9 @@ export const LOGIN_VARS = Object.freeze([
   'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'YAD_PRODUCT_TOKEN', 'HOMEBREW_GITHUB_API_TOKEN', 'GITHUB_PAT',
   // Owner decision 40 (the T13 review): the GitHub and connector tokens Codex reads.
   'CODEX_GITHUB_PERSONAL_ACCESS_TOKEN', 'CODEX_CONNECTORS_TOKEN',
+  // Owner decision 42 (T10's rerun, 2026-12-29): a GitHub token set in the owner's own shell that reached the
+  // session's Bash tool. SECRET_NAME below catches it too; the name stays here so the list says what is known.
+  'GITHUB_PERSONAL_ACCESS_TOKEN',
 ]);
 // Each turns the hooks off or weakens the guard. `CLAUDE_CODE_SIMPLE` is what `--bare` sets, and
 // `CLAUDE_CODE_SAFE_MODE` what `--safe-mode` sets.
@@ -112,10 +116,62 @@ export const CLAUDE_LOGIN_VARS = Object.freeze([
 // and `CODEX_CA_CERTIFICATE` for a company's TLS proxy; each is in the codex-cli 0.179.0 binary). The other logins
 // match no family and stay as they are: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and the other `ANTHROPIC_*`
 // (`ANTHROPIC_UNIX_SOCKET` aside), `OPENAI_API_KEY`, `HTTPS_PROXY`, and `HOME` and `USER`, through which Claude Code
-// finds its login in the macOS keychain.
+// finds its login in the macOS keychain. Those of them named like a secret are kept by name (SECRET_KEPT_VARS).
 export const HOST_KEPT_VARS = Object.freeze(['CLAUDE_CONFIG_DIR', ...CLAUDE_LOGIN_VARS, 'CODEX_HOME', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'CODEX_CA_CERTIFICATE']);
 // A host session's variable: in a family above, and not kept.
 const hostVar = (k) => !HOST_KEPT_VARS.includes(k) && (HOST_VARS.includes(k) || HOST_PREFIXES.some((p) => k.startsWith(p)));
+
+// Owner decision 42 (T10's rerun, 2026-12-29: `GITHUB_PERSONAL_ACCESS_TOKEN`, not on any list, reached the session's
+// Bash tool). A list of names always misses one, so every variable NAMED like a secret goes too: its name, in any
+// case, holds `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL`, or ends in `_PAT` or `_KEY`. Owner decision
+// 45 (the T15 review) adds the names of publish and post logins: `AUTH` as a whole word (`NPM_CONFIG__AUTH`,
+// `HATCH_INDEX_AUTH`, `DOCKER_AUTH_CONFIG`; not `GIT_AUTHOR_NAME`), `APIKEY`, `PASSPHRASE`, `WEBHOOK`, `JWT` and
+// `COOKIE` anywhere, and the endings `_PASS`, `_PWD` and `_SESSION` (not `PWD` or `OLDPWD`). The rule looks at
+// names only, never at values, and only at `base`'s names: the variables cleanEnv sets itself are set after it.
+// What it catches that is not a secret: counts such as `MAX_THINKING_TOKENS` and `MAX_MCP_OUTPUT_TOKENS` (a
+// session then uses Claude Code's defaults) and a name such as `TOKENIZER_PATH`; a build that needs one fails
+// loudly. One build setting is kept by name (`NOT_SECRET_VARS`). What it misses: a secret whose name has none of
+// these words, a password inside a URL (`DATABASE_URL`, `SENTRY_DSN`), a value in a file, and the gaps of R7c.
+export const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY|PASSPHRASE|WEBHOOK|JWT|COOKIE|(?:^|_)AUTH(?:$|_)|_PAT$|_KEY$|_PASS$|_PWD$|_SESSION$/i;
+// Named like a secret, and not one: the Hugging Face tokenizers' thread switch, which builds set.
+export const NOT_SECRET_VARS = Object.freeze(['TOKENIZERS_PARALLELISM']);
+// The logins a session needs, kept although named like a secret: `HOST_KEPT_VARS`, then each name Claude Code's
+// docs give for a login (code.claude.com/docs/en/env-vars, authentication, amazon-bedrock, google-vertex-ai and
+// microsoft-foundry, read 2026-12-29; each is also in the 2.1.358 binary), and Codex's `OPENAI_API_KEY`:
+//   - Anthropic's API: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` (a gateway's bearer token), and
+//     `ANTHROPIC_AWS_API_KEY` (Claude Platform on AWS);
+//   - Workload Identity Federation (the `oidc_federation` login): `ANTHROPIC_IDENTITY_TOKEN` and
+//     `ANTHROPIC_IDENTITY_TOKEN_FILE` (the authentication page and platform.claude.com's WIF reference); its ids
+//     (`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, …) match no rule and stay;
+//   - Amazon Bedrock: `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (with `AWS_ACCESS_KEY_ID`, which the rule
+//     does not catch), `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key), and `AWS_SHARED_CREDENTIALS_FILE` (a path);
+//   - Google Cloud: `GOOGLE_APPLICATION_CREDENTIALS` (the path of a key or credential file);
+//   - Microsoft Foundry: `ANTHROPIC_FOUNDRY_API_KEY` and `ANTHROPIC_FOUNDRY_AUTH_TOKEN`.
+// Not kept: the cloud SDKs' other credential names that no Claude Code docs page gives, such as
+// `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AZURE_CLIENT_SECRET` and
+// `AZURE_FEDERATED_TOKEN_FILE` (each in the binary). A login through one of them fails loudly at the first
+// request; a profile file (`AWS_PROFILE`, `~/.aws`) or `az login` still works. Every name kept here reaches the
+// session's own Bash tool: Claude Code passes its environment on, so the writer cannot be split (R7c).
+export const SECRET_KEPT_VARS = Object.freeze([
+  ...HOST_KEPT_VARS.filter((k) => SECRET_NAME.test(k)),
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
+  'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_BEARER_TOKEN_BEDROCK', 'AWS_SHARED_CREDENTIALS_FILE',
+  'GOOGLE_APPLICATION_CREDENTIALS', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'OPENAI_API_KEY',
+]);
+// Named like a secret, and neither a kept login nor a known setting.
+const secretVar = (k) => SECRET_NAME.test(k) && !SECRET_KEPT_VARS.includes(k) && !NOT_SECRET_VARS.includes(k);
+
+// Owner decision 44 (the T15 review): the checks never need a Claude, Codex or cloud login, and a check script the
+// session edited could use one to spend money, deploy or push to a cloud registry. So `runChecksClean` drops
+// them too: every kept host name (`HOST_KEPT_VARS`: the Claude Code logins and provider switches, and
+// `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, the folders that hold the Claude and Codex logins; no check runs Claude
+// Code or Codex), every `SECRET_KEPT_VARS`, the other half of an AWS key (`AWS_ACCESS_KEY_ID`), and the rest of
+// the federation login (its ids, `ANTHROPIC_PROFILE` and `ANTHROPIC_CONFIG_DIR`, the folder of its profiles).
+export const CHECKS_LOGIN_VARS = Object.freeze([...new Set([
+  ...HOST_KEPT_VARS, ...SECRET_KEPT_VARS, 'AWS_ACCESS_KEY_ID',
+  'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID', 'ANTHROPIC_SERVICE_ACCOUNT_ID', 'ANTHROPIC_WORKSPACE_ID',
+  'ANTHROPIC_PROFILE', 'ANTHROPIC_CONFIG_DIR',
+])]);
 
 // git settings given through the environment. They go, every `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`
 // whatever its number, and two settings take their place: an empty `credential.helper`, which clears every helper
@@ -140,14 +196,16 @@ function markerOk(marker) {
 // The clean environment, a new object with no prototype, so nothing inherited (an `Object.prototype` value, or
 // a `__proto__` key in parsed JSON) can reach a child; only `base`'s own keys whose values are text are copied.
 // `base` is not changed. A bad marker throws. So does an `emptyDir` that is
-// not an absolute path: an undefined one would leave `gh` reading the owner's own config.
-export function cleanEnv(base, { marker, emptyDir } = {}) {
+// not an absolute path: an undefined one would leave `gh` reading the owner's own config. `forChecks: true` also
+// drops the logins a session keeps (CHECKS_LOGIN_VARS; Owner decision 44).
+export function cleanEnv(base, { marker, emptyDir, forChecks = false } = {}) {
   if (!markerOk(marker)) throw new Error(`the run marker must be <goal-id>/<run-id> with both ids valid (got ${JSON.stringify(marker)})`);
   if (typeof emptyDir !== 'string' || !path.isAbsolute(emptyDir)) throw new Error('emptyDir must be the absolute path of an empty folder (makeEmptyDir)');
   const env = Object.create(null);
   for (const k of Object.keys(base ?? {})) {
     const v = base[k];
-    if (typeof v !== 'string' || LOGIN_VARS.includes(k) || GUARD_VARS.includes(k) || GIT_CONFIG_VAR.test(k) || hostVar(k)) continue;
+    if (typeof v !== 'string' || LOGIN_VARS.includes(k) || GUARD_VARS.includes(k) || GIT_CONFIG_VAR.test(k) || hostVar(k) || secretVar(k)) continue;
+    if (forChecks && CHECKS_LOGIN_VARS.includes(k)) continue;
     env[k] = v;
   }
   env.GIT_CONFIG_COUNT = '2';
@@ -194,8 +252,8 @@ export const LEFTOVER_WAIT_MS = 2_000;
 
 const refused = (why) => Promise.resolve({ ok: false, code: null, json: null, stderr: '', timedOut: false, why });
 
-// R7b (TC-41; Owner decision 22): `yad run checks --json --no-fetch` in `repoDir`, as a child process with the
-// clean environment, in its own process group. `--no-fetch`: with no credential a fetch would fail, so the runner
+// R7b (TC-41; Owner decisions 22 and 44): `yad run checks --json --no-fetch` in `repoDir`, as a child process with
+// the clean environment for checks (no Claude, Codex or cloud login either), in its own process group. `--no-fetch`: with no credential a fetch would fail, so the runner
 // fetches first with its own login (S08). Answers a promise of `{ ok, code, json, stderr, timedOut }`: `json` is
 // the parsed answer or null, `stderr` its last 64 KiB (the gates' output), `ok` only for exit 0 with an answer;
 // `leftover: true` when something in the group outlived SIGKILL. It answers once the group is gone, or at
@@ -214,7 +272,7 @@ export function runChecksClean(repoDir, {
     if (v !== undefined && v !== null && (typeof v !== 'string' || v === '' || v.startsWith('-'))) return refused(`--${name} must be a ref or a path, not an option`);
   }
   let childEnv;
-  try { childEnv = cleanEnv(env, { marker, emptyDir }); } catch (e) { return refused(e.message); }
+  try { childEnv = cleanEnv(env, { marker, emptyDir, forChecks: true }); } catch (e) { return refused(e.message); }
   for (const k of GIT_PLACE_VARS) delete childEnv[k];
   const args = [path.join(engineRoot, 'bin', 'yad.mjs'), 'run', 'checks', '--json', '--no-fetch',
     ...(base ? ['--base', base] : []), ...(product ? ['--product', product] : [])];
