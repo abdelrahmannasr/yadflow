@@ -136,6 +136,21 @@ test('S10: a git replace ref does not change what base holds (guard-unchanged)',
   } finally { s.done(); }
 });
 
+test('T10: the shipped tested-versions.json reads: x.y.z versions, and exactly the keys claude-code and codex', async () => {
+  const r = readTestedVersions();
+  assert.ok(r.versions, r.why);
+  assert.ok(r.versions.length > 0);
+  for (const v of r.versions) assert.match(v, /^\d+\.\d+\.\d+$/);
+  const o = JSON.parse(fs.readFileSync(TESTED_VERSIONS_PATH, 'utf8'));
+  assert.deepEqual(Object.keys(o).sort(), ['claude-code', 'codex']);
+  // The reviewer reads the `codex` list of the same file.
+  const { readTestedCodex } = await import('./auto/session-review.mjs');
+  const c = readTestedCodex();
+  assert.ok(c.versions, c.why);
+  assert.ok(c.versions.length > 0);
+  for (const v of c.versions) assert.match(v, /^\d+\.\d+\.\d+$/);
+});
+
 test('S10: the constants: the timeout floor follows the guard wall time; the default paths', () => {
   assert.equal(HOOK_TIMEOUT_MIN_S, Math.ceil((GUARD_WALL_MS + 10_000) / 1000));
   assert.equal(HOOK_TIMEOUT_MIN_S, 22);
