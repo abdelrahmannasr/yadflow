@@ -181,11 +181,62 @@ function stoppedNow(stop) {
   return st.stopped ? `Autopilot is stopped${st.reason ? ` (${st.reason})` : ''}, so no session was started` : null;
 }
 
+// T14 (Owner decision 39): the add-ons a writer loaded, from its stream's `system/init` events. Allowed: a plug-in
+// built into Claude Code (an object whose `path` is `builtin`, whose `source` ends `@builtin`, and whose `name` is
+// text) and the built-in `claude-artifacts` tool server, whatever its `status` (Owner decision 25: it may load, and
+// the guard refuses its tools). Anything else, and a `plugins` or `mcp_servers` that is not a list, is an add-on.
+// Every init event is judged, a later one too. On an add-on the init line still goes to the stream parser (so the
+// answer keeps the version, model and session id), the group is ended at once as end() ends it (`stopBy:
+// 'add-on'`), and no later line is read or handed on. Fail closed: before the first init event only `system` events
+// may come; any other event (a tool use, a result) or a line that is not a JSON object ends the session too (an init
+// line too long to keep is dropped by startGroup, so the event after it is refused this way), and a session that
+// ends with no init event at all is an `error`.
+//
+// What T14 can claim, and what it cannot. Claude Code starts its tool servers (init reports their `status`) and runs
+// its SessionStart hooks before it prints `init`, and the prompt is already on standard input. So T14 is a wall
+// against an add-on being USED: once one is listed, no model turn, tool call or result is read or acted on, and the
+// whole group is ended. It cannot claim that an outside plug-in's SessionStart hook never ran, that its tool server
+// never started or reached the network, or that a process that left the group (`setsid`) is gone. T13's dropped
+// variables and S06's `no-add-ons` check are the walls that stop the loading; T14 finds it and limits what follows.
+// For later, not done here: the built-in names could be pinned per tested Claude Code version in
+// `tested-versions.json` (T10's file), so a new built-in shows as a refusal until it is reviewed.
+//
+// The reviewer has no such check: `codex exec --json` prints no event that lists plug-ins or tool servers
+// (`thread.started` holds only its id), and `--ignore-user-config` keeps the owner's own tool servers out.
+export const BUILTIN_SERVERS = Object.freeze(['claude-artifacts']);
+const shownName = (v) => forTerminal(String(typeof v === 'string' ? v : JSON.stringify(v) ?? String(v)).slice(0, 120));
+export function addOnsOf(init) {
+  const plugins = [];
+  const mcpServers = [];
+  const refused = [];
+  const pl = isPlainObject(init) ? init.plugins : undefined;
+  const ms = isPlainObject(init) ? init.mcp_servers : undefined;
+  if (!Array.isArray(pl)) refused.push('the plug-in list is not a list');
+  else {
+    for (const e of pl) {
+      const builtin = isPlainObject(e) && e.path === 'builtin' && typeof e.source === 'string' && e.source.endsWith('@builtin') && typeof e.name === 'string';
+      if (builtin) plugins.push({ name: shownName(e.name), source: shownName(e.source) });
+      else refused.push(`the plug-in ${shownName(isPlainObject(e) ? e.name ?? e : e)}${isPlainObject(e) && typeof e.path === 'string' ? ` (${shownName(e.path)})` : ''}`);
+    }
+  }
+  if (!Array.isArray(ms)) refused.push('the tool server list is not a list');
+  else {
+    for (const e of ms) {
+      if (isPlainObject(e) && BUILTIN_SERVERS.includes(e.name)) mcpServers.push(e.name);
+      else refused.push(`the tool server ${shownName(isPlainObject(e) ? e.name ?? e : e)}`);
+    }
+  }
+  return { plugins, mcpServers, refused };
+}
+
 // R16 — one writer session (`claude -p`) for one unit, in its worktree. `repoDirs` (optional) are the registered
 // repos' folders: like the worktree and the Product, no program inside them is run.
 // → { ok: false, why } before anything starts, or once done:
 //   { ok: true, pgid, result, usage: { costMicroUsd, tokens, read }, denied, elapsedMin, init, exitCode, stderrTail,
-//     settings, guardPath, env, stopBy, startError }.
+//     settings, guardPath, env, stopBy, startError, addOns: { plugins, mcpServers }, addOnWhy }.
+// `addOnWhy` is null, or why the session was ended for its add-ons (T14); then `result` is `error` and `stopBy`
+// is `'add-on'`, unless the owner's stop or the wall time came first: then `stopped` with that `stopBy`, or
+// `timeout` with none (the group is still ended at once for the add-on).
 // A program that could not be started at all (no `claude` on PATH) answers { ok: false, why } after the fact:
 // no group was made and `onSpawn` was never called. An `onSpawn` that throws answers ok: true, `result: 'error'`
 // and its `startError`: the group existed, and was killed before it got the prompt.
@@ -235,10 +286,68 @@ export async function startWriter(opts = {}) {
     if (stopped) return no(stopped);
 
     const parser = claudeStreamParser();
-    const h = startGroup(prog.bin, args, {
+    // T14: the init event is judged before its line goes anywhere; a refusal ends the group and drops every
+    // later line.
+    let addOns = null;
+    let addOnWhy = null;
+    let endedForAddOn = false;
+    let h = null;
+    // Taken before startGroup, so a wall time startGroup has reached is always seen as reached here.
+    const t0 = process.hrtime.bigint();
+    const wallPassed = () => Number((process.hrtime.bigint() - t0) / 1000000n) >= wall;
+    // 'file' or 'kill-switch' (the names startGroup gives them), or null.
+    const ownerStop = () => {
+      try { const st = stopState(s.stop.root, s.stop.path); return st.stopped ? (st.source === 'kill' ? 'kill-switch' : 'file') : null; } catch { return null; }
+    };
+    // What had already begun to end the session when the add-on was seen: only the answer reads it.
+    let firstWas = null;
+    // The add-on always ends the group at once (end(): SIGTERM now, SIGKILL soon; the earliest kill stands), even
+    // when the owner's stop or the wall time came first: a stop file removed before startGroup reads it, or a wall
+    // timer that fires late, must not keep a session with an outside add-on running.
+    const refuse = (why) => {
+      addOnWhy = why;
+      const stop = ownerStop();
+      firstWas = stop ? { stop } : wallPassed() ? { wall: true } : null;
+      endedForAddOn = true;
+      try { h?.end?.(); } catch { /* ending already */ }
+    };
+    // A later init's allowed entries are listed too, once by name.
+    const listAllowed = (a) => {
+      if (!addOns) { addOns = { plugins: a.plugins, mcpServers: a.mcpServers }; return; }
+      for (const pl of a.plugins) if (!addOns.plugins.some((x) => x.name === pl.name)) addOns.plugins.push(pl);
+      for (const m of a.mcpServers) if (!addOns.mcpServers.includes(m)) addOns.mcpServers.push(m);
+    };
+    const watch = (line) => {
+      if (!line.trim()) return;
+      let ev;
+      try { ev = JSON.parse(line); } catch { ev = null; }
+      if (!isPlainObject(ev)) {
+        // After the first init, a broken line is the parser's to count (read: false).
+        if (!addOns) refuse('a line before the init event was not a JSON object, so the add-ons could not be read');
+        return;
+      }
+      if (ev.type === 'system' && ev.subtype === 'init') {
+        const a = addOnsOf(ev);
+        listAllowed(a);
+        if (a.refused.length) {
+          // The init values are kept; nothing after this line is.
+          parser.push(line);
+          refuse(`the session loaded add-ons that are not built in: ${a.refused.join('; ')}`);
+        }
+        return;
+      }
+      if (!addOns && ev.type !== 'system') refuse(`an event of type ${shownName(ev.type)} came before the init event, so the add-ons could not be read first`);
+    };
+    h = startGroup(prog.bin, args, {
       cwd: worktree, env: childEnv, input: prompt, onSpawn, onHandle,
       // The parser first: a caller's onLine that throws must not cost it the line.
-      onLine: (line) => { parser.push(line); if (onLine) { try { onLine(line); } catch { /* the caller's own */ } } },
+      onLine: (line) => {
+        if (addOnWhy) return;
+        watch(line);
+        if (addOnWhy) return;
+        parser.push(line);
+        if (onLine) { try { onLine(line); } catch { /* the caller's own */ } }
+      },
       limits: { wallMs: wall }, stop: s.stop, ...waitsOf(opts),
     });
     if (!h.ok) return no(h.why);
@@ -246,13 +355,28 @@ export async function startWriter(opts = {}) {
     if (!h.pgid) return no(`${claudeBin} could not be started: ${d.startError ?? 'no process'}`);
 
     const p = parser.end();
-    // A line too long to keep never reached the parser: the stream was not read whole.
-    const read = p.read === true && !d.lineOverflow;
+    // A session that ended for its own reasons with no init event never said what it loaded (fail closed).
+    if (!addOnWhy && !addOns && !d.stopped && !d.timedOut && !d.startError) addOnWhy = 'the session ended with no init event, so its add-ons could not be read';
+    // A line too long to keep never reached the parser: the stream was not read whole. Nor was a stream cut at
+    // an add-on refusal.
+    const read = p.read === true && !d.lineOverflow && !addOnWhy;
     const parsed = { ...p, read };
+    // Ended for its add-ons with nothing before it: an error, not the stop end() would read as. When the owner's
+    // stop or the wall time came first (seen at the refusal, or in startGroup's own answer), that result stands:
+    // stopped with its `stopBy`, or a time-out with no `stopBy` (end() still ended it, as 'end'). `addOnWhy` still
+    // records the add-on. A session that ended by itself with an add-on is an error.
+    const addOnFirst = endedForAddOn && firstWas === null && d.stopBy === 'end';
+    let result;
+    let stopBy = d.stopBy;
+    if (addOnFirst) { result = 'error'; stopBy = 'add-on'; }
+    else if (firstWas?.stop) { result = 'stopped'; stopBy = firstWas.stop; }
+    else if (firstWas?.wall) { result = 'timeout'; stopBy = null; }
+    else if (addOnWhy && !d.stopped && !d.timedOut) result = 'error';
+    else result = stepResult({ stopped: d.stopped, timedOut: d.timedOut, exitCode: d.exitCode, parsed });
     return {
       ok: true,
       pgid: h.pgid,
-      result: stepResult({ stopped: d.stopped, timedOut: d.timedOut, exitCode: d.exitCode, parsed }),
+      result,
       // Not read: the unit's own budget, before the multiple (the contract's `step` row; Owner decision 30).
       // `tokens` is then the best number read (0 when none).
       usage: { costMicroUsd: read ? p.costMicroUsd : budget.costMicroUsd, tokens: p.tokens, read },
@@ -264,8 +388,10 @@ export async function startWriter(opts = {}) {
       settings,
       guardPath: guard.guardPath,
       env: childEnv,
-      stopBy: d.stopBy,
+      stopBy,
       startError: d.startError,
+      addOns: addOns ?? { plugins: [], mcpServers: [] },
+      addOnWhy,
     };
   } finally {
     removeMade(emptyDir);
