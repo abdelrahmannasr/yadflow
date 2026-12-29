@@ -26,8 +26,18 @@
 //     type into the owner's open terminals, which hold the owner's logins. The writer is kept out of them by
 //     its allow-list; check scripts are not. The later story that limits the network (Owner decision 33) fixes
 //     it, for example with a second system user (Owner decision 9, option b), before any real run.
-//   - `BASH_ENV`, a file bash runs before every non-interactive script, the gate scripts included: it is kept,
-//     so a parent that set it runs its file in every check (recorded only).
+//   - a shell's own system files (`/etc/zshenv`, which this Mac does not have; `/etc/zprofile` and `/etc/zshrc` for
+//     a login or an interactive zsh), which zsh reads whatever `ZDOTDIR` says (Owner decision 46). With `ZDOTDIR`
+//     a folder of its own, the owner's zsh aliases and functions do not load in a run, and neither does the
+//     owner's `~/.zprofile`: in a login shell macOS's `/etc/zprofile` (`path_helper`) can then put `/usr/bin`
+//     before `/opt/homebrew/bin`, so the Bash tool may find a `git` or `python3` other than the one Owner
+//     decision 36 vetted (Owner decision 49: recorded, and checked in T10);
+//   - bash's own start files: `BASH_ENV` and `ENV` are dropped (Owner decision 48) and `SHELL` is zsh, but a bash
+//     started as a login shell still reads `~/.bash_profile`. A bash whose standard input is a socket takes itself
+//     to be run by a remote shell and reads `~/.bashrc` only when `SHLVL` is missing or 0 (seen on macOS's bash
+//     3.2 with Node's 'pipe'), so cleanEnv sets `SHLVL=1` when `base` has no valid level;
+//   - the `ZDOTDIR` folder's mode 0500 stops accidental writes (zsh's history, a start file), not a script that
+//     changes the mode first;
 // And `runChecksClean` ends the checks' process group, so a process that leaves the group on purpose (`setsid`,
 // a detached child) escapes every group kill.
 // The guard (it refuses `git push` and `gh` writes from the session itself) and the owner's merge stay the main
@@ -50,6 +60,7 @@ import path from 'node:path';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { rmTree } from '../lib.mjs';
 import { goalIdOk, runIdOk } from './record.mjs';
 
 // The engine root: the folder that holds the running engine's `bin/yad.mjs`, two folders above this module.
@@ -118,6 +129,21 @@ export const CLAUDE_LOGIN_VARS = Object.freeze([
 // (`ANTHROPIC_UNIX_SOCKET` aside), `OPENAI_API_KEY`, `HTTPS_PROXY`, and `HOME` and `USER`, through which Claude Code
 // finds its login in the macOS keychain. Those of them named like a secret are kept by name (SECRET_KEPT_VARS).
 export const HOST_KEPT_VARS = Object.freeze(['CLAUDE_CONFIG_DIR', ...CLAUDE_LOGIN_VARS, 'CODEX_HOME', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'CODEX_CA_CERTIFICATE']);
+// Owner decision 48 (the T17 review): the files a non-interactive bash (`BASH_ENV`) or sh (`ENV`) runs first. A
+// parent that set one would run its file before every check script and every shell command of the session.
+export const SHELL_START_VARS = Object.freeze(['BASH_ENV', 'ENV']);
+// The shell a session runs (Owner decision 48): zsh, whose start files `ZDOTDIR` points away from the owner's.
+// Claude Code and Codex run `SHELL`; a bash there would read the owner's `~/.bash_profile` and `BASH_ENV`.
+export const ZSH_PATH = '/bin/zsh';
+// True only for an absolute path to a file this user may run (a link to one is followed).
+export function shellOk(p) {
+  if (typeof p !== 'string' || !path.isAbsolute(p)) return false;
+  try {
+    if (!fs.statSync(p).isFile()) return false;
+    fs.accessSync(p, fs.constants.X_OK);
+    return true;
+  } catch { return false; }
+}
 // A host session's variable: in a family above, and not kept.
 const hostVar = (k) => !HOST_KEPT_VARS.includes(k) && (HOST_VARS.includes(k) || HOST_PREFIXES.some((p) => k.startsWith(p)));
 
@@ -193,19 +219,30 @@ function markerOk(marker) {
   return more.length === 0 && goalIdOk(g) && runIdOk(r);
 }
 
+// One folder under two spellings: the same text, the same resolved path (a trailing slash), or, for folders that
+// exist, the same real path (a link).
+function sameFolder(a, b) {
+  if (a === b || path.resolve(a) === path.resolve(b)) return true;
+  try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
+}
+
 // The clean environment, a new object with no prototype, so nothing inherited (an `Object.prototype` value, or
 // a `__proto__` key in parsed JSON) can reach a child; only `base`'s own keys whose values are text are copied.
 // `base` is not changed. A bad marker throws. So does an `emptyDir` that is
 // not an absolute path: an undefined one would leave `gh` reading the owner's own config. `forChecks: true` also
-// drops the logins a session keeps (CHECKS_LOGIN_VARS; Owner decision 44).
-export function cleanEnv(base, { marker, emptyDir, forChecks = false } = {}) {
+// drops the logins a session keeps (CHECKS_LOGIN_VARS; Owner decision 44). `zdotDir` is the read-only folder
+// `ZDOTDIR` names (makeZdotDir; Owner decision 47); until every caller passes one, `emptyDir` stands in. `shell`
+// is for tests: when it is not a file this user may run, `SHELL` is left out (the session's start refuses then).
+export function cleanEnv(base, { marker, emptyDir, zdotDir, forChecks = false, shell = ZSH_PATH } = {}) {
   if (!markerOk(marker)) throw new Error(`the run marker must be <goal-id>/<run-id> with both ids valid (got ${JSON.stringify(marker)})`);
   if (typeof emptyDir !== 'string' || !path.isAbsolute(emptyDir)) throw new Error('emptyDir must be the absolute path of an empty folder (makeEmptyDir)');
+  if (zdotDir !== undefined && (typeof zdotDir !== 'string' || !path.isAbsolute(zdotDir) || sameFolder(zdotDir, emptyDir))) throw new Error('zdotDir must be the absolute path of a folder of its own (makeZdotDir), not the folder for gh and glab');
   const env = Object.create(null);
   for (const k of Object.keys(base ?? {})) {
     const v = base[k];
     if (typeof v !== 'string' || LOGIN_VARS.includes(k) || GUARD_VARS.includes(k) || GIT_CONFIG_VAR.test(k) || hostVar(k) || secretVar(k)) continue;
     if (forChecks && CHECKS_LOGIN_VARS.includes(k)) continue;
+    if (SHELL_START_VARS.includes(k) || k === 'SHELL') continue;
     env[k] = v;
   }
   env.GIT_CONFIG_COUNT = '2';
@@ -216,6 +253,15 @@ export function cleanEnv(base, { marker, emptyDir, forChecks = false } = {}) {
   env.GIT_TERMINAL_PROMPT = '0';
   env.GH_CONFIG_DIR = emptyDir;
   env.GLAB_CONFIG_DIR = emptyDir;
+  // Owner decision 46 (T10's third run, 2026-12-29): zsh reads `$ZDOTDIR/.zshenv` (by default `~/.zshenv`) on every
+  // start, the `zsh -c` that Claude Code's Bash tool runs for each command too, and the owner's file exported a
+  // token that cleanEnv had dropped. Pointed at a folder of its own that holds nothing and cannot be written
+  // (Owner decision 47), zsh finds no file of the owner's to read and writes none (no `.zsh_history`).
+  env.ZDOTDIR = zdotDir ?? emptyDir;
+  if (shellOk(shell)) env.SHELL = shell;
+  // bash takes itself to be run by a remote shell, and reads `~/.bashrc`, when its standard input is a socket and
+  // `SHLVL` is missing or 0 (bash 3.2 on macOS; Node's 'pipe' is a socket there). A valid level is kept.
+  if (!/^[1-9]\d*$/.test(env.SHLVL ?? '')) env.SHLVL = '1';
   env.YAD_AUTOPILOT_RUN = marker;
   // The owner's claude.ai tool servers are not fetched (Owner decision 40).
   env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
@@ -227,6 +273,21 @@ export function makeEmptyDir({ tmp = os.tmpdir() } = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'yad-session-empty-')));
   fs.chmodSync(dir, 0o700);
   return dir;
+}
+
+// Owner decision 47: the folder `ZDOTDIR` names, its own, apart from the one for gh and glab, made like it, then
+// set to mode 0500 so that zsh can write no start file and no history into it. Its owner can still remove it
+// (rmTree opens a folder first).
+export function makeZdotDir({ tmp = os.tmpdir() } = {}) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'yad-session-zdot-')));
+  fs.chmodSync(dir, 0o500);
+  return dir;
+}
+
+// True only for an empty real folder (emptyDirOk) that no one may write into.
+export function zdotDirOk(p) {
+  if (!emptyDirOk(p)) return false;
+  try { return (fs.lstatSync(p).mode & 0o222) === 0; } catch { return false; }
 }
 
 // True only for an absolute path to a real folder (not a link) that holds nothing.
@@ -259,10 +320,13 @@ const refused = (why) => Promise.resolve({ ok: false, code: null, json: null, st
 // `leftover: true` when something in the group outlived SIGKILL. It answers once the group is gone, or at
 // most LEFTOVER_WAIT_MS after SIGKILL.
 // At `timeoutMs` the group gets SIGTERM (yad then ends the gate it runs, which has a group of its own), and
-// SIGKILL `killMs` later. `env`, `node`, `engineRoot`, `spawn` and `platform` are for tests.
+// SIGKILL `killMs` later. The checks get a `ZDOTDIR` folder of their own (makeZdotDir, under `tmp`), never a
+// session's, removed once the answer is ready (Owner decision 47). `env`, `node`, `engineRoot`, `spawn`,
+// `platform` and `tmp` are for tests.
 export function runChecksClean(repoDir, {
   base, product, marker, emptyDir, timeoutMs = CHECKS_TIMEOUT_MS, killMs = CHECKS_KILL_MS,
   env = process.env, node = process.execPath, engineRoot = ENGINE_ROOT, spawn = childSpawn, platform = process.platform,
+  tmp = os.tmpdir(),
 } = {}) {
   if (platform === 'win32') return refused('the checks run in a process group of their own, which Windows does not have');
   if (typeof repoDir !== 'string' || !path.isAbsolute(repoDir)) return refused('repoDir must be an absolute path');
@@ -273,6 +337,10 @@ export function runChecksClean(repoDir, {
   }
   let childEnv;
   try { childEnv = cleanEnv(env, { marker, emptyDir, forChecks: true }); } catch (e) { return refused(e.message); }
+  let zdotDir;
+  try { zdotDir = makeZdotDir({ tmp }); } catch (e) { return refused(`the folder for zsh could not be made: ${e.message}`); }
+  childEnv.ZDOTDIR = zdotDir;
+  const removeZdot = () => { try { rmTree(zdotDir, { within: path.dirname(zdotDir) }); } catch { /* left in the temp folder */ } };
   for (const k of GIT_PLACE_VARS) delete childEnv[k];
   const args = [path.join(engineRoot, 'bin', 'yad.mjs'), 'run', 'checks', '--json', '--no-fetch',
     ...(base ? ['--base', base] : []), ...(product ? ['--product', product] : [])];
@@ -281,7 +349,7 @@ export function runChecksClean(repoDir, {
     let child;
     try {
       child = spawn(node, args, { cwd: repoDir, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    } catch (e) { resolve({ ok: false, code: null, json: null, stderr: '', timedOut: false, why: `could not start: ${e.message}` }); return; }
+    } catch (e) { removeZdot(); resolve({ ok: false, code: null, json: null, stderr: '', timedOut: false, why: `could not start: ${e.message}` }); return; }
     const out = [];
     let err = Buffer.alloc(0);
     child.stdout.on('data', (d) => out.push(d));
@@ -306,6 +374,7 @@ export function runChecksClean(repoDir, {
       done = true;
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
+      removeZdot();
       resolve(res);
     };
     const answer = (code, signal) => {

@@ -12,7 +12,7 @@ import { rmTree, writeFileAtomic } from '../lib.mjs';
 
 const {
   cleanEnv, makeEmptyDir, emptyDirOk, runChecksClean, LOGIN_VARS, GUARD_VARS, CLAUDE_LOGIN_VARS, HOST_KEPT_VARS, ENGINE_ROOT, STDERR_TAIL_BYTES,
-  SECRET_NAME, SECRET_KEPT_VARS, NOT_SECRET_VARS, CHECKS_LOGIN_VARS,
+  SECRET_NAME, SECRET_KEPT_VARS, NOT_SECRET_VARS, CHECKS_LOGIN_VARS, makeZdotDir, zdotDirOk, shellOk, ZSH_PATH,
 } = await import('../auto/session-env.mjs');
 
 const MARKER = 'G-env-check/R-20261227-0001';
@@ -172,7 +172,7 @@ const SECRET_NEAR = ['KEYBOARD', 'KEYCHAIN_X', 'MONKEY', 'X_KEYS', 'KEY_FILE', '
   'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID'];
 // What cleanEnv sets itself; none may be caught.
 const OWN_SET = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1',
-  'GIT_TERMINAL_PROMPT', 'GH_CONFIG_DIR', 'GLAB_CONFIG_DIR', 'YAD_AUTOPILOT_RUN', 'ENABLE_CLAUDEAI_MCP_SERVERS'];
+  'GIT_TERMINAL_PROMPT', 'GH_CONFIG_DIR', 'GLAB_CONFIG_DIR', 'ZDOTDIR', 'SHLVL', 'YAD_AUTOPILOT_RUN', 'ENABLE_CLAUDEAI_MCP_SERVERS'];
 
 test('S07 R7 (decision 42): GITHUB_PERSONAL_ACCESS_TOKEN is on the login list and is gone', () => {
   assert.ok(LOGIN_VARS.includes('GITHUB_PERSONAL_ACCESS_TOKEN'));
@@ -281,6 +281,140 @@ test('S07 R7: GH_CONFIG_DIR and GLAB_CONFIG_DIR are the empty folder and YAD_AUT
   assert.equal(env.GH_CONFIG_DIR, '/x/empty');
   assert.equal(env.GLAB_CONFIG_DIR, '/x/empty');
   assert.equal(env.YAD_AUTOPILOT_RUN, MARKER);
+});
+
+test('S07 R7 (decisions 46, 47): ZDOTDIR is its own folder for the session and the checks, over what base had', () => {
+  for (const forChecks of [false, true]) {
+    for (const base of [{ ...KEPT }, { ...KEPT, ZDOTDIR: '/home/me/.zsh' }]) {
+      const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: '/x/zdot', forChecks });
+      assert.equal(env.ZDOTDIR, '/x/zdot', `forChecks ${forChecks}, base ${Object.hasOwn(base, 'ZDOTDIR') ? 'sets' : 'has no'} ZDOTDIR`);
+      // Until every caller passes a folder of its own, the one for gh and glab stands in.
+      assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks }).ZDOTDIR, '/x/empty');
+    }
+  }
+  for (const zdotDir of ['/x/empty', '/x/empty/', '/x/./empty', 'rel/zdot', '', 7, null]) {
+    assert.throws(() => cleanEnv({}, { marker: MARKER, emptyDir: '/x/empty', zdotDir }), /zdotDir must be/, String(zdotDir));
+  }
+  // The same folder through a link is caught by its real path.
+  const T = tmp('zdot-same');
+  try {
+    const real = path.join(T, 'real');
+    fs.mkdirSync(real);
+    fs.symlinkSync(real, path.join(T, 'link'));
+    assert.throws(() => cleanEnv({}, { marker: MARKER, emptyDir: real, zdotDir: path.join(T, 'link') }), /zdotDir must be/);
+    fs.mkdirSync(path.join(T, 'other'));
+    assert.equal(cleanEnv({}, { marker: MARKER, emptyDir: real, zdotDir: path.join(T, 'other') }).ZDOTDIR, path.join(T, 'other'));
+  } finally { rm(T); }
+  assert.equal(SECRET_NAME.test('ZDOTDIR'), false, 'the secret rule does not catch it');
+});
+
+test('S07 R7a (decision 47): makeZdotDir gives a new, empty 0500 folder by its real path; zdotDirOk; rmTree removes it', () => {
+  const T = tmp('zdot-make');
+  try {
+    const a = makeZdotDir({ tmp: T });
+    const b = makeZdotDir({ tmp: T });
+    assert.notEqual(a, b);
+    assert.equal(path.dirname(a), T);
+    assert.equal(fs.realpathSync(a), a);
+    assert.equal(fs.lstatSync(a).mode & 0o777, 0o500);
+    assert.deepEqual(fs.readdirSync(a), []);
+    assert.equal(zdotDirOk(a), true);
+    assert.equal(zdotDirOk(makeEmptyDir({ tmp: T })), false, 'a folder that can be written is not one');
+    assert.equal(zdotDirOk('rel/x'), false);
+    assert.equal(zdotDirOk(path.join(T, 'missing')), false);
+    rmTree(a, { within: T });
+    assert.equal(fs.existsSync(a), false, 'its owner can remove it');
+  } finally { rm(T); }
+});
+
+// The owner's four zsh start files, each exporting a fake secret name, in a temp HOME (never the real one).
+const ZSH_FILES = { '.zshenv': 'FAKE_ZSHENV_TOKEN', '.zprofile': 'FAKE_ZPROFILE_TOKEN', '.zlogin': 'FAKE_ZLOGIN_TOKEN', '.zshrc': 'FAKE_ZSHRC_TOKEN' };
+const zshInstalled = spawnSync('zsh', ['-fc', 'true']).status === 0;
+test('S07 R7 (decisions 46, 47): zsh -c, -lc and -ic read none of the owner\'s files with cleanEnv; each is read without ZDOTDIR; zsh writes nothing into the folder', { skip: !zshInstalled && 'zsh is not installed here' }, () => {
+  const T = tmp('zdotdir');
+  const emptyDir = makeEmptyDir();
+  const zdotDir = makeZdotDir();
+  try {
+    for (const [file, name] of Object.entries(ZSH_FILES)) write(path.join(T, file), `export ${name}=from-${file}\n`);
+    const env = cleanEnv({ PATH: process.env.PATH, HOME: T }, { marker: MARKER, emptyDir, zdotDir });
+    assert.equal(env.ZDOTDIR, zdotDir);
+    // Only whether each is set is printed, never a value; in the order of ZSH_FILES.
+    const probe = `print -r -- "${Object.values(ZSH_FILES).map((n) => `\${+${n}}`).join(' ')}"`;
+    const sees = (flag, e) => {
+      const r = spawnSync('zsh', [flag, probe], { env: e, cwd: T, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      return r.stdout.trim().split('\n').pop();
+    };
+    const { ZDOTDIR, ...without } = env;
+    assert.equal(ZDOTDIR, zdotDir);
+    for (const [flag, control] of [['-c', '1 0 0 0'], ['-lc', '1 1 1 0'], ['-ic', '1 0 0 1']]) {
+      assert.equal(sees(flag, env), '0 0 0 0', `zsh ${flag} with cleanEnv reads no file of the owner's`);
+      assert.equal(sees(flag, without), control, `the control: zsh ${flag} without ZDOTDIR reads them`);
+    }
+    assert.ok(zdotDirOk(zdotDir), 'an interactive zsh wrote nothing (no .zsh_history) into the ZDOTDIR folder');
+  } finally { rm(T, emptyDir, zdotDir); }
+});
+
+// No standard input, as a gate gets it (run-checks.mjs): with a socket there (Node's 'pipe' on macOS) and no
+// SHLVL, bash takes itself to be run by a remote shell and reads ~/.bashrc instead of BASH_ENV (R7c).
+const BASH_STDIO = ['ignore', 'pipe', 'pipe'];
+
+test('S07 R7 (decision 48): SHLVL is 1 unless base has a valid level; a bash with a socket stdin then reads no ~/.bashrc', (t) => {
+  for (const [given, want] of [[undefined, '1'], ['0', '1'], ['', '1'], ['x', '1'], ['-3', '1'], ['1.5', '1'], ['3', '3'], ['12', '12']]) {
+    const base = given === undefined ? { ...KEPT } : { ...KEPT, SHLVL: given };
+    for (const forChecks of [false, true]) assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks }).SHLVL, want, `SHLVL ${given}`);
+  }
+  const T = tmp('bashrc');
+  try {
+    write(path.join(T, '.bashrc'), 'export FAKE_BASHRC_TOKEN=from-bashrc\n');
+    const env = cleanEnv({ PATH: process.env.PATH, HOME: T }, { marker: MARKER, emptyDir: '/x/empty' });
+    // A pipe for standard input: Node makes it a socket on macOS.
+    const sees = (e) => spawnSync('bash', ['-c', 'echo "${FAKE_BASHRC_TOKEN+1}"'], { env: e, cwd: T, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).stdout.trim();
+    const { SHLVL, ...without } = env;
+    assert.equal(SHLVL, '1');
+    if (sees(without) !== '1') { t.diagnostic('this bash reads no ~/.bashrc with a socket stdin and no SHLVL: the control does not apply here'); return; }
+    assert.equal(sees(env), '', 'with SHLVL=1, bash reads no ~/.bashrc');
+  } finally { rm(T); }
+});
+test('S07 R7 (decision 48): BASH_ENV and ENV are dropped; a real bash -c does not run the file BASH_ENV named', () => {
+  const T = tmp('bashenv');
+  try {
+    const file = path.join(T, 'bash-env.sh');
+    write(file, 'export FAKE_BASH_ENV_TOKEN=from-bash-env\n');
+    const base = { PATH: process.env.PATH, HOME: T, BASH_ENV: file, ENV: file };
+    for (const forChecks of [false, true]) {
+      const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks });
+      assert.equal(Object.hasOwn(env, 'BASH_ENV'), false);
+      assert.equal(Object.hasOwn(env, 'ENV'), false);
+      const seen = spawnSync('bash', ['-c', 'echo "${FAKE_BASH_ENV_TOKEN+1}"'], { env, cwd: T, encoding: 'utf8', stdio: BASH_STDIO }).stdout.trim();
+      assert.equal(seen, '', `bash ran no BASH_ENV file (forChecks ${forChecks})`);
+    }
+    const control = spawnSync('bash', ['-c', 'echo "${FAKE_BASH_ENV_TOKEN+1}"'], { env: base, cwd: T, encoding: 'utf8', stdio: BASH_STDIO }).stdout.trim();
+    assert.equal(control, '1', 'the control: with BASH_ENV kept, bash runs the file');
+  } finally { rm(T); }
+});
+
+test('S07 R7 (decision 48): SHELL is zsh whatever base had; left out when that shell is not a file that runs; CLAUDE_CODE_SHELL goes', () => {
+  const T = tmp('shell');
+  try {
+    const runs = path.join(T, 'zsh');
+    write(runs, '#!/bin/sh\n', 0o755);
+    const still = path.join(T, 'still');
+    write(still, '#!/bin/sh\n', 0o644);
+    assert.equal(ZSH_PATH, '/bin/zsh');
+    const base = { ...KEPT, SHELL: '/bin/bash', CLAUDE_CODE_SHELL: '/bin/bash' };
+    for (const forChecks of [false, true]) {
+      const opts = { marker: MARKER, emptyDir: '/x/empty', forChecks };
+      assert.equal(cleanEnv(base, { ...opts, shell: runs }).SHELL, runs, 'the shell given');
+      for (const bad of [path.join(T, 'missing'), still, T, 'zsh']) {
+        assert.equal(shellOk(bad), false, bad);
+        assert.equal(Object.hasOwn(cleanEnv(base, { ...opts, shell: bad }), 'SHELL'), false, `no SHELL for ${bad}, not base's bash`);
+      }
+      const env = cleanEnv(base, opts);
+      assert.equal(env.SHELL, shellOk(ZSH_PATH) ? ZSH_PATH : undefined, 'the default is /bin/zsh');
+      assert.equal(Object.hasOwn(env, 'CLAUDE_CODE_SHELL'), false, 'the CLAUDE_ prefix drops it');
+    }
+    assert.equal(shellOk(runs), true);
+  } finally { rm(T); }
 });
 
 test('S07 R7: base is not changed, and the answer is a new object', () => {
@@ -482,12 +616,15 @@ test('S07 R7b (TC-41; decision 44): a gate run by runChecksClean sees no token a
     assert.deepEqual(calls[0].args, [path.join(ENGINE_ROOT, 'bin', 'yad.mjs'), 'run', 'checks', '--json', '--no-fetch', '--base', 'HEAD']);
     assert.equal(calls[0].detached, true, 'its own process group');
     assert.equal(calls[0].env.GH_TOKEN, undefined);
+    const zdot = calls[0].env.ZDOTDIR;
+    assert.ok(zdot && zdot !== emptyDir && path.basename(zdot).startsWith('yad-session-zdot-'), 'the checks get a ZDOTDIR folder of their own (Owner decision 47)');
     assert.equal(env.GH_TOKEN, 'tc41-secret-gh', 'the parent\'s environment is not changed');
 
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.ok, true);
     assert.equal(r.timedOut, false);
     assert.ok(r.json, 'the --json answer is parsed');
+    assert.equal(fs.existsSync(zdot), false, 'its ZDOTDIR folder is removed once the answer is ready');
     assert.equal(r.json.gates.find((x) => x.name === 'build/test/lint')?.status, 'pass');
     assert.match(r.stderr, /^\s*GH_TOKEN=$/m, 'GH_TOKEN is empty for the gate');
     assert.match(r.stderr, /^\s*GITHUB_TOKEN=$/m, 'GITHUB_TOKEN is empty for the gate');
@@ -516,6 +653,20 @@ test('S07 R7b: at timeoutMs a real `yad run checks` ends a gate that ignores SIG
     const pid = Number(r.stderr.match(/GATE (\d+)/)?.[1]);
     assert.ok(pid > 1, `the gate started: ${r.stderr.slice(-500)}`);
     assert.equal(await gone(pid), true, 'the gate is gone: yad lived long enough to send its group SIGKILL');
+  } finally { rm(T, emptyDir); }
+});
+
+test('S07 R7b (decision 47): when the start throws, no ZDOTDIR folder is left in tmp', async () => {
+  const T = tmp('zdot-throw');
+  const emptyDir = makeEmptyDir();
+  try {
+    let zdot = null;
+    const spawnThrows = (cmd, args, opts) => { zdot = opts.env.ZDOTDIR; assert.ok(fs.existsSync(zdot), 'made before the start'); throw new Error('no such program'); };
+    const r = await runChecksClean(T, { marker: MARKER, emptyDir, env: { PATH: process.env.PATH }, spawn: spawnThrows, tmp: T });
+    assert.equal(r.ok, false);
+    assert.match(r.why, /could not start/);
+    assert.ok(zdot && path.dirname(zdot) === T);
+    assert.deepEqual(fs.readdirSync(T).filter((n) => n.startsWith('yad-session-zdot-')), [], 'its folder is removed');
   } finally { rm(T, emptyDir); }
 });
 
