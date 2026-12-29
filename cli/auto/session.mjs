@@ -83,7 +83,8 @@ function noZshLogin(loginShell) {
   try { sh = loginShell(); } catch (e) { return `the login shell could not be read (${forTerminal(errText(e))}), so the reviewer was not started (Codex runs the login shell, which must be zsh)`; }
   // shellOk takes only an absolute path.
   if (typeof sh === 'string' && path.basename(sh) === 'zsh' && shellOk(sh) && realName(sh) === 'zsh') return null;
-  return `the login shell is ${forTerminal(JSON.stringify(sh ?? null))}, not zsh, so the reviewer was not started (Codex runs the login shell, which would read the owner's shell files)`;
+  const what = typeof sh === 'string' && path.basename(sh) === 'zsh' ? 'not a zsh this user can run' : 'not zsh';
+  return `the login shell is ${forTerminal(JSON.stringify(sh ?? null))}, ${what}, so the reviewer was not started (Codex runs the login shell, which would read the owner's shell files)`;
 }
 
 // A folder this module made, removed with all it holds. Never throws: a folder left behind is not worth a crash

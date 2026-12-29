@@ -207,8 +207,9 @@ function world(t) {
     reviewer: (o = {}) => startReviewer({
       unit: 'EP-x-S01/code/review', marker: MARKER, budget: { costMicroUsd: 50000, timeMin: 2 }, input: 'Review this diff.',
       productRoot: product, repoDirs: [code], env: s.env(), testedVersionsPath: path.join(T, 'tested-versions.json'), tmp, zsh,
-      // The login shell (Owner decision 50) as zsh, so the tests do not hang on the machine's own account.
-      loginShell: () => '/bin/zsh', ...FAST, ...o,
+      // The login shell (Owner decision 50) as the test's own zsh, so the tests read neither the machine's own
+      // account nor a /bin/zsh that a CI runner may not have (GitHub's Ubuntu image has no zsh).
+      loginShell: () => zsh, ...FAST, ...o,
       onSpawn: (pgid, info) => { pids.add(pgid); o.onSpawn?.(pgid, info); },
     }),
   };
