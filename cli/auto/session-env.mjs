@@ -16,6 +16,17 @@
 //   - a login written inside git config itself: a token in a remote URL, in `url.<x>.insteadOf`, or in
 //     `http.<url>.extraHeader`; the empty helper does not touch those;
 //   - `glab` with no config: it still asks the keyring for gitlab.com (seen below).
+//   - a gateway or proxy: `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS` and `HTTPS_PROXY` stay, as the owner's
+//     own set-up may need them, and a run cannot tell the owner's gateway from one a host app set;
+//   - host apps reached over a local socket (Owner decision 41): the Orca command-line tool on PATH reaches the
+//     Orca app with no `ORCA_*` variable at all (`orca status` answered "connected" under `env -i`), and Orca
+//     (`orca terminal send`), tmux (`send-keys`, through its default socket named by the user id), VS Code's IPC,
+//     and other terminals with remote control (kitty `KITTY_LISTEN_ON`, WezTerm `WEZTERM_UNIX_SOCKET`, Zellij) can
+//     type into the owner's open terminals, which hold the owner's logins. The writer is kept out of them by
+//     its allow-list; check scripts are not. The later story that limits the network (Owner decision 33) fixes
+//     it, for example with a second system user (Owner decision 9, option b), before any real run.
+//   - `BASH_ENV`, a file bash runs before every non-interactive script, the gate scripts included: it is kept,
+//     so a parent that set it runs its file in every check (recorded only).
 // And `runChecksClean` ends the checks' process group, so a process that leaves the group on purpose (`setsid`,
 // a detached child) escapes every group kill.
 // The guard (it refuses `git push` and `gh` writes from the session itself) and the owner's merge stay the main
@@ -51,10 +62,61 @@ export const LOGIN_VARS = Object.freeze([
   // Owner decision 35 (the T05 review): glab's other two token variables, yad's own Product token, and two more
   // GitHub tokens other tools read.
   'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'YAD_PRODUCT_TOKEN', 'HOMEBREW_GITHUB_API_TOKEN', 'GITHUB_PAT',
+  // Owner decision 40 (the T13 review): the GitHub and connector tokens Codex reads.
+  'CODEX_GITHUB_PERSONAL_ACCESS_TOKEN', 'CODEX_CONNECTORS_TOKEN',
 ]);
 // Each turns the hooks off or weakens the guard. `CLAUDE_CODE_SIMPLE` is what `--bare` sets, and
 // `CLAUDE_CODE_SAFE_MODE` what `--safe-mode` sets.
 export const GUARD_VARS = Object.freeze(['CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SAFE_MODE', 'YAD_HOOK_DISABLE', 'YAD_NO_PREAPPROVE', 'YAD_BIN']);
+// Owner decisions 39 and 40 (T10's first real session, 2026-12-28, and the T13 review, 2026-12-29): the runner
+// may itself run inside a Claude Code or Codex session, or an app that hosts one (Orca, VS Code, tmux). That
+// session's own variables reached the writer: it loaded the parent's plug-ins (`CLAUDE_CODE_PLUGIN_DIRS`, which
+// S06's no-add-ons check cannot see) and was linked to the parent session (`CLAUDE_CODE_MESSAGING_SOCKET`/`_TOKEN`,
+// `CLAUDE_CODE_CHILD_SESSION`). Other names of the same families do worse: `CLAUDE_ENV_FILE` names a script run
+// before every Bash command, a parent Codex session's `CODEX_*` can send command runs to another server, and
+// `NODE_OPTIONS` can load code into the guard's own `node`. So whole families go, by name prefix, so that a new
+// variable of the same family goes too: every `CLAUDE_*` (`CLAUDE_CODE_*`, `CLAUDE_PLUGIN_*`, `CLAUDE_ENV_FILE`,
+// `CLAUDE_BG_*`, `CLAUDE_BRIDGE_*`, `CLAUDE_SESSION_*`, …), `CCR_*`, `MCP_*`, `CODEX_*`, `ORCA_*` and `VSCODE_*`,
+// and the single names below. Kept from those families: only `HOST_KEPT_VARS`. `NODE_OPTIONS` is dropped whole, so
+// a build that relies on it (for example `--max-old-space-size`) can fail; that failure is loud, not silent.
+export const HOST_PREFIXES = Object.freeze(['CLAUDE_', 'CCR_', 'MCP_', 'CODEX_', 'ORCA_', 'VSCODE_']);
+export const HOST_VARS = Object.freeze(['CLAUDECODE', 'FORCE_AUTOUPDATE_PLUGINS', 'ANTHROPIC_UNIX_SOCKET', 'NODE_OPTIONS', 'NODE_PATH', 'TMUX', 'TMUX_PANE']);
+// The `CLAUDE_CODE_*` variables kept, each because a Claude Code login, the choice of provider, or the way to reach
+// it needs it (code.claude.com/docs/en/env-vars, read 2026-12-28 and 29; each name is also in the 2.1.358 binary):
+//   - the claude.ai login given as a variable: `CLAUDE_CODE_OAUTH_TOKEN` ("takes precedence over keychain-stored
+//     credentials"; made by `claude setup-token`), and `CLAUDE_CODE_OAUTH_REFRESH_TOKEN` with the
+//     `CLAUDE_CODE_OAUTH_SCOPES` it needs; `CLAUDE_CODE_CUSTOM_OAUTH_URL`, a company's own sign-in address;
+//   - the provider: `CLAUDE_CODE_USE_*` (Bedrock, Vertex, Foundry, Mantle, a gateway, Claude Platform on AWS or
+//     Google Cloud), and the `CLAUDE_CODE_SKIP_*_AUTH` a gateway set-up needs;
+//   - the way to it: `CLAUDE_CODE_PROXY_RESOLVES_HOSTS`, `CLAUDE_CODE_ENABLE_PROXY_AUTH_HELPER`, and for Google
+//     Cloud `CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS` and `CLAUDE_CODE_SKIP_GOOGLE_CREDENTIAL_CHECK`;
+//   - the mTLS client login: `CLAUDE_CODE_CLIENT_CERT`, `CLAUDE_CODE_CLIENT_KEY`, `CLAUDE_CODE_CLIENT_KEY_PASSPHRASE`;
+//     and `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, for an `apiKeyHelper` login.
+// Not kept: `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` and `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR` (a session gets only
+// its three pipes, so a parent's descriptor number means nothing there); `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`
+// (the parent's host, not this run, would choose the provider); `CLAUDE_CODE_TMPDIR` (a parent's temp folder,
+// which Claude Code then shares with the session; the default is used); and `CLAUDE_CODE_CERT_STORE` (a parent
+// could narrow or widen the TLS trust; the default, the bundled and the system stores, is used).
+export const CLAUDE_LOGIN_VARS = Object.freeze([
+  'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN', 'CLAUDE_CODE_OAUTH_SCOPES', 'CLAUDE_CODE_CUSTOM_OAUTH_URL',
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+  'CLAUDE_CODE_SKIP_BEDROCK_AUTH', 'CLAUDE_CODE_SKIP_VERTEX_AUTH', 'CLAUDE_CODE_SKIP_FOUNDRY_AUTH', 'CLAUDE_CODE_SKIP_MANTLE_AUTH',
+  'CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH', 'CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH',
+  'CLAUDE_CODE_PROXY_RESOLVES_HOSTS', 'CLAUDE_CODE_ENABLE_PROXY_AUTH_HELPER',
+  'CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS', 'CLAUDE_CODE_SKIP_GOOGLE_CREDENTIAL_CHECK',
+  'CLAUDE_CODE_CLIENT_CERT', 'CLAUDE_CODE_CLIENT_KEY', 'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE', 'CLAUDE_CODE_API_KEY_HELPER_TTL_MS',
+]);
+// Every name kept from the host families: the Claude Code logins above; `CLAUDE_CONFIG_DIR`, where the Claude Code
+// login and settings are kept; and the Codex logins and home (`CODEX_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`,
+// and `CODEX_CA_CERTIFICATE` for a company's TLS proxy; each is in the codex-cli 0.179.0 binary). The other logins
+// match no family and stay as they are: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and the other `ANTHROPIC_*`
+// (`ANTHROPIC_UNIX_SOCKET` aside), `OPENAI_API_KEY`, `HTTPS_PROXY`, and `HOME` and `USER`, through which Claude Code
+// finds its login in the macOS keychain.
+export const HOST_KEPT_VARS = Object.freeze(['CLAUDE_CONFIG_DIR', ...CLAUDE_LOGIN_VARS, 'CODEX_HOME', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'CODEX_CA_CERTIFICATE']);
+// A host session's variable: in a family above, and not kept.
+const hostVar = (k) => !HOST_KEPT_VARS.includes(k) && (HOST_VARS.includes(k) || HOST_PREFIXES.some((p) => k.startsWith(p)));
+
 // git settings given through the environment. They go, every `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`
 // whatever its number, and two settings take their place: an empty `credential.helper`, which clears every helper
 // set in a lower file (system, global), and an empty `core.askPass`, which turns off an askpass program a config
@@ -85,7 +147,7 @@ export function cleanEnv(base, { marker, emptyDir } = {}) {
   const env = Object.create(null);
   for (const k of Object.keys(base ?? {})) {
     const v = base[k];
-    if (typeof v !== 'string' || LOGIN_VARS.includes(k) || GUARD_VARS.includes(k) || GIT_CONFIG_VAR.test(k)) continue;
+    if (typeof v !== 'string' || LOGIN_VARS.includes(k) || GUARD_VARS.includes(k) || GIT_CONFIG_VAR.test(k) || hostVar(k)) continue;
     env[k] = v;
   }
   env.GIT_CONFIG_COUNT = '2';
@@ -97,6 +159,8 @@ export function cleanEnv(base, { marker, emptyDir } = {}) {
   env.GH_CONFIG_DIR = emptyDir;
   env.GLAB_CONFIG_DIR = emptyDir;
   env.YAD_AUTOPILOT_RUN = marker;
+  // The owner's claude.ai tool servers are not fetched (Owner decision 40).
+  env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
   return env;
 }
 
