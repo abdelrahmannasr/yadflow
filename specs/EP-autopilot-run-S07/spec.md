@@ -232,12 +232,30 @@ Words used below.
     decision 40), whatever `base` holds.
   - Set: `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR` to `emptyDir`, and `YAD_AUTOPILOT_RUN` to `marker`
     (for the checks too: Owner decision 29).
+  - Set: `ZDOTDIR`, for the session and the checks, whatever `base` holds (Owner decision 46), to `zdotDir`, a
+    read-only folder of its own (R7a; Owner decision 47). Until every caller passes one (T18), `emptyDir` stands
+    in. `zdotDir` must be absolute and not `emptyDir` under any spelling (the same text, the same resolved path, or
+    the same real path); else it throws. zsh then reads no `.zshenv`, `.zprofile`,
+    `.zlogin` or `.zshrc` of the owner's, the `zsh -c` that Claude Code's Bash tool runs for each command
+    included, and writes nothing into the folder. Neither the secret rule nor a host prefix catches the name.
+    With the owner's `~/.zprofile` not read, a login zsh on macOS runs only `/etc/zprofile`, whose `path_helper`
+    can put `/usr/bin` before `/opt/homebrew/bin`: the Bash tool may then find a `git` or `python3` other than the
+    one Owner decision 36 vetted (Owner decision 49: recorded, and checked in T10).
+  - Removed: `BASH_ENV` and `ENV` (`SHELL_START_VARS`), the files a non-interactive bash or sh runs first, and
+    `base`'s `SHELL`; then `SHELL` is set to `/bin/zsh` (`ZSH_PATH`) when `shellOk` finds it a file this user may
+    run, and left out when not (Owner decision 48). The refusal with no zsh is at the session's start, before
+    any session starts (T18). `CLAUDE_CODE_SHELL` goes with the `CLAUDE_` prefix. `SHLVL` is set to `1` when
+    `base` has no whole number of 1 or more there (a valid one is kept), so a bash whose standard input is a
+    socket does not read `~/.bashrc` (R7c).
   - Kept: every other variable not removed above, the Claude and Codex logins with it (`ANTHROPIC_API_KEY`,
     `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_HOME`, `HOME`, `PATH`).
   - `marker` must be `<goal-id>/<run-id>` with both ids valid (`goalIdOk`, `runIdOk`); else it throws.
 - **R7a — the empty folder.** `makeEmptyDir()` makes a new folder under the system temp folder, mode `0700`, and
   answers its real path. `emptyDirOk(p)` is true only for an absolute path to a real folder (not a link) that
-  holds nothing. A session never starts with a folder that is not empty.
+  holds nothing. A session never starts with a folder that is not empty. `makeZdotDir()` makes another new folder
+  the same way, for `ZDOTDIR` only, and sets it to mode `0500`; `zdotDirOk(p)` is true only for an empty real
+  folder no one may write into (Owner decision 47). The two folders are never one, and a session and its checks
+  never share one: `runChecksClean` makes its own `ZDOTDIR` folder and removes it once its answer is ready.
 - **R7b — checks with no credential** (TC-41; Owner decision 22). `runChecksClean(repoDir, { base, product,
   marker, emptyDir, timeoutMs })` runs `"<node>" "<engine root>/bin/yad.mjs" run checks --json --no-fetch [--base <base>]
   [--product <product>]` as a child process in `repoDir`, with `cleanEnv(process.env, { …, forChecks: true })`
@@ -259,8 +277,14 @@ Words used below.
   with remote control (kitty `KITTY_LISTEN_ON`, WezTerm `WEZTERM_UNIX_SOCKET`, Zellij) can type into the owner's
   logged-in terminals. The writer is kept out by its allow-list; check scripts are not. The later story
   that limits the network (Owner decision 33) fixes it, for example with a second system user (Owner decision 9,
-  option b), before any real run. Nor `BASH_ENV`, a file bash runs before every non-interactive script, the gate
-  scripts included: it is kept today (recorded only). Nor the logins the writer keeps on purpose (R7,
+  option b), before any real run. Nor a shell's own system files (`/etc/zshenv`, which this Mac does not have;
+  `/etc/zprofile` and `/etc/zshrc`), which zsh reads whatever `ZDOTDIR` says (Owner decision 46); with `ZDOTDIR` a
+  folder of its own, the owner's zsh aliases and functions do not load in a run. Nor bash's own files: a bash
+  started as a login shell still reads `~/.bash_profile`. A bash whose standard input is a socket takes itself to be
+  run by a remote shell and reads `~/.bashrc` only when `SHLVL` is missing or 0 (seen with macOS's bash 3.2 and
+  Node's `'pipe'`); `cleanEnv` sets `SHLVL=1`. `BASH_ENV` and `ENV` are no longer kept (Owner decision 48). The
+  `ZDOTDIR` folder's mode `0500` stops accidental writes (zsh's history, a start file), not a script that changes
+  the mode first. Nor the logins the writer keeps on purpose (R7,
   `SECRET_KEPT_VARS`): Claude Code passes its environment to its own Bash tool, so they reach every shell command
   the writer runs; the checks do not get them (Owner decision 44). The code comment at the top of `session-env.mjs` says so,
   and so does the "Risks" note this spec asks for in Owner decision 9.
@@ -572,8 +596,8 @@ takes its recommended option.
 
 ### Owner decisions added during the build
 
-The task reviews and T10's runs found fifteen more choices. The owner took the recommended option of each:
-decision 39 on 2026-12-28, decisions 40 to 45 on 2026-12-29, the others on 2026-12-27.
+The task reviews and T10's runs found nineteen more choices. The owner took the recommended option of each:
+decision 39 on 2026-12-28, decisions 40 to 49 on 2026-12-29, the others on 2026-12-27.
 
 31. **How the allow-list names the file tools** (R6; found in the T04 review). Claude Code's permission docs: "With
     an `Edit(*)`, `Write(*)`, or `NotebookEdit(*)` allow rule, you pre-approve the tool only in the working
@@ -709,6 +733,34 @@ decision 39 on 2026-12-28, decisions 40 to 45 on 2026-12-29, the others on 2026-
     - (a) Widen the rule with these parts; the Claude Code logins they match stay through `HOST_KEPT_VARS`, and
       `TOKENIZERS_PARALLELISM` is kept by name (T15). **Recommended.**
     - (b) Keep the rule as it is.
+46. **A login the owner's shell file adds back** (R7; found in T10's third run of step 2, on 2026-12-29).
+    `GITHUB_PERSONAL_ACCESS_TOKEN` was still in the Bash tool's environment, though `cleanEnv` drops it. The
+    owner's `~/.zshenv` exports it, and zsh reads `~/.zshenv` on every start, the non-interactive `zsh -c` that
+    Claude Code's Bash tool runs for each command too. With `ZDOTDIR` set to an empty folder, zsh does not read
+    it, and the token stays unset (tested). This Mac has no `/etc/zshenv`.
+    - (a) `cleanEnv` sets `ZDOTDIR` to the empty folder, for the session and the checks (T17). **Recommended.**
+    - (b) Record it only; the owner moves the export out of `~/.zshenv`.
+47. **The folder `ZDOTDIR` names** (R7, R7a; found in the T17 review). It was the folder for gh and glab, which
+    glab writes its config into, and an interactive zsh wrote a `.zsh_history` there. A file planted there (a
+    `.zshenv`) would run before every shell command, and the guard would not see it.
+    - (a) A folder of its own (`makeZdotDir`), set to mode `0500` after it is made, so zsh can write no start file
+      and no history there; removed where the empty folder is removed (T17 for the checks, T18 for the session).
+      **Recommended.**
+    - (b) Keep the shared folder; record it only.
+48. **A bash in place of zsh** (R7, R7c; found in the T17 review). `ZDOTDIR` covers zsh only. With an owner whose
+    `SHELL` is bash, Claude Code and Codex run bash, which reads `BASH_ENV` (kept until now) and, as a login
+    shell, `~/.bash_profile`, so a token exported there would reach the session. This owner's `SHELL` is zsh.
+    - (a) Drop `BASH_ENV` and `ENV`, and set `SHELL` to `/bin/zsh`; with no zsh, refuse before any session
+      starts. **Recommended.**
+    - (b) Drop `BASH_ENV` only.
+    - (c) Record it only.
+49. **The `PATH` a login zsh builds** (R7; found in the T17 review). With `ZDOTDIR` empty, the owner's
+    `~/.zprofile` no longer runs. In a login shell, macOS's `/etc/zprofile` (`path_helper`) then puts `/usr/bin`
+    before `/opt/homebrew/bin`, so the session may run Apple's `git` or `python3`, not the one the start-up check
+    vetted (Owner decision 36).
+    - (a) Record it, and check it in T10: its last step-2 run records the Bash tool's `PATH` order and which `git`
+      and `node` it finds. **Recommended.**
+    - (b) Write a `.zprofile` into the `ZDOTDIR` folder that puts the vetted `PATH` back.
 
 ### Mismatches found between the inputs
 
@@ -773,7 +825,7 @@ and PR. So:
 | 0 | T01, then T02 | now; T02 once T01 is merged |
 | 1 | T03, T04, T05, T06, T07, T08, all at the same time | T02 is merged |
 | 2 | T09; T11 and T12 (each needs only T01) | T03 to T08 are all merged (T09) |
-| 3 | T13, then T14; T15 and T16 at the same time; then T10 (the manual check; needs the owner's yes) | T09 is merged (T13); T13 is merged (T14); T14 is merged (T15, T16); T13 to T16 are merged (T10) |
+| 3 | T13, then T14; T15 and T16 at the same time; then T17; then T18; then T10 (the manual check; needs the owner's yes) | T09 is merged (T13); T13 is merged (T14); T14 is merged (T15, T16); T15 and T16 are merged (T17); T17 is merged (T18); T13 to T18 are merged (T10) |
 
 **Dependencies.**
 
@@ -803,6 +855,8 @@ and PR. So:
 | T14 | 3 | `cli/auto/session.mjs`, `cli/test-auto-session/run.mjs` |
 | T15 | 3 | `cli/auto/session-env.mjs`, `cli/test-auto-session/env.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
 | T16 | 3 | `cli/auto/session-args.mjs`, `cli/test-auto-session/args.mjs` |
+| T17 | 3 | `cli/auto/session-env.mjs`, `cli/test-auto-session/env.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
+| T18 | 3 | `cli/auto/session.mjs`, `cli/test-auto-session/run.mjs` |
 
 No existing test changes on purpose. The `test-run-checks.mjs` tests must pass unchanged after T04, and the
 `test-auto-integrity.mjs` tests unchanged after T10 (T10 only adds one).
@@ -1026,9 +1080,10 @@ The whole suite, `npm run coverage` and lint pass.
 - `cli/test-auto-integrity.mjs` (adds one test: the shipped file reads)
 - `specs/EP-autopilot-run-S07/spec.md` (adds the "Manual check record" below)
 
-**Covers:** criterion 7; manual check 1 (Owner decisions 10, 39, 42, 43). Wave 3; needs T09, T13, T14, T15 and
-T16. After T13 and T14 merge, T10 runs again from step 2 (Owner decision 39); after T15 and T16 merge, it runs
-step 2 again (Owner decisions 42 and 43).
+**Covers:** criterion 7; manual check 1 (Owner decisions 10, 39, 42, 43, 46 to 49). Wave 3; needs T09 and T13
+to T18. After T13 and T14 merge, T10 runs again from step 2 (Owner decision 39); after T15 and T16 merge, it runs
+step 2 again (Owner decisions 42 and 43); after T17 and T18 merge, it runs step 2 once more (Owner decisions 46
+to 49).
 
 **Needs the owner's yes before it starts.** It starts real Claude Code and Codex sessions, which cost money
 (about $1 to $3 at API prices in all, each run capped below). Only the owner, or someone the owner names, runs
@@ -1175,7 +1230,9 @@ engine checkout; `$T` is a new temp folder.
    the real guard (`yad hook agent-guard --format exit`) a `Bash` call `git log -1 > x.txt`: it must be allowed
    (exit 0), and `git log -1 > ../x.txt` refused (exit 2). **Record** whether Claude Code's Bash tool, in step 2,
    ran with the session's `PATH` or rebuilt it from the owner's shell profile (Owner decision 36): run
-   `echo "$PATH"` as one more Bash call.
+   `echo "$PATH"` as one more Bash call. In step 2's last run, also **record** the order of that `PATH`, and what
+   `command -v git node python3` finds, against the `git` and `node` the start-up check vetted (Owner decision 49),
+   and that `SHELL` is `/bin/zsh` and `ZDOTDIR` a folder of its own (Owner decisions 47 and 48).
 
 7. **Clean up:** `rm -rf "$T"` and the scratch folder.
 
@@ -1324,6 +1381,52 @@ S06's `no-add-ons` check stay the walls that stop an add-on from loading.
 - `writerArgs` adds `--disallowedTools <DISALLOWED_TOOLS joined by ",">` right after `--allowedTools` (R4), once;
 - tests: the array in R4's order, the list's shape, no name on both lists, and the guard refuses each name on it
   inside a run; a mutation check;
+- the whole suite and lint pass.
+
+## T17 — zsh reads no shell file of the owner's
+**Files:**
+- `cli/auto/session-env.mjs`
+- `cli/test-auto-session/env.mjs`
+- `specs/EP-autopilot-run-S07/spec.md`
+
+**Covers:** Owner decisions 46 to 49. Wave 3; needs T15 and T16.
+
+**Done when:**
+- `cleanEnv` sets `ZDOTDIR` to its `zdotDir` (or, until T18, `emptyDir`), for the session and the checks, over any
+  value in `base`; it refuses a `zdotDir` that is not absolute or is `emptyDir`; neither the secret rule nor a
+  host prefix catches the name (R7);
+- `makeZdotDir` and `zdotDirOk` (R7a); `runChecksClean` makes its own `ZDOTDIR` folder and removes it;
+- `cleanEnv` drops `BASH_ENV`, `ENV` and `base`'s `SHELL`, and sets `SHELL` to `ZSH_PATH` when `shellOk` (R7);
+- the module comment, R7 and R7c record what is still read (a shell's own system files, bash's own files), that
+  the owner's zsh aliases, functions and `~/.zprofile` do not load in a run, and decision 49's `PATH` order;
+- tests, each in a temp `HOME` with fake secret names and only "is it set" printed: `zsh -c`, `zsh -lc` (with
+  `.zprofile` and `.zlogin`) and `zsh -ic` (with `.zshrc`) read none of the owner's files with `cleanEnv`'s
+  environment and each without `ZDOTDIR` (skipped where zsh is missing); an interactive zsh writes nothing into
+  the folder; a real `bash -c` runs no `BASH_ENV` file; `SHELL` and the injected shell; `CLAUDE_CODE_SHELL` goes;
+  the checks' folder is their own and is removed; a mutation check for each new line;
+- this spec has decisions 46 to 49, R7, R7a, R7c, T17, T18, and T10's new rerun;
+- the session tests and lint pass.
+
+## T18 — the session's own zsh folder, and no session without zsh
+**Files:**
+- `cli/auto/session.mjs`
+- `cli/test-auto-session/run.mjs`
+
+**Covers:** Owner decisions 47 and 48 (the session's part). Wave 3; needs T17.
+
+**Done when:**
+- `startWriter` and the reviewer's start each make a `ZDOTDIR` folder (`makeZdotDir`), pass it to `cleanEnv` as
+  `zdotDir`, check it with `zdotDirOk` before the session starts, and remove it wherever the empty folder is
+  removed now;
+- each refuses with a plain reason, before any session starts, when `shellOk(ZSH_PATH)` is false (the path
+  injectable for tests);
+- Codex takes its shell from `SHELL`, not from the user database (the codex-cli 0.179.0 binary may find it with
+  `getpwuid_r`): check it by running Codex with `SHELL=/bin/zsh` while the login shell is bash (the fake for the
+  test; the real one in T10), or else record it in R7c and refuse when the user database's shell is not zsh;
+- `cleanEnv` then needs `zdotDir` from every caller (its stand-in, `emptyDir`, goes, in the same change or the
+  next one that touches `session-env.mjs`);
+- tests with the fake `claude` and `codex`: `ZDOTDIR` is a 0500 folder of its own, not `GH_CONFIG_DIR`, and is
+  gone afterwards; `SHELL` is `/bin/zsh`; the refusal with no zsh; a mutation check;
 - the whole suite and lint pass.
 <!-- /yad:tasks -->
 
