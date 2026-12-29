@@ -18,6 +18,7 @@ import { runnerGuard, sessionLimits, sessionSettings, writerArgs } from '../auto
 import { allowList } from '../auto/session-allow.mjs';
 import { groupAlive } from '../auto/session-proc.mjs';
 import { reviewerArgs } from '../auto/session-review.mjs';
+import { makeZdotDir } from '../auto/session-env.mjs';
 import { VERSION_TIMEOUT_MS, absolutePath, addOnsOf, programPath, sessionPath, shorterOf, startReviewer, startWriter, wallOf } from '../auto/session.mjs';
 
 const unix = { skip: process.platform === 'win32' && 'process groups and POSIX paths', timeout: 20000 };
@@ -84,6 +85,7 @@ process.stdin.on('end', async () => {
   const rec = {
     tools, argv: process.argv.slice(2), cwd: process.cwd(), stdin: Buffer.concat(chunks).toString('utf8'), markerAtFirstByte,
     env: { ...process.env }, ghEntries, glabSame: process.env.GLAB_CONFIG_DIR === cfg,
+    zdot: (() => { try { const st = fs.lstatSync(process.env.ZDOTDIR); return { dir: st.isDirectory(), mode: st.mode & 0o777, entries: fs.readdirSync(process.env.ZDOTDIR) }; } catch { return null; } })(),
     helpers: helpers.stdout.replace(/\\n$/, '').split('\\n'), fillOut: fill.stdout,
   };
   // One append-mode write of one line, as the log's: the test reads the last line, this start's.
@@ -138,6 +140,7 @@ process.stdin.on('end', () => {
   fs.writeSync(fs.openSync(path.join(dir, 'codex-record.json'), 'a'), JSON.stringify({
     pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), stdin: Buffer.concat(chunks).toString('utf8'),
     env: { ...process.env }, schemaThere: fs.existsSync(schema),
+    zdot: (() => { try { const st = fs.lstatSync(process.env.ZDOTDIR); return { dir: st.isDirectory(), mode: st.mode & 0o777, entries: fs.readdirSync(process.env.ZDOTDIR) }; } catch { return null; } })(),
   }) + '\\n');
   const rs = fs.createReadStream(path.join(dir, 'codex-stream.txt'));
   rs.pipe(process.stdout, { end: false });
@@ -175,11 +178,14 @@ function world(t) {
   fs.mkdirSync(tmp);
   const home = path.join(T, 'home');
   fs.mkdirSync(home);
+  // The shell the starts check for (Owner decision 48): a file that runs, so the tests need no real zsh.
+  const zsh = path.join(T, 'zsh');
+  w(zsh, '#!/bin/sh\nexit 0\n', 0o755);
   const gitconfig = path.join(T, 'gitconfig');
   w(gitconfig, '[credential]\n\thelper = "!f() { echo username=owner; echo password=LEAKED-PASSWORD; }; f"\n');
   const pids = new Set();
   const s = {
-    T, code, wt, sha, product, engine, bin, fake, tmp, home, gitconfig, pids,
+    T, code, wt, sha, product, engine, bin, fake, tmp, home, gitconfig, pids, zsh,
     // The owner's environment as a test sees it: logins set, the fakes first on PATH.
     env: (more = {}) => ({
       PATH: `${bin}${path.delimiter}${SAFE_PATH}`, HOME: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1',
@@ -195,12 +201,12 @@ function world(t) {
     tested: path.join(T, 'tested-versions.json'),
     writer: (o = {}) => startWriter({
       unit: UNIT, worktree: wt, marker: MARKER, budget: BUDGET, prompt: 'Do the task.', productRoot: product,
-      engineRoot: engine, env: s.env(), tmp, repoDirs: [code], ...FAST, ...o,
+      engineRoot: engine, env: s.env(), tmp, repoDirs: [code], zsh, ...FAST, ...o,
       onSpawn: (pgid) => { pids.add(pgid); o.onSpawn?.(pgid); },
     }),
     reviewer: (o = {}) => startReviewer({
       unit: 'EP-x-S01/code/review', marker: MARKER, budget: { costMicroUsd: 50000, timeMin: 2 }, input: 'Review this diff.',
-      productRoot: product, repoDirs: [code], env: s.env(), testedVersionsPath: path.join(T, 'tested-versions.json'), tmp, ...FAST, ...o,
+      productRoot: product, repoDirs: [code], env: s.env(), testedVersionsPath: path.join(T, 'tested-versions.json'), tmp, zsh, ...FAST, ...o,
       onSpawn: (pgid, info) => { pids.add(pgid); o.onSpawn?.(pgid, info); },
     }),
   };
@@ -227,7 +233,7 @@ async function allGone(s) {
   while ([...s.pids].some(pidAlive) && Date.now() < until) await sleep(20);
   assert.deepEqual([...s.pids].filter(pidAlive), [], 'no process is left');
   for (const p of s.pids) assert.equal(groupAlive(p), false, `the group ${p} is gone`);
-  assert.deepEqual(fs.readdirSync(s.tmp), [], 'the empty folder and the scratch folder are removed');
+  assert.deepEqual(fs.readdirSync(s.tmp), [], 'the empty folder, the zsh folder and the scratch folder are removed');
 }
 async function waitLog(s, pred, ms = 5000) {
   const until = Date.now() + ms;
@@ -953,4 +959,92 @@ test('T14: a stop file seen at the refusal and removed before startGroup reads i
   assert.match(r.addOnWhy, /orca-agent-view/);
   assert.equal(r.usage.read, false);
   await allGone(s);
+});
+
+// T18 (Owner decisions 47 and 48): each start's zsh folder and shell.
+test('T18: the writer and the reviewer each get a 0500 ZDOTDIR folder of their own, empty, not GH_CONFIG_DIR, removed after; SHELL is the zsh', unix, async (t) => {
+  const s = world(t);
+  const w = await s.writer();
+  assert.equal(w.ok, true, w.why);
+  const r = await s.reviewer();
+  assert.equal(r.ok, true, r.why);
+  for (const [name, rec] of [['writer', s.record('claude-record.json')], ['reviewer', s.record('codex-record.json')]]) {
+    const z = rec.env.ZDOTDIR;
+    assert.ok(z && path.isAbsolute(z), `${name}: ZDOTDIR is set`);
+    assert.notEqual(z, rec.env.GH_CONFIG_DIR, `${name}: not the folder for gh and glab`);
+    assert.equal(path.dirname(z), s.tmp, `${name}: made under tmp`);
+    assert.deepEqual(rec.zdot, { dir: true, mode: 0o500, entries: [] }, `${name}: an empty 0500 folder when it started`);
+    assert.equal(fs.existsSync(z), false, `${name}: removed afterwards`);
+    assert.equal(rec.env.SHELL, s.zsh, `${name}: SHELL is the zsh`);
+  }
+  assert.notEqual(s.record('claude-record.json').env.ZDOTDIR, s.record('codex-record.json').env.ZDOTDIR, 'each start has its own');
+  await allGone(s);
+});
+
+test('T18: with no zsh that runs, neither start makes a folder or starts anything', unix, async (t) => {
+  const s = world(t);
+  const still = path.join(s.T, 'zsh-not-run');
+  writeFileAtomic(still, '#!/bin/sh\n', { within: s.T, mode: 0o644 });
+  for (const zsh of [path.join(s.T, 'missing'), still, s.T, 'zsh']) {
+    for (const [name, start] of [['writer', s.writer], ['reviewer', s.reviewer]]) {
+      const a = await start({ zsh });
+      assert.equal(a.ok, false, `${name} with ${zsh}`);
+      assert.match(a.why, /is not a file this user may run, so no session starts/);
+    }
+  }
+  assert.equal(s.record('claude-record.json'), null, 'no claude started');
+  assert.equal(s.record('codex-record.json'), null, 'no codex started');
+  assert.deepEqual(s.lines(), [], 'not even codex --version');
+  assert.deepEqual(fs.readdirSync(s.tmp), [], 'no folder made');
+});
+
+test('T18: the default shell is /bin/zsh', { ...unix, skip: unix.skip || (!fs.existsSync('/bin/zsh') && 'no /bin/zsh here') }, async (t) => {
+  const s = world(t);
+  const w = await s.writer({ zsh: undefined });
+  assert.equal(w.ok, true, w.why);
+  assert.equal(s.record('claude-record.json').env.SHELL, '/bin/zsh');
+  await allGone(s);
+});
+
+test('T18: a zsh folder that can be written or holds a file starts neither session', unix, async (t) => {
+  const s = world(t);
+  const writable = ({ tmp }) => { const d = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'zdot-'))); fs.chmodSync(d, 0o700); return d; };
+  const holds = ({ tmp }) => { const d = writable({ tmp }); writeFileAtomic(path.join(d, '.zshenv'), 'export PLANTED=1\n', { within: s.T }); fs.chmodSync(d, 0o500); return d; };
+  for (const makeZdot of [writable, holds]) {
+    const w = await s.writer({ makeZdot });
+    assert.equal(w.ok, false);
+    assert.match(w.why, /the folder for zsh is not empty and read-only, so the session was not started/);
+    const r = await s.reviewer({ makeZdot });
+    assert.equal(r.ok, false);
+    assert.match(r.why, /the folder for zsh is not empty and read-only, so the reviewer was not started/);
+  }
+  assert.equal(s.record('claude-record.json'), null, 'no claude started');
+  assert.equal(s.record('codex-record.json'), null, 'no codex started');
+  assert.deepEqual(fs.readdirSync(s.tmp), [], 'each folder is removed');
+});
+
+test('T18: a zsh folder that cannot be made refuses each start, and the empty folder is removed', unix, async (t) => {
+  const s = world(t);
+  const throws = () => { throw new Error('no room'); };
+  for (const [name, start] of [['writer', s.writer], ['reviewer', s.reviewer]]) {
+    const a = await start({ makeZdot: throws });
+    assert.equal(a.ok, false, name);
+    assert.match(a.why, /the folder for zsh could not be made: no room/, name);
+    assert.deepEqual(fs.readdirSync(s.tmp), [], `${name}: no folder left`);
+  }
+  assert.equal(s.record('claude-record.json'), null);
+  assert.equal(s.record('codex-record.json'), null);
+});
+
+test('T18: when cleanEnv throws after both folders exist (a bad marker), both are removed', unix, async (t) => {
+  const s = world(t);
+  const made = [];
+  const makeZdot = (o) => { const d = makeZdotDir(o); made.push(d); return d; };
+  for (const [name, start] of [['writer', s.writer], ['reviewer', s.reviewer]]) {
+    const a = await start({ marker: 'not a marker', makeZdot });
+    assert.equal(a.ok, false, name);
+    assert.match(a.why, /run marker/, name);
+    assert.deepEqual(fs.readdirSync(s.tmp), [], `${name}: neither folder is left`);
+  }
+  assert.equal(made.length, 2, 'both folders were made before cleanEnv threw');
 });

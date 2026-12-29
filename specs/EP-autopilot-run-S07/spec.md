@@ -233,9 +233,10 @@ Words used below.
   - Set: `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR` to `emptyDir`, and `YAD_AUTOPILOT_RUN` to `marker`
     (for the checks too: Owner decision 29).
   - Set: `ZDOTDIR`, for the session and the checks, whatever `base` holds (Owner decision 46), to `zdotDir`, a
-    read-only folder of its own (R7a; Owner decision 47). Until every caller passes one (T18), `emptyDir` stands
-    in. `zdotDir` must be absolute and not `emptyDir` under any spelling (the same text, the same resolved path, or
-    the same real path); else it throws. zsh then reads no `.zshenv`, `.zprofile`,
+    read-only folder of its own (R7a; Owner decision 47). Both starts pass one (T18); for another caller,
+    `emptyDir` stands in until the next change to `session-env.mjs` removes the stand-in. `zdotDir` must be
+    absolute and not `emptyDir` under any spelling (the same text, the same resolved path, or the same real path);
+    else it throws. zsh then reads no `.zshenv`, `.zprofile`,
     `.zlogin` or `.zshrc` of the owner's, the `zsh -c` that Claude Code's Bash tool runs for each command
     included, and writes nothing into the folder. Neither the secret rule nor a host prefix catches the name.
     With the owner's `~/.zprofile` not read, a login zsh on macOS runs only `/etc/zprofile`, whose `path_helper`
@@ -856,7 +857,7 @@ and PR. So:
 | T15 | 3 | `cli/auto/session-env.mjs`, `cli/test-auto-session/env.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
 | T16 | 3 | `cli/auto/session-args.mjs`, `cli/test-auto-session/args.mjs` |
 | T17 | 3 | `cli/auto/session-env.mjs`, `cli/test-auto-session/env.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
-| T18 | 3 | `cli/auto/session.mjs`, `cli/test-auto-session/run.mjs` |
+| T18 | 3 | `cli/auto/session.mjs`, `cli/test-auto-session/run.mjs`, `specs/EP-autopilot-run-S07/spec.md` |
 
 No existing test changes on purpose. The `test-run-checks.mjs` tests must pass unchanged after T04, and the
 `test-auto-integrity.mjs` tests unchanged after T10 (T10 only adds one).
@@ -1224,6 +1225,11 @@ engine checkout; `$T` is a new temp folder.
    - no new file under `~/.codex/sessions/` (compare `ls -t ~/.codex/sessions/*/*/*/ | head -3` before and
      after: `--ephemeral`);
    - the same command without `--skip-git-repo-check` refuses to run (record its message).
+   - **Codex's shell** (Owner decision 48; T18): run the same command once more with `SHELL=/bin/bash` (the login
+     shell in the user database stays zsh), with a prompt that asks it to run `echo "$0 $BASH_VERSION"`, and
+     **record** which shell ran. If it ran bash, Codex takes its shell from `SHELL`, and `SHELL=/bin/zsh` is
+     enough. If it ran zsh, Codex ignores `SHELL`: then R7c records it, and the reviewer's start refuses when the
+     user database's shell is not zsh (a change after T10).
 
 6. **The guard in a run's worktree** (Owner decision 37, after T12). In a Product with a workspace file, make a
    story worktree beside a registered repo (`yad worktree add --story`). From it, with the run marker set, feed
@@ -1411,6 +1417,7 @@ S06's `no-add-ons` check stay the walls that stop an add-on from loading.
 **Files:**
 - `cli/auto/session.mjs`
 - `cli/test-auto-session/run.mjs`
+- `specs/EP-autopilot-run-S07/spec.md`
 
 **Covers:** Owner decisions 47 and 48 (the session's part). Wave 3; needs T17.
 
@@ -1420,13 +1427,18 @@ S06's `no-add-ons` check stay the walls that stop an add-on from loading.
   removed now;
 - each refuses with a plain reason, before any session starts, when `shellOk(ZSH_PATH)` is false (the path
   injectable for tests);
-- Codex takes its shell from `SHELL`, not from the user database (the codex-cli 0.179.0 binary may find it with
-  `getpwuid_r`): check it by running Codex with `SHELL=/bin/zsh` while the login shell is bash (the fake for the
-  test; the real one in T10), or else record it in R7c and refuse when the user database's shell is not zsh;
-- `cleanEnv` then needs `zdotDir` from every caller (its stand-in, `emptyDir`, goes, in the same change or the
-  next one that touches `session-env.mjs`);
-- tests with the fake `claude` and `codex`: `ZDOTDIR` is a 0500 folder of its own, not `GH_CONFIG_DIR`, and is
-  gone afterwards; `SHELL` is `/bin/zsh`; the refusal with no zsh; a mutation check;
+- whether Codex takes its shell from `SHELL` or from the user database (the codex-cli 0.179.0 binary may find it
+  with `getpwuid_r`) is not tested here: a test cannot change the login shell, and the real Codex is not run.
+  T10's step 5 answers it with the real Codex, run with `SHELL=/bin/bash` while the login shell is zsh: if it
+  starts bash, it takes its shell from `SHELL`. If it ignores `SHELL`, R7c records it and the reviewer's start
+  refuses when the user database's shell is not zsh;
+- `cleanEnv` needs `zdotDir` from every caller only from the next change that touches `session-env.mjs` (its
+  stand-in, `emptyDir`, goes then): T18 holds three files with this spec. Before S08 adds another `cleanEnv`
+  caller, `zdotDir` must be required;
+- tests with the fake `claude` and `codex` and an injected shell: `ZDOTDIR` is a 0500 folder of its own, empty,
+  not `GH_CONFIG_DIR`, one per start, and gone afterwards; `SHELL` is the shell given, `/bin/zsh` by default;
+  the refusal with no zsh (a missing file, one that cannot run, a folder, a relative name) makes no folder and
+  starts nothing, not even `codex --version`; a mutation check;
 - the whole suite and lint pass.
 <!-- /yad:tasks -->
 

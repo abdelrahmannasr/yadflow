@@ -37,9 +37,15 @@
 // limit reaches only the direct child, so a hung wrapper script may leave its own child running. A stop that is
 // already set starts nothing, and runs no `codex --version` either.
 //
+// The shell (Owner decisions 47 and 48; T18). Each start runs zsh (`SHELL`), with `ZDOTDIR` a read-only folder
+// of its own (makeZdotDir), never the folder for gh and glab, checked empty before the session starts and removed
+// with it. With no zsh that this user may run, nothing starts: a bash in its place would read the owner's
+// `~/.bash_profile`.
+//
 // Test-only options: `wallMs` and `versionTimeoutMs` only shorten (the smaller of the given value and the real
-// one), because R5 gives at least one minute; `tmp` is where the folders are made; `engineRoot`, `node`, `env`,
-// `spawn`, the R10/R11 waits and `testedVersionsPath`.
+// one), because R5 gives at least one minute; `tmp` is where the folders are made; `zsh` is the shell's path and
+// `makeZdot` makes the zsh folder;
+// `engineRoot`, `node`, `env`, `spawn`, the R10/R11 waits and `testedVersionsPath`.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -49,7 +55,7 @@ import { stopFilePath, stopState } from './lock.mjs';
 import { unitIdOk } from './stops.mjs';
 import { runnerGuard, sessionSettings, sessionLimits, writerArgs } from './session-args.mjs';
 import { allowList } from './session-allow.mjs';
-import { cleanEnv, emptyDirOk, makeEmptyDir } from './session-env.mjs';
+import { cleanEnv, emptyDirOk, makeEmptyDir, makeZdotDir, shellOk, zdotDirOk, ZSH_PATH } from './session-env.mjs';
 import { claudeStreamParser, stepResult } from './session-stream.mjs';
 import { startGroup } from './session-proc.mjs';
 import { codexStreamParser, codexVersionOk, reviewScratch, reviewerArgs, scratchOk } from './session-review.mjs';
@@ -57,6 +63,9 @@ import { codexStreamParser, codexVersionOk, reviewScratch, reviewerArgs, scratch
 const no = (why) => ({ ok: false, why: forTerminal(String(why)) });
 const errText = (e) => String(e?.message ?? e);
 const minutesOf = (ms) => (Number.isFinite(ms) && ms > 0 ? Math.ceil(ms / 60_000) : 0);
+
+// No session without zsh (Owner decision 48): the reason, or null.
+const noZsh = (zsh) => (shellOk(zsh) ? null : `the shell ${forTerminal(String(zsh))} is not a file this user may run, so no session starts (a session runs zsh, so the owner's shell files are not read)`);
 
 // A folder this module made, removed with all it holds. Never throws: a folder left behind is not worth a crash
 // in the middle of an answer, and it is under the system temp folder.
@@ -243,7 +252,7 @@ export function addOnsOf(init) {
 export async function startWriter(opts = {}) {
   const {
     unit, worktree, marker, budget, multiplePermille, prompt, productRoot, onSpawn, onLine, onHandle, model, effort,
-    claudeBin = 'claude', engineRoot, node, env = process.env, wallMs, tmp = os.tmpdir(), repoDirs = [],
+    claudeBin = 'claude', engineRoot, node, env = process.env, wallMs, tmp = os.tmpdir(), repoDirs = [], zsh = ZSH_PATH, makeZdot = makeZdotDir,
   } = isPlainObject(opts) ? opts : {};
   if (!Array.isArray(repoDirs)) return no('repoDirs must be a list of the registered repos\' folders');
   if (!unitIdOk(unit)) return no(`the unit is not a unit id (${unit})`);
@@ -268,11 +277,16 @@ export async function startWriter(opts = {}) {
   const s = stopOf(productRoot);
   if (!s.stop) return no(s.why);
 
+  const shellWhy = noZsh(zsh);
+  if (shellWhy) return no(shellWhy);
+
   let emptyDir = null;
+  let zdotDir = null;
   try {
     try { emptyDir = makeEmptyDir({ tmp }); } catch (e) { return no(`the empty folder could not be made: ${errText(e)}`); }
+    try { zdotDir = makeZdot({ tmp }); } catch (e) { return no(`the folder for zsh could not be made: ${errText(e)}`); }
     let childEnv;
-    try { childEnv = cleanEnv(env, { marker, emptyDir }); } catch (e) { return no(errText(e)); }
+    try { childEnv = cleanEnv(env, { marker, emptyDir, zdotDir, shell: zsh }); } catch (e) { return no(errText(e)); }
     // Owner decision 36: usable absolute entries only, in the one environment used from here on.
     const forbidden = [worktree, productRoot, ...repoDirs];
     if (childEnv.PATH !== undefined) {
@@ -280,6 +294,7 @@ export async function startWriter(opts = {}) {
       if (!childEnv.PATH) return no(NO_PATH);
     }
     if (!emptyDirOk(emptyDir)) return no('the folder for gh and glab is not empty, so the session was not started');
+    if (!zdotDirOk(zdotDir)) return no('the folder for zsh is not empty and read-only, so the session was not started');
     const prog = programPath(claudeBin, childEnv, forbidden);
     if (!prog.bin) return no(prog.why);
     const stopped = stoppedNow(s.stop);
@@ -394,6 +409,7 @@ export async function startWriter(opts = {}) {
       addOnWhy,
     };
   } finally {
+    removeMade(zdotDir);
     removeMade(emptyDir);
   }
 }
@@ -410,7 +426,7 @@ export async function startWriter(opts = {}) {
 export async function startReviewer(opts = {}) {
   const {
     unit, marker, budget, multiplePermille, input, productRoot, repoDirs = [], onSpawn, onLine, onHandle,
-    codexBin = 'codex', env = process.env, testedVersionsPath, wallMs, versionTimeoutMs, tmp = os.tmpdir(),
+    codexBin = 'codex', env = process.env, testedVersionsPath, wallMs, versionTimeoutMs, tmp = os.tmpdir(), zsh = ZSH_PATH, makeZdot = makeZdotDir,
   } = isPlainObject(opts) ? opts : {};
   if (unit !== undefined && !unitIdOk(unit)) return no(`the unit is not a unit id (${unit})`);
   if (typeof input !== 'string' || !input.trim()) return no('the reviewer\'s inputs must be text');
@@ -425,12 +441,17 @@ export async function startReviewer(opts = {}) {
   const s = stopOf(productRoot);
   if (!s.stop) return no(s.why);
 
+  const shellWhy = noZsh(zsh);
+  if (shellWhy) return no(shellWhy);
+
   let emptyDir = null;
+  let zdotDir = null;
   let scratch = null;
   try {
     try { emptyDir = makeEmptyDir({ tmp }); } catch (e) { return no(`the empty folder could not be made: ${errText(e)}`); }
+    try { zdotDir = makeZdot({ tmp }); } catch (e) { return no(`the folder for zsh could not be made: ${errText(e)}`); }
     let childEnv;
-    try { childEnv = cleanEnv(env, { marker, emptyDir }); } catch (e) { return no(errText(e)); }
+    try { childEnv = cleanEnv(env, { marker, emptyDir, zdotDir, shell: zsh }); } catch (e) { return no(errText(e)); }
     const forbidden = [productRoot, ...repoDirs];
     if (childEnv.PATH !== undefined) {
       childEnv.PATH = sessionPath(childEnv.PATH, forbidden);
@@ -447,6 +468,7 @@ export async function startReviewer(opts = {}) {
     try { scratch = reviewScratch({ tmp }); } catch (e) { return no(`the scratch folder could not be made: ${errText(e)}`); }
     if (!scratchOk(scratch.dir, [productRoot, ...repoDirs])) return no(`the scratch folder ${scratch.dir} is inside a repo, so the reviewer was not started`);
     if (!emptyDirOk(emptyDir)) return no('the folder for gh and glab is not empty, so the reviewer was not started');
+    if (!zdotDirOk(zdotDir)) return no('the folder for zsh is not empty and read-only, so the reviewer was not started');
     let args;
     try { args = reviewerArgs(scratch); } catch (e) { return no(errText(e)); }
     const stopped = stoppedNow(s.stop);
@@ -485,6 +507,7 @@ export async function startReviewer(opts = {}) {
     };
   } finally {
     removeMade(scratch?.dir);
+    removeMade(zdotDir);
     removeMade(emptyDir);
   }
 }
