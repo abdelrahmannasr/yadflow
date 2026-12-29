@@ -12,6 +12,7 @@ import { rmTree, writeFileAtomic } from '../lib.mjs';
 
 const {
   cleanEnv, makeEmptyDir, emptyDirOk, runChecksClean, LOGIN_VARS, GUARD_VARS, CLAUDE_LOGIN_VARS, HOST_KEPT_VARS, ENGINE_ROOT, STDERR_TAIL_BYTES,
+  SECRET_NAME, SECRET_KEPT_VARS, NOT_SECRET_VARS, CHECKS_LOGIN_VARS,
 } = await import('../auto/session-env.mjs');
 
 const MARKER = 'G-env-check/R-20261227-0001';
@@ -32,11 +33,11 @@ async function gone(pid, ms = 3000) {
 const REMOVED = ['GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'GLAB_TOKEN', 'SSH_AUTH_SOCK', 'GH_ENTERPRISE_TOKEN',
   'GITHUB_ENTERPRISE_TOKEN', 'CI_JOB_TOKEN', 'SDLC_GATE_TOKEN', 'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'GIT_ASKPASS', 'SSH_ASKPASS',
   'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'YAD_PRODUCT_TOKEN', 'HOMEBREW_GITHUB_API_TOKEN', 'GITHUB_PAT',
-  'CODEX_GITHUB_PERSONAL_ACCESS_TOKEN', 'CODEX_CONNECTORS_TOKEN',
+  'CODEX_GITHUB_PERSONAL_ACCESS_TOKEN', 'CODEX_CONNECTORS_TOKEN', 'GITHUB_PERSONAL_ACCESS_TOKEN',
   'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SAFE_MODE', 'YAD_HOOK_DISABLE', 'YAD_NO_PREAPPROVE', 'YAD_BIN'];
 const KEPT = { ANTHROPIC_API_KEY: 'sk-ant-keep', CLAUDE_CODE_OAUTH_TOKEN: 'oauth-keep', CLAUDE_CONFIG_DIR: '/x/claude',
   OPENAI_API_KEY: 'sk-openai-keep', CODEX_API_KEY: 'codex-keep', CODEX_HOME: '/x/codex', HOME: '/x/home', PATH: '/x/bin:/usr/bin',
-  GIT_CONFIG_GLOBAL: '/x/gitconfig', GIT_CONFIG_NOSYSTEM: '1', LANG: 'en_US.UTF-8', GH_TOKEN_NOTE: 'not a token variable' };
+  GIT_CONFIG_GLOBAL: '/x/gitconfig', GIT_CONFIG_NOSYSTEM: '1', LANG: 'en_US.UTF-8', GH_HOST: 'github.com' };
 
 test('S07 R7: every listed login and guard variable set in base is gone; nothing else is', () => {
   assert.deepEqual([...LOGIN_VARS, ...GUARD_VARS].sort(), [...REMOVED].sort(), 'the module removes exactly R7\'s lists');
@@ -138,14 +139,129 @@ test('S07 R7 (decision 40): the two Codex tokens are removed, and the claude.ai 
   }
 });
 
-test('S07 R7 (decisions 39, 40): a real child started with cleanEnv sees none of the host variables', () => {
-  const names = Object.values(PARENT).flat();
-  const base = { PATH: process.env.PATH, ...Object.fromEntries(names.map((k) => [k, 'parent-value'])), CLAUDE_CODE_OAUTH_TOKEN: 'login-kept', CODEX_HOME: '/x/codex' };
+// Owner decision 42: names shaped like a secret, in several forms and cases, each dropped by SECRET_NAME.
+const SECRET_SHAPED = ['GITHUB_PERSONAL_ACCESS_TOKEN', 'FOO_TOKEN', 'token', 'MyToken', 'GHTOKEN', 'TOKEN_FILE', 'ACCESS_TOKEN_2',
+  'npm_config__authToken', 'MAX_THINKING_TOKENS', 'TOKENIZER', 'my_secret', 'CLIENT_SECRET_X', 'AWS_SECRETS_ID', 'DB_PASSWORD',
+  'mysql_password', 'PASSWD', 'db_passwd', 'SERVICE_CREDENTIALS', 'git_credential_x', 'X_PAT', 'x_pat', 'GITLAB_PAT',
+  'STRIPE_KEY', 'stripe_key', 'SSH_KEY', 'AZURE_CLIENT_SECRET', 'AZURE_FEDERATED_TOKEN_FILE', 'AWS_WEB_IDENTITY_TOKEN_FILE',
+  'AWS_CONTAINER_AUTHORIZATION_TOKEN',
+  // Owner decision 45: the publish and post logins.
+  'NPM_CONFIG__AUTH', 'npm_config__auth', 'HATCH_INDEX_AUTH', 'DOCKER_AUTH_CONFIG', 'AUTH', 'auth_x', 'DD_APIKEY', 'apikey',
+  'GPG_PASSPHRASE', 'ssh_passphrase_x', 'SLACK_WEBHOOK_URL', 'webhook', 'GRAFANA_JWT', 'jwt_x', 'SESSION_COOKIE', 'cookie_jar',
+  'SMTP_PASS', 'db_pass', 'MYSQL_PWD', 'redis_pwd', 'APP_SESSION', 'x_session',
+  // A false hit kept on purpose (Owner decision 45): a Linux desktop's session name; it only changes desktop detection.
+  'DESKTOP_SESSION'];
+// The logins kept although named like a secret: the host kept names the rule matches, then the docs' login names.
+const SECRET_KEPT_HOST = ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN', 'CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS',
+  'CLAUDE_CODE_SKIP_GOOGLE_CREDENTIAL_CHECK', 'CLAUDE_CODE_CLIENT_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN',
+  // Owner decision 45's `AUTH` and `PASSPHRASE`.
+  'CLAUDE_CODE_SKIP_BEDROCK_AUTH', 'CLAUDE_CODE_SKIP_VERTEX_AUTH', 'CLAUDE_CODE_SKIP_FOUNDRY_AUTH', 'CLAUDE_CODE_SKIP_MANTLE_AUTH',
+  'CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH', 'CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH', 'CLAUDE_CODE_ENABLE_PROXY_AUTH_HELPER',
+  'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE'];
+const SECRET_KEPT = [...SECRET_KEPT_HOST, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY',
+  'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
+  'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_BEARER_TOKEN_BEDROCK', 'AWS_SHARED_CREDENTIALS_FILE',
+  'GOOGLE_APPLICATION_CREDENTIALS', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'OPENAI_API_KEY'];
+// Names close to the rule's words that are not caught.
+const SECRET_NEAR = ['KEYBOARD', 'KEYCHAIN_X', 'MONKEY', 'X_KEYS', 'KEY_FILE', 'SSH_KEY_PATH', 'AWS_ACCESS_KEY_ID', 'PATH', 'X_PATH',
+  'LD_LIBRARY_PATH', 'PATTERN_X', 'PATH_X', 'X_PATS', 'PWD', 'OLDPWD', 'TOKE', 'PASSWOR', 'CREDENTIA', 'SECURITYSESSIONID',
+  'AWS_PROFILE', 'AWS_REGION', 'GOOGLE_CLOUD_PROJECT', 'ANTHROPIC_FOUNDRY_RESOURCE', 'HOME', 'USER', 'LANG',
+  // Close to Owner decision 45's parts.
+  'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'AUTHOR', 'OAUTHX', 'X_AUTHORITY', 'API_KEYS_DIR', 'PASSPHRAS', 'WEBHOO', 'JW_T',
+  'COOKI', 'BYPASS', 'X_BYPASS', 'X_PASSAGE', 'X_PASS_DIR', 'X_PWD_DIR', 'XDG_SESSION_TYPE', 'TERM_SESSION_ID', 'X_SESSIONS',
+  'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID'];
+// What cleanEnv sets itself; none may be caught.
+const OWN_SET = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1',
+  'GIT_TERMINAL_PROMPT', 'GH_CONFIG_DIR', 'GLAB_CONFIG_DIR', 'YAD_AUTOPILOT_RUN', 'ENABLE_CLAUDEAI_MCP_SERVERS'];
+
+test('S07 R7 (decision 42): GITHUB_PERSONAL_ACCESS_TOKEN is on the login list and is gone', () => {
+  assert.ok(LOGIN_VARS.includes('GITHUB_PERSONAL_ACCESS_TOKEN'));
+  const env = cleanEnv({ ...KEPT, GITHUB_PERSONAL_ACCESS_TOKEN: 'pat-value' }, { marker: MARKER, emptyDir: '/x/empty' });
+  assert.equal(Object.hasOwn(env, 'GITHUB_PERSONAL_ACCESS_TOKEN'), false);
+  assert.equal(Object.values(env).includes('pat-value'), false, 'its value is under no other name');
+  for (const [k, v] of Object.entries(KEPT)) assert.equal(env[k], v, `${k} stays`);
+});
+
+test('S07 R7 (decision 42): every name shaped like a secret is dropped, in any case', () => {
+  for (const k of SECRET_SHAPED) {
+    assert.ok(SECRET_NAME.test(k), `${k} matches the rule`);
+    const env = cleanEnv({ ...KEPT, [k]: 'secret-value' }, { marker: MARKER, emptyDir: '/x/empty' });
+    assert.equal(Object.hasOwn(env, k), false, `${k} is dropped`);
+    for (const [kk, v] of Object.entries(KEPT)) assert.equal(env[kk], v, `${kk} stays when ${k} is dropped`);
+  }
+});
+
+test('S07 R7 (decision 42): the logins named like a secret stay; the kept list is exact and takes nothing off another list', () => {
+  assert.deepEqual([...SECRET_KEPT_VARS].sort(), [...SECRET_KEPT].sort(), 'the kept list is exactly these logins');
+  assert.deepEqual(HOST_KEPT_VARS.filter((k) => SECRET_NAME.test(k)).sort(), [...SECRET_KEPT_HOST].sort(), 'these host kept names match the rule');
+  for (const k of SECRET_KEPT) {
+    assert.ok(SECRET_NAME.test(k), `${k} matches the rule, so only the kept list keeps it`);
+    const env = cleanEnv({ [k]: `value-of-${k}`, FOO_TOKEN: 'x' }, { marker: MARKER, emptyDir: '/x/empty' });
+    assert.equal(env[k], `value-of-${k}`, `${k} is kept`);
+    assert.equal(Object.hasOwn(env, 'FOO_TOKEN'), false);
+  }
+  // The kept list rescues a name from the rule only: no login, guard or host variable is on it.
+  for (const k of SECRET_KEPT_VARS) {
+    assert.equal(LOGIN_VARS.includes(k) || GUARD_VARS.includes(k), false, `${k} is on no drop list`);
+    if (/^(CLAUDE_|CODEX_)/.test(k)) assert.ok(HOST_KEPT_VARS.includes(k), `${k} is a kept host name`);
+  }
+});
+
+test('S07 R7 (decision 42): names close to the rule stay; what cleanEnv sets itself is never caught', () => {
+  for (const k of SECRET_NEAR) {
+    assert.equal(SECRET_NAME.test(k), false, `${k} does not match`);
+    const env = cleanEnv({ [k]: `value-of-${k}` }, { marker: MARKER, emptyDir: '/x/empty' });
+    assert.equal(env[k], `value-of-${k}`, `${k} is kept`);
+  }
+  for (const k of OWN_SET) assert.equal(SECRET_NAME.test(k), false, `${k} does not match`);
+  const base = { ...KEPT, ...Object.fromEntries(SECRET_SHAPED.map((k) => [k, 'secret-value'])) };
+  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+  for (const k of OWN_SET) assert.ok(Object.hasOwn(env, k), `${k} is set`);
+  assert.equal(env.YAD_AUTOPILOT_RUN, MARKER);
+  assert.equal(env.GH_CONFIG_DIR, '/x/empty');
+  assert.equal(Object.values(env).includes('secret-value'), false, 'no secret-shaped value is left');
+});
+
+test('S07 R7 (decision 45): TOKENIZERS_PARALLELISM, a build setting, stays for the session and the checks', () => {
+  assert.deepEqual([...NOT_SECRET_VARS], ['TOKENIZERS_PARALLELISM']);
+  assert.ok(SECRET_NAME.test('TOKENIZERS_PARALLELISM'), 'it matches the rule, so only the named exception keeps it');
+  for (const forChecks of [false, true]) {
+    const env = cleanEnv({ TOKENIZERS_PARALLELISM: 'false', TOKENIZERS_X: 'x' }, { marker: MARKER, emptyDir: '/x/empty', forChecks });
+    assert.equal(env.TOKENIZERS_PARALLELISM, 'false', `kept (forChecks ${forChecks})`);
+    assert.equal(Object.hasOwn(env, 'TOKENIZERS_X'), false, 'only that one name');
+  }
+});
+
+// Owner decision 44: what the checks lose that a session keeps.
+const CHECKS_ONLY_DROPPED = [...HOST_KEPT, ...SECRET_KEPT, 'AWS_ACCESS_KEY_ID', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID',
+  'ANTHROPIC_SERVICE_ACCOUNT_ID', 'ANTHROPIC_WORKSPACE_ID', 'ANTHROPIC_PROFILE', 'ANTHROPIC_CONFIG_DIR'];
+
+test('S07 R7 (decision 44): the checks get no Claude, Codex or cloud login; the session keeps each', () => {
+  assert.deepEqual([...CHECKS_LOGIN_VARS].sort(), [...new Set(CHECKS_ONLY_DROPPED)].sort(), 'the checks list is exact');
+  for (const k of CHECKS_ONLY_DROPPED) {
+    const base = { ...KEPT, [k]: `value-of-${k}` };
+    const session = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+    assert.equal(session[k], `value-of-${k}`, `${k} stays for the session`);
+    const checks = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks: true });
+    assert.equal(Object.hasOwn(checks, k), false, `${k} is dropped for the checks`);
+  }
+  // The rest is the same for both: what the session drops, the checks drop too, and what is set is set.
+  const base = { ...KEPT, GH_TOKEN: 'x', FOO_TOKEN: 'x', CLAUDE_CODE_PLUGIN_DIRS: 'x', ANTHROPIC_BASE_URL: 'https://gw.example', NODE_ENV: 'test' };
+  const session = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+  const checks = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks: true });
+  assert.deepEqual(Object.keys(checks).sort(), Object.keys(session).filter((k) => !CHECKS_LOGIN_VARS.includes(k)).sort());
+  for (const k of ['PATH', 'HOME', 'LANG', 'ANTHROPIC_BASE_URL', 'NODE_ENV', 'GH_CONFIG_DIR', 'YAD_AUTOPILOT_RUN']) assert.equal(checks[k], session[k], k);
+  assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks: false }).ANTHROPIC_API_KEY, KEPT.ANTHROPIC_API_KEY, 'false is the session');
+});
+
+test('S07 R7 (decisions 39, 40, 42): a real child started with cleanEnv sees none of the host or secret-shaped variables', () => {
+  const names = [...Object.values(PARENT).flat(), ...SECRET_SHAPED];
+  const base = { PATH: process.env.PATH, ...Object.fromEntries(names.map((k) => [k, 'parent-value'])), CLAUDE_CODE_OAUTH_TOKEN: 'login-kept', CODEX_HOME: '/x/codex', AWS_SECRET_ACCESS_KEY: 'login-kept' };
   const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
   const seen = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(Object.keys(process.env)))'], { env, encoding: 'utf8' });
   const keys = JSON.parse(seen.stdout);
   assert.deepEqual(names.filter((k) => keys.includes(k)), []);
-  assert.ok(keys.includes('CLAUDE_CODE_OAUTH_TOKEN') && keys.includes('CODEX_HOME'), 'the logins reach the child');
+  assert.ok(keys.includes('CLAUDE_CODE_OAUTH_TOKEN') && keys.includes('CODEX_HOME') && keys.includes('AWS_SECRET_ACCESS_KEY'), 'the logins reach the child');
 });
 
 test('S07 R7: GIT_CONFIG_* from base are replaced by the empty helper and the empty askPass; GIT_CONFIG_GLOBAL and NOSYSTEM stay', () => {
@@ -317,6 +433,8 @@ test('S07 R7a: emptyDirOk is false for a link, a file, a folder with a file in i
   } finally { rm(T); }
 });
 
+// The kept logins a gate must not see (Owner decision 44), each set by parentEnv.
+const GATE_LOGINS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'AWS_SECRET_ACCESS_KEY', 'AWS_ACCESS_KEY_ID', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_API_KEY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'];
 // A temp code repo with one gate, `checks/build-test-lint.sh`, that prints what it sees.
 function codeRepo(T) {
   const repo = path.join(T, 'repo');
@@ -327,6 +445,8 @@ function codeRepo(T) {
     'echo "GH_CONFIG_DIR=${GH_CONFIG_DIR-}"',
     'echo "GLAB_CONFIG_DIR=${GLAB_CONFIG_DIR-}"',
     'echo "YAD_AUTOPILOT_RUN=${YAD_AUTOPILOT_RUN-}"',
+    ...GATE_LOGINS.map((k) => `echo "${k}=\${${k}-}"`),
+    'echo "TOKENIZERS_PARALLELISM=${TOKENIZERS_PARALLELISM-}"',
     // gh only in the clean run: in the control it would sign in with the test's token.
     'if [ -n "${GH_CONFIG_DIR-}" ] && command -v gh >/dev/null 2>&1; then gh auth status 2>&1; fi',
     'exit 0', '',
@@ -339,10 +459,11 @@ function codeRepo(T) {
 }
 // What the parent runs with: the suite's own environment, a token in both variables, nothing that reaches a network.
 const parentEnv = () => ({ ...process.env, ...GIT_BASE, GH_TOKEN: 'tc41-secret-gh', GITHUB_TOKEN: 'tc41-secret-github',
+  ...Object.fromEntries(GATE_LOGINS.map((k) => [k, `tc41-secret-${k}`])), TOKENIZERS_PARALLELISM: 'false',
   YAD_NO_UPDATE_NOTIFIER: '1', YAD_PLATFORM_LOGIN: '0', YAD_PLATFORM_READ: '0', YAD_CAPTURE: '0' });
 const ghInstalled = spawnSync('gh', ['--version'], { encoding: 'utf8' }).status === 0;
 
-test('S07 R7b (TC-41): a gate run by runChecksClean sees no token, the empty folder and the marker; gh says not logged in', { timeout: 60_000 }, async (t) => {
+test('S07 R7b (TC-41; decision 44): a gate run by runChecksClean sees no token and no kept login, the empty folder and the marker; gh says not logged in', { timeout: 60_000 }, async (t) => {
   const T = tmp('tc41');
   const emptyDir = makeEmptyDir();
   try {
@@ -351,6 +472,7 @@ test('S07 R7b (TC-41): a gate run by runChecksClean sees no token, the empty fol
     // The control: the same gate through plain `yad run checks` in the parent's environment shows the token.
     const plain = spawnSync(process.execPath, [path.join(ENGINE_ROOT, 'bin', 'yad.mjs'), 'run', 'checks', '--json', '--no-fetch', '--base', 'HEAD'], { cwd: repo, env: { ...env, GH_CONFIG_DIR: '' }, encoding: 'utf8' });
     assert.match(plain.stderr, /GITHUB_TOKEN=tc41-secret-github/, 'the control: runChecks passes GITHUB_TOKEN on');
+    assert.match(plain.stderr, /ANTHROPIC_API_KEY=tc41-secret-ANTHROPIC_API_KEY/, 'the control: and the Claude login');
 
     const calls = [];
     const spy = (cmd, args, opts) => { calls.push({ cmd, args, env: opts.env, detached: opts.detached }); return spawn(cmd, args, opts); };
@@ -369,6 +491,8 @@ test('S07 R7b (TC-41): a gate run by runChecksClean sees no token, the empty fol
     assert.equal(r.json.gates.find((x) => x.name === 'build/test/lint')?.status, 'pass');
     assert.match(r.stderr, /^\s*GH_TOKEN=$/m, 'GH_TOKEN is empty for the gate');
     assert.match(r.stderr, /^\s*GITHUB_TOKEN=$/m, 'GITHUB_TOKEN is empty for the gate');
+    for (const k of GATE_LOGINS) assert.match(r.stderr, new RegExp(`^\\s*${k}=$`, 'm'), `${k} is empty for the gate (Owner decision 44)`);
+    assert.match(r.stderr, /^\s*TOKENIZERS_PARALLELISM=false$/m, 'a build setting named like a secret reaches the gate');
     assert.doesNotMatch(`${r.stderr}${JSON.stringify(r.json)}`, /tc41-secret/, 'no token anywhere in the output');
     assert.match(r.stderr, new RegExp(`^\\s*GH_CONFIG_DIR=${emptyDir}$`, 'm'));
     assert.match(r.stderr, new RegExp(`^\\s*GLAB_CONFIG_DIR=${emptyDir}$`, 'm'));
