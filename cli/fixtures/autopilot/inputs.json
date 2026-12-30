@@ -202,6 +202,12 @@
       "status": "proposal",
       "source": "this analysis; not yet approved by the owner",
       "note": "risk added per merge whose reviewer is the same vendor as the builder"
+    },
+    "specSharePermille": {
+      "value": 667,
+      "status": "provisional",
+      "source": "the EP-autopilot-run-budgets architecture's proposal (AD21), written as provisional until it can be measured",
+      "note": "share (‰) of a lane's planning task spent on the spec; no run has measured it"
     }
   },
   "tokens": {
