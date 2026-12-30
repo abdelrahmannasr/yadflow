@@ -203,6 +203,7 @@ export function rangeOf(p) {
   if (p.startsWith('rates.rework') || p === 'rates.stopPerTask') return [0, 900];
   if (p === 'ceilingPermille') return [1000, 5000];
   if (p === 'rates.sonnetReworkFactor') return [1, 10];
+  if (p === 'rates.specSharePermille') return [1, 999];
   if (p.startsWith('durations')) return [0, 100_000];
   return [0, 1_000_000_000_000];
 }
@@ -239,7 +240,7 @@ export const PLAIN_NAMES = Object.freeze({
   ceilingPermille: 'Hard stop when a run passes',
   'durations.agentGateReview': 'An agent reviews a Shape step',
   'durations.agentPrReview': 'An agent reviews one task PR',
-  'durations.ci': 'CI checks before a merge',
+  'durations.ci': 'Checks on one task (CI)',
   'durations.classicGateWait': 'Wait for your approval of a Shape step',
   'durations.classicPrWait': 'Wait for your review of a task PR',
   'durations.deployWait': 'Time from merge to your deploy',
@@ -253,6 +254,7 @@ export const PLAIN_NAMES = Object.freeze({
   'rates.rework.tasks': 'Rework after an agent\'s task list',
   'rates.sameVendorReviewPenaltyPermille': 'Risk when reviewer and builder share a vendor',
   'rates.sonnetReworkFactor': 'Rework with the cheaper model',
+  'rates.specSharePermille': 'Share of the planning task spent on the spec',
   'rates.stopPerTask': 'Chance a task hits a stop',
   'resources.fiveHourCapacityMicroUsd': 'Plan spend in one 5-hour window',
   'resources.kMax': 'Most agents at once',
@@ -305,7 +307,7 @@ export function approvedDate(entries) {
 }
 // Per mille as a per cent with one decimal at most (42 → 4.2%), and as a multiple (2000 → 2×).
 export const pct1 = (permille) => `${group(Math.floor(permille / 10))}${permille % 10 ? `.${permille % 10}` : ''}%`;
-const PCT_PATHS = ['rates.stopPerTask', 'tokens.planShare'];
+const PCT_PATHS = ['rates.specSharePermille', 'rates.stopPerTask', 'tokens.planShare'];
 const isTri = (v) => v && typeof v === 'object' && ['a', 'm', 'b'].every((k) => Number.isSafeInteger(v[k]));
 // A value as the trust section shows it: { main: [lines], small: [lines], na }.
 export function accValue(p, field) {
@@ -468,7 +470,7 @@ const ICON = {
 };
 const KIND = {
   author: 'agent writes a Shape artifact', 'agent-gate': 'agent reviews the Shape artifact, CI, merge', 'human-gate': 'you approve the Shape artifact',
-  work: 'agent does the task', 'agent-review': 'agent reviews the task PR, CI, merge', 'human-review': 'you review the task PR',
+  spec: 'agent writes the spec', tasks: 'agent writes the task list', work: 'agent does the task', checks: 'checks run on the task', 'agent-review': 'agent reviews the task PR, CI, merge', 'human-review': 'you review the task PR',
   'owner-stop': 'expected critical stop (your answer)', 'owner-deploy': 'you deploy',
 };
 // The inputs panel's groups: [title, id, the inputs' top-level keys]. Every input with a status is in one.
