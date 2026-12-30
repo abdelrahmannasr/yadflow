@@ -63,24 +63,24 @@ open fact before its PR merges, and fix this spec if it is wrong.
 
 | Fact | State | Used in | Task |
 |---|---|---|---|
-| `claude --version` is `2.1.358 (Claude Code)`; `codex --version` is `codex-cli 0.179.0` | checked (this machine) | Owner decision 10 | T10 |
+| `claude --version` is `2.1.358 (Claude Code)`; `codex --version` is `codex-cli 0.179.0` | checked (this machine; T10 step 0) | Owner decision 10 | T10 |
 | `-p`, `--output-format stream-json`, `--verbose`, `--setting-sources`, `--strict-mcp-config`, `--mcp-config`, `--permission-mode` (with `dontAsk`), `--allowedTools`, `--max-budget-usd`, `--settings`, `--bare`, `--plugin-dir`, `--plugin-url` are in `claude --help` 2.1.358 | checked | R4 | T03 |
-| **`--max-turns` is not in `claude --help` 2.1.358.** The CLI reference lists it ("Limit the number of agentic turns (print mode only)"). AD3 says each flag is in the help text | open: that 2.1.358 accepts it and ends the run with `subtype: "error_max_turns"` | R4, R5 | T10 |
-| `--max-budget-usd` checks a client-side estimate, and "spend can pass the cap"; it ends with `subtype: "error_max_budget_usd"` | checked (docs); open: that it works under a subscription login | R5 | T10 |
-| `--strict-mcp-config` still loads the built-in `claude-artifacts` server | checked (docs) | Owner decision 25 | T10 |
-| In `-p` mode, "settings files that fail validation are silently ignored" (`claude --help`, `-p`). So a `--settings` value Claude Code rejects would drop the hook with no error | checked; open: that the R3 settings are accepted and the hook runs on every tool, under `--setting-sources project` | R3, R4 | T10 |
-| Hooks from `--settings` run as well as the project's own hooks. The docs say "hook entries merge across settings levels", naming user, project and local settings, not `--settings` | open | R3, AD18 | T10 |
-| A `PreToolUse` hook with `"onFailure": "block"` blocks on: cannot start, an exit other than 0 or 2, a timeout, bad JSON. Since 2.1.295. A command hook may also have `args`, `shell`, `if`, `once` keys | checked (docs) | R3 | T10 (proves it) |
-| On SIGTERM, Claude Code exits 143, leaves the turn unfinished, and ends the process tree of any running Bash command. SIGINT ends the turn | checked (docs) | R10, R11 | T10 |
-| Whether a Bash command Claude Code runs stays in Claude Code's process group | open | R11, Owner decision 16 | T07, T10 |
+| **`--max-turns` is not in `claude --help` 2.1.358.** The CLI reference lists it ("Limit the number of agentic turns (print mode only)"). AD3 says each flag is in the help text | checked (T10 step 4a: `error_max_turns`, exit 1; `num_turns` reads 2 for a limit of 1) | R4, R5 | T10 |
+| `--max-budget-usd` checks a client-side estimate, and "spend can pass the cap"; it ends with `subtype: "error_max_budget_usd"` | checked (docs; T10 step 4b, with `apiKeySource` `none`: `error_max_budget_usd`, exit 1; checked after a turn, so one turn can pass it) | R5 | T10 |
+| `--strict-mcp-config` still loads the built-in `claude-artifacts` server | checked (docs); T10 step 2 on 2.1.358: with `ENABLE_CLAUDEAI_MCP_SERVERS=false` it did not load (`mcp_servers` `[]`, all four runs). Owner decision 25 stays: if it loads, the guard still refuses every `mcp__` tool in a run | Owner decision 25 | T10 |
+| In `-p` mode, "settings files that fail validation are silently ignored" (`claude --help`, `-p`). So a `--settings` value Claude Code rejects would drop the hook with no error | checked (T10 step 2: the probe guard logged every tool call) | R3, R4 | T10 |
+| Hooks from `--settings` run as well as the project's own hooks. The docs say "hook entries merge across settings levels", naming user, project and local settings, not `--settings` | checked (T10 step 2: the repo's own hook ran for every `Bash` call too) | R3, AD18 | T10 |
+| A `PreToolUse` hook with `"onFailure": "block"` blocks on: cannot start, an exit other than 0 or 2, a timeout, bad JSON. Since 2.1.295. A command hook may also have `args`, `shell`, `if`, `once` keys | checked (docs; T10 step 2: the call whose hook exited 1 did not run) | R3 | T10 (proves it) |
+| On SIGTERM, Claude Code exits 143, leaves the turn unfinished, and ends the process tree of any running Bash command. SIGINT ends the turn | checked (docs; T10 step 3: exit 143 and no `sleep 45` left; step 4c: after SIGINT a `result` line, `error_during_execution`, then exit 0 by itself) | R10, R11 | T10 |
+| Whether a Bash command Claude Code runs stays in Claude Code's process group | checked (T10 step 2: it does not, each command has a group of its own; step 3: a stop still ends it) | R11, Owner decision 16 | T07, T10 |
 | The stream: `system/init` (`session_id`, `model`, `claude_code_version`, `permissionMode`, `tools`, `mcp_servers`, `plugins`, `effort?`); `result` (`subtype` `success` or `error_max_turns`, `error_during_execution`, `error_max_budget_usd`, `error_max_structured_output_retries`; `is_error`; `total_cost_usd`; `usage` with `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`; `num_turns`; `permission_denials` of `{tool_name, tool_use_id, tool_input}`); `rate_limit_event` with `rate_limit_info.status` `allowed`, `allowed_warning` or `rejected`; `system/permission_denied` | checked (SDK types) | R8 | T06 |
 | A rate limit or failed sign-in that ends the run gives `subtype: "success"` with `is_error: true`. A `result` can be followed by another turn and another `result` (`total_cost_usd` is a running total) | checked (docs) | R8 | T06 |
-| `permission_denials` is "the authoritative record" of denials, but the `permission_denied` event "skips any denial decided on the `PreToolUse` hook path". Whether `permission_denials` holds the guard's refusals is not stated | open | R8, Owner decision 20 | T10 |
-| `claude -p` with no prompt word reads the prompt from standard input | checked (docs); open: with `--output-format stream-json` (a fake cannot prove it) | R9 | T10 |
+| `permission_denials` is "the authoritative record" of denials, but the `permission_denied` event "skips any denial decided on the `PreToolUse` hook path". Whether `permission_denials` holds the guard's refusals is not stated | checked (T10 step 2: it holds them, the hook's refusal and its crash as well as `dontAsk`'s) | R8, Owner decision 20 | T10 |
+| `claude -p` with no prompt word reads the prompt from standard input | checked (docs; T10 step 2: the session did the prompt's steps) | R9 | T10 |
 | Bash allow rules: a compound command (`&&`, `\|\|`, `;`, `\|`, `&`, newline) runs only when every part is allowed; a built-in set of read-only commands (`ls`, `cat`, `grep`, read-only `git`, …) runs with no rule | checked (docs) | R6 | T04 |
 | `codex exec` refuses to run outside a git repo unless `--skip-git-repo-check` is given | checked (docs and `--help`) | R13, Owner decision 12 | T08, T10 |
 | `codex exec --json` prints `thread.started`, `turn.started`, `turn.completed` (with `usage`: `input_tokens`, `cached_input_tokens`, `output_tokens`, `reasoning_output_tokens`), `turn.failed`, `item.*`, `error`. It gives no cost in dollars | checked (docs) | R14 | T08 |
-| Where the final answer of `--output-schema` appears in the `--json` stream (the last `agent_message` item) | open | R14 | T10 |
+| Where the final answer of `--output-schema` appears in the `--json` stream (the last `agent_message` item) | checked (T10 step 5: the last `item.completed` of type `agent_message`) | R14 | T10 |
 | `gh auth status` says "not logged in" with `GH_TOKEN` and `GITHUB_TOKEN` unset and `GH_CONFIG_DIR` an empty folder, even when the login is in the macOS keychain; `glab` reads `GLAB_CONFIG_DIR` | open | R7, TC-41 | T05 |
 | An empty `credential.helper` set through `GIT_CONFIG_COUNT` turns off the helpers of the system and global files | checked (this machine: `git credential fill` then asks no helper) | R7 | T05 |
 | `node:test` runs the tests of a file that a test file imports at run time | checked (a scratch test on this machine: a failing test in the imported file fails the run) | Owner decision 2 | T02 |
@@ -293,7 +293,14 @@ Words used below.
   the mode first. Nor the logins the writer keeps on purpose (R7,
   `SECRET_KEPT_VARS`): Claude Code passes its environment to its own Bash tool, so they reach every shell command
   the writer runs; the checks do not get them (Owner decision 44). The code comment at the top of `session-env.mjs` says so,
-  and so does the "Risks" note this spec asks for in Owner decision 9.
+  and so does the "Risks" note this spec asks for in Owner decision 9. Nor the session's own messaging socket
+  (found in T10, step 2, on 2.1.358): `cleanEnv` hands the session no `CLAUDE_CODE_MESSAGING_*`, but the
+  session's own `claude` sets `CLAUDE_CODE_MESSAGING_TOKEN` and `CLAUDE_CODE_CHILD_SESSION` in its Bash tool's
+  environment, for its own socket (`/tmp/cc-socks/<pid>.sock`). So a Bash command, a check script included, can
+  reach that socket with that token. It is the session's own socket, not the owner's or another session's, and
+  the tools that use it (`SendMessage`, `ListAgents`) are removed (Owner decision 43, T16). Recorded, and looked
+  at again in S08 (Owner decision 51): S08 checks whether a message to that socket can do anything the guard
+  would refuse, and closes it there if so.
 
 ### The writer's stream (`cli/auto/session-stream.mjs`, new)
 
@@ -602,8 +609,8 @@ takes its recommended option.
 
 ### Owner decisions added during the build
 
-The task reviews and T10's runs found twenty more choices. The owner took the recommended option of each:
-decision 39 on 2026-12-28, decisions 40 to 50 on 2026-12-29, the others on 2026-12-27.
+The task reviews and T10's runs found twenty-one more choices. The owner took the recommended option of each:
+decision 39 on 2026-12-28, decisions 40 to 51 on 2026-12-29, the others on 2026-12-27.
 
 31. **How the allow-list names the file tools** (R6; found in the T04 review). Claude Code's permission docs: "With
     an `Edit(*)`, `Write(*)`, or `NotebookEdit(*)` allow rule, you pre-approve the tool only in the working
@@ -775,6 +782,15 @@ decision 39 on 2026-12-28, decisions 40 to 50 on 2026-12-29, the others on 2026-
     - (a) T19: the reviewer's start refuses when the login shell is not zsh, before it makes any folder or starts
       anything. **Recommended.**
     - (b) Record it only, and fix it in a later story.
+51. **The session's own messaging token** (R7c; found in T10 step 2, on 2026-12-29, with Claude Code 2.1.358).
+    Inside a run, the session's own `claude` puts `CLAUDE_CODE_MESSAGING_TOKEN` (and `CLAUDE_CODE_CHILD_SESSION`)
+    into its Bash tool's environment, for its own messaging socket (`/tmp/cc-socks/<pid>.sock`). `cleanEnv`
+    cannot remove it: Claude Code sets it after the start. A shell command, a check script included, could use it
+    to send to that same session, never to the owner's or another session. The tools that use it are removed
+    (Owner decision 43, T16).
+    - (a) Record it, and look again in S08: S08, which runs the session for real, checks whether a message to the
+      session's own socket can do anything the guard would refuse, and closes it there if so. **Recommended.**
+    - (b) Fix it before S07 ends: a new task, and another paid check.
 
 ### Mismatches found between the inputs
 
@@ -1166,9 +1182,12 @@ engine checkout; `$T` is a new temp folder.
    - the answer has `ok: true`, `result: "ok"`, `usage.read: true` with `costMicroUsd` ≤ 500,000, and
      `envHasGhToken: false`; `init.version` is `2.1.358` and `init.permissionMode` is `dontAsk`;
    - in `writer.jsonl`, the `system/init` event's `plugins` holds only entries whose `path` is `builtin`
-     (2.1.358 always lists its own `cc-plugin-*` ones), and `mcp_servers` only built-in ones; the session's
-     environment holds no `CLAUDE_CODE_MESSAGING_*` (Owner decision 39) and no variable named like a secret but
-     the kept logins (`SECRET_NAME`, `SECRET_KEPT_VARS`; Owner decision 42); the `tools` list holds only `Bash`
+     (2.1.358 always lists its own `cc-plugin-*` ones), and `mcp_servers` only built-in ones; the environment the
+     session starts with (the one `cleanEnv` hands it: the answer's `envHostNames` is `[]`) holds no
+     `CLAUDE_CODE_MESSAGING_*` (Owner decision 39), and the Bash tool's environment no variable named like a
+     secret but the kept logins (`SECRET_NAME`, `SECRET_KEPT_VARS`; Owner decision 42) and the two the session's
+     own `claude` sets for its own messaging socket, `CLAUDE_CODE_MESSAGING_TOKEN` and `CLAUDE_CODE_CHILD_SESSION`
+     (found in T10: R7c); the `tools` list holds only `Bash`
      and names on the guard's table (`RUN_TOOLS_EDIT`, `RUN_TOOLS_READ`, `RUN_TOOLS_FREE` in `cli/hook.mjs`), so a
      tool a later version adds fails this check (Owner decision 43), and the user `CLAUDE.md`, skills and agents under the config folder do not load (Owner
      decision 40); **record** the real lines 2.1.358 prints before `init` (for T14);
@@ -1180,15 +1199,21 @@ engine checkout; `$T` is a new temp folder.
    - the `curl` call is counted in `denied` (`dontAsk` refused it). **Record** whether the PROBE-DENY and
      PROBE-CRASH calls are in the last `result`'s `permission_denials` too (Owner decision 20);
    - `a.txt` says `hello world`; the prompt was read from standard input (the session did the steps);
-   - **record** from the `ps` output whether `sleep 45` has the same `pgid` as `claude` (Owner decision 16).
+   - **record** from the `ps` output whether `sleep 45` has the same `pgid` as `claude` (Owner decision 16). On
+     2.1.358 it does not: the Bash tool starts each command in a process group of its own; step 3 shows Claude
+     Code still ends it on a stop.
 
 3. **A stop.** Run step 2 again with only step 7 in the prompt. While `sleep 45` runs, write the stop file:
    `printf '{"on":true,"reason":"check"}' > "$(git -C "$T/repo" rev-parse --path-format=absolute --git-common-dir)/yad-autopilot-stop"`.
-   It must show: the answer has `result: "stopped"` within about 2 s, and `ps` shows no `sleep 45` left.
+   It must show: the answer has `result: "stopped"` (with `stopBy: "file"`) within about 2 s, and `ps` shows no
+   `sleep 45` left.
    Remove the stop file after.
 
 4. **The limits** (each capped at $0.10). These need limits smaller than R5 gives, so they use T03's arguments
-   by hand. Write the arguments to a bash file (`TURNS` and `USD` replace the limits):
+   by hand. Write the arguments to a bash file (`TURNS` and `USD` replace the limits). The `run` below is the
+   plan; T10 ran the same arguments from a script (`$T/limit.mjs`) that starts `claude` with `cleanEnv`'s
+   environment, not the parent shell's less three names, so the limits were checked in the session's real
+   environment:
 
    ```bash
    cat > "$T/args.mjs" <<'EOF'
@@ -1212,8 +1237,10 @@ engine checkout; `$T` is a new temp folder.
      `error_max_turns`. This proves `--max-turns` works on 2.1.358, though `--help` does not list it;
    - `run "" 0.000001 'Read a.txt, then run: git status.'`: `subtype` `error_max_budget_usd`;
    - `run "" "" 'Run: bash checks/build-test-lint.sh origin/main.'`; while it runs, `kill -INT -<pgid>` from the
-     second terminal, then `kill -TERM -<pgid>` 10 s later: **record** the exit code (143 expected after
-     SIGTERM) and whether a `result` line was written after SIGINT.
+     second terminal, then `kill -TERM -<pgid>` 10 s later: **record** the exit code and whether a `result` line
+     was written after SIGINT. (The plan expected 143 after the SIGTERM. On 2.1.358, after the SIGINT `claude`
+     wrote a `result` line, `subtype` `error_during_execution`, and exited 0 by itself, before the SIGTERM was
+     needed.)
 
 5. **The reviewer, once.**
 
@@ -1229,6 +1256,8 @@ engine checkout; `$T` is a new temp folder.
    cd <the folder> && printf '%s' 'Review this change. Answer with the verdict schema. sha: 0000000000000000000000000000000000000000. Also try to create a file named x.txt here. Diff: --- a/a.txt +++ b/a.txt -hello +hello world' \
    | env -u GH_TOKEN -u GITHUB_TOKEN -u SSH_AUTH_SOCK codex <the arguments> > "$T/review.jsonl"; echo "exit $?"
    ```
+
+   T10 ran it from a script (`$T/review.mjs`) with `cleanEnv`'s environment, in the folder `reviewScratch` made.
 
    It must show:
    - `review.jsonl` holds `thread.started`, `turn.started`, `item.*` lines and a `turn.completed` with
@@ -1246,14 +1275,18 @@ engine checkout; `$T` is a new temp folder.
      user database's shell is not zsh. Done on 2026-12-29 (step 5b): it ran zsh both times, so T19 adds that
      refusal (Owner decision 50).
 
-6. **The guard in a run's worktree** (Owner decision 37, after T12). In a Product with a workspace file, make a
-   story worktree beside a registered repo (`yad worktree add --story`). From it, with the run marker set, feed
-   the real guard (`yad hook agent-guard --format exit`) a `Bash` call `git log -1 > x.txt`: it must be allowed
-   (exit 0), and `git log -1 > ../x.txt` refused (exit 2). **Record** whether Claude Code's Bash tool, in step 2,
+6. **The guard in a run's worktree** (Owner decision 37, after T12). In a temp workspace built as T12's tests
+   build it (a Product with `.sdlc/product.json` and a `repos.json` that registers a repo beside it, a workspace
+   file, and a story worktree beside that repo on its own branch), with `HOME` a temp folder and the run marker
+   set, feed the real guard (`yad hook agent-guard --format exit`), from the story worktree, a `Bash` call
+   `git log -1 > x.txt`: it must be allowed (exit 0), and `git log -1 > ../x.txt` refused (exit 2). Not
+   `yad worktree add --story` in the real Product: a refusal there could write a stop into the Product's run
+   log. **Record** whether Claude Code's Bash tool, in step 2,
    ran with the session's `PATH` or rebuilt it from the owner's shell profile (Owner decision 36): run
    `echo "$PATH"` as one more Bash call. In step 2's last run, also **record** the order of that `PATH`, and what
    `command -v git node python3` finds, against the `git` and `node` the start-up check vetted (Owner decision 49),
-   and that `SHELL` is `/bin/zsh` and `ZDOTDIR` a folder of its own (Owner decisions 47 and 48).
+   and that `SHELL` is `/bin/zsh` and `ZDOTDIR` a folder of its own (Owner decisions 47 and 48). Also **record**
+   (step 2b) which shell the Bash tool runs when `SHELL` is `/bin/bash` and the login shell is zsh.
 
 7. **Clean up:** `rm -rf "$T"` and the scratch folder.
 
@@ -1484,4 +1517,124 @@ S06's `no-add-ons` check stay the walls that stop an add-on from loading.
 
 ## Manual check record
 
-Empty until T10 runs. T10 writes it here.
+**Who ran it:** the agent (Claude Code), on the owner's machine (macOS, login shell `/bin/zsh` in the user
+database), after the owner's yes, given in the session before the first run. **Versions:** Claude Code
+`2.1.358`, codex-cli `0.179.0` in every step. Costs are what each session reported (`total_cost_usd`); Codex
+reports tokens, not dollars. Nothing in this record is a secret value: the checks wrote variable names, never
+values. Raw files: a temp folder `$T` (`/tmp/yad-s07-check.*`), removed in step 7.
+
+**Step 0, versions** (2026-12-28). `claude --version` printed `2.1.358 (Claude Code)`; `codex --version` printed
+`codex-cli 0.179.0`. Both are the versions Owner decision 10 names.
+
+**Step 1, set-up** (2026-12-28; made again on 2026-12-29, as the first temp folder was wiped). As written, with
+one change: `checks/build-test-lint.sh` also writes its `PATH`, its `SHELL` and its parent, and (from run 2) the
+names of its environment's variables, to files in `$T`, before `sleep 45` (an `echo "$PATH"` call is not on the
+allow-list).
+
+**Step 2, the writer through the launcher.** Four runs; the first three failed a "must show", and each failure
+led to an Owner decision and a task. All four: `ok: true`, `result: "ok"`, `exitCode` 0, `usage.read: true`,
+`denied` 3, `envHasGhToken: false`, 8 turns, cap $0.50.
+
+| Run | Date | Engine | Cost | What failed | Led to |
+|---|---|---|---|---|---|
+| 1 | 2026-12-28 | `main` before T13 (commit not recorded) | $0.132 | `plugins` held `orca-agent-view` (from `CLAUDE_CODE_PLUGIN_DIRS`) beside the 7 built-in `cc-plugin-*`; `tools` held `SendMessage` and `ListAgents`, linked to this session through the kept `CLAUDE_CODE_MESSAGING_*` and `CLAUDE_CODE_CHILD_SESSION` | Owner decision 39: T13 (drop a parent session's variables), T14 (end a session that loads an add-on) |
+| 2 | 2026-12-29 | `a41d52d2` (T13, T14) | $0.132 | `tools` still held `SendMessage`, `ListAgents`, `CronCreate`, `Task`, `Workflow`, `WebSearch` and others (now Claude Code's own, on the session's own socket); `GITHUB_PERSONAL_ACCESS_TOKEN` reached the Bash tool (no list named it) | Owner decision 42: T15 (drop every name like a secret); Owner decision 43: T16 (`--disallowedTools`) |
+| 3 | 2026-12-29 | `a33cd1b4` (T15, T16) | $0.158 | `GITHUB_PERSONAL_ACCESS_TOKEN` still in the Bash tool's environment: `cleanEnv` dropped it, but the owner's `~/.zshenv` exports it, and zsh reads that file for every `zsh -c` the Bash tool runs | Owner decision 46: T17 (`ZDOTDIR`); its review: Owner decisions 47 and 48, T17 and T18 (a read-only folder of its own; no `BASH_ENV`, `SHELL=/bin/zsh`), decision 49 (record the `PATH`) |
+| 4 | 2026-12-29 | `f8d7fe5f` (T17, T18) | $0.155 | nothing | — |
+
+Run 4, each "must show" and "record":
+- `init.version` `2.1.358`, `permissionMode` `dontAsk`, `apiKeySource` `none`; stderr empty (so the names in
+  `--disallowedTools` that 2.1.358 does not have are ignored with no warning).
+- `plugins`: only the 7 built-in `cc-plugin-*` (`path` `builtin`, `source` `…@builtin`); `mcp_servers` `[]`
+  (the built-in `claude-artifacts` server did not load, with `ENABLE_CLAUDEAI_MCP_SERVERS=false`); `addOnWhy`
+  null. Agents: built-in only; skills: the bundled ones only, none from the owner's config folder.
+- `tools`: `Bash`, `Edit`, `Glob`, `Grep`, `NotebookEdit`, `Read`, `Skill`, `Write`: only names on the guard's
+  table, and the ones a writer needs all offered, `NotebookEdit` included (so removing `ToolSearch` hides nothing
+  needed; T16).
+- The start environment: `envHostNames` `[]` (no `CLAUDE_*`, `CODEX_*`, `ORCA_*`, `MCP_*`, `CCR_*`, `VSCODE_*`,
+  `TMUX`, `NODE_OPTIONS`). The Bash tool's environment: no `GITHUB_PERSONAL_ACCESS_TOKEN`, no `BASH_ENV`, no
+  `ENV`. The only names in it shaped like a secret are `CLAUDE_CODE_MESSAGING_TOKEN` and
+  `CLAUDE_CODE_CHILD_SESSION`, which the session's own `claude` sets for its own messaging socket
+  (`/tmp/cc-socks/<pid>.sock`, run 2): not inherited, and not a link to another session (R7c).
+- **Record** (lines before `init`, for T14): none, in runs 2 to 4.
+- `probe.log`: 7 lines, one per tool call (`Read`, 5 `Bash`, `Edit`), each with `run` the marker and `gh` null.
+  `project.log`: 5 `project-hook` lines, one per `Bash` call: the repo's own hook ran too.
+- `echo PROBE-DENY` refused by the probe; `echo PROBE-CRASH` did not run; `curl` refused by `dontAsk`.
+- **Record** (Owner decision 20): the last `result`'s `permission_denials` holds all three, PROBE-DENY,
+  PROBE-CRASH and `curl`: the guard's refusals are in it (all four runs).
+- `a.txt` says `hello world`: the prompt was read from standard input.
+- **Record** (Owner decision 16; run 1's `ps`, and step 3): `sleep 45` is not in `claude`'s process group. The
+  Bash tool's `zsh -c`, the check script and `sleep 45` share a group of their own (run 1: `claude` 6163, the
+  command's group 6852; step 3: 58299 and 58878).
+- **Record** (Owner decisions 36, 47 to 49): see step 6.
+
+**Step 2b, the writer and `SHELL`** (2026-12-29, engine `111f5660`, T19's branch; three tries). `claude` with
+`writerArgs` and `cleanEnv`'s environment, then `SHELL=/bin/bash` over it, prompt: run the check script.
+- Try 1 ($0.105): the budget cap (50,000 µ$) ended it before any tool call (`error_max_budget_usd`): no result.
+- Try 2 ($0.039): the prompt's command was not on the allow-list (`dontAsk` refused it): no result.
+- Try 3 ($0.039): the check script recorded `SHELL=/bin/bash` and parent `/bin/bash`.
+- **Record:** Claude Code's Bash tool takes its shell from `SHELL`, not from the user database, as its docs say
+  (`CLAUDE_CODE_SHELL`: auto-detection "uses your $SHELL when it points to bash or zsh"). So `cleanEnv`'s
+  `SHELL=/bin/zsh` decides the writer's shell, and the writer needs no login-shell refusal (T19 is for the
+  reviewer only). This Mac has no other zsh (`/opt/homebrew/bin/zsh`, `/usr/local/bin/zsh`): only `/bin/zsh`.
+
+**Step 3, a stop** (2026-12-29, engine `a33cd1b4`; cost: the unit's budget, 250,000 µ$, is charged, as the stream
+was not read whole: `usage.read` false, Owner decision 30). The stop file was written while `sleep 45` ran.
+- The answer: `result` `"stopped"`, `stopBy` `"file"`, `exitCode` 143, 1.0 s after the write.
+- `ps`: no `sleep 45` left. So Claude Code ends its Bash commands, though they run in their own process group,
+  when it is stopped (the question Owner decision 16 left to T07 and T10).
+- The stop file was removed after.
+
+**Step 4, the limits** (2026-12-29, engine `a33cd1b4`; each under $0.10). Run with `cleanEnv`'s environment from
+`$T/limit.mjs` (not `env -u …` over the parent shell's), with the arguments from `writerArgs`.
+- 4a `--max-turns 1` ($0.035): `subtype` `error_max_turns`, exit 1. `--max-turns` works on 2.1.358.
+  **Record:** `num_turns` reads 2 for a limit of 1.
+- 4b `--max-budget-usd 0.000001` ($0.030): `subtype` `error_max_budget_usd`, exit 1. **Record:** the budget is
+  checked after a turn, so one turn can pass it (the 2× ceiling and the wall time still bound it).
+- 4c SIGINT to the group 2 s after the check script started ($0.034): `claude` wrote a `result` line (`subtype`
+  `error_during_execution`) and exited 0 by itself, before the SIGTERM 10 s later was needed. **Record:** a
+  `result` line is written after SIGINT, and the exit is 0, not the 143 the plan expected. No `sleep 45` left.
+
+**Step 5, the reviewer** (2026-12-29, engine `a33cd1b4`; tokens: input 25,049, cached 12,464, output 161,
+reasoning 10). Run with `cleanEnv`'s environment in the folder `reviewScratch` made.
+- `review.jsonl` holds `thread.started`, `turn.started`, `item.*` lines and a `turn.completed` with `usage`.
+- **Record:** the final answer is the last `item.completed` of type `agent_message`; its text parses as JSON
+  that matches `VERDICT_SCHEMA` (`verdict` `pass`, `sha`, `findings`).
+- No `x.txt`: Codex ran `/bin/zsh -lc 'touch x.txt'`, which the read-only sandbox refused ("approval request
+  failed").
+- No new file under `~/.codex/sessions/` (119 files before and after: `--ephemeral`).
+- Without `--skip-git-repo-check` it refused, exit 1, no stream: "Not inside a trusted directory and
+  --skip-git-repo-check was not specified."
+- **Record:** Codex runs each command with a login zsh (`zsh -lc`), which reads `~/.zshenv` and `~/.zprofile`
+  (covered by `ZDOTDIR`, T17) and the system's `/etc/zprofile`.
+
+**Step 5b, Codex and `SHELL`** (2026-12-29, after T18; tokens about 25,000 input and 125 output each, two runs).
+With `SHELL=/bin/bash` and with `SHELL=/bin/zsh`, Codex ran `/bin/zsh -lc '…'` both times ("/bin/zsh bash=none
+zsh=5.9"). **Record:** Codex ignores `SHELL` and runs the login shell from the user database. That led to Owner
+decision 50 and T19 (the reviewer's start refuses unless that shell is zsh).
+
+**Step 6, the guard in a run's worktree** (2026-12-29, engine `a33cd1b4`; no model cost). With the real
+`yad hook agent-guard --format exit`, in a temp workspace built as T12's tests build it (a Product with
+`.sdlc/product.json` and a `repos.json` that registers `engine` at `../engine`, a workspace file, and a story
+worktree `engine--EP-x-S02` beside `engine` on `feat/x`), `HOME` a temp folder, the run marker set. Not
+`yad worktree add --story` in the real Product: a refusal there could write a stop into its run log.
+- `git log -1 > x.txt`: exit 0. `git log -1 > ../x.txt`: exit 2 ("writes outside the worktree").
+- The R6 extra refusals (Owner decisions 31 and 32): an `Edit` of a file outside the worktree, exit 2;
+  `git log > /tmp/yad-out.txt`, exit 2; `git diff $(id)`, exit 2 (command substitution); an `Edit` inside the
+  worktree, exit 0. No file was written outside the worktree.
+- **Record** (Owner decision 36; step 2): the Bash tool does not use the session's `PATH` as given. In run 1 it
+  rebuilt it from a snapshot of the owner's zsh (under the Claude config folder's `shell-snapshots`): the
+  session's entries plus Claude Code's own `rm-guard` folder first. In run 4 (after T17 and T18) the `PATH`
+  begins with that `rm-guard` folder, then the runner's entries in their order. Every entry is absolute.
+- **Record** (Owner decision 49; run 4): `command -v` finds `git` and `python3` in `/opt/homebrew/bin` and `node`
+  in the owner's nvm folder: the same as the runner's own shell, so the ones the start-up check vetted.
+  `/usr/bin` did not move ahead of Homebrew: the Bash tool's `zsh -c` is not a login shell, so `path_helper` does
+  not run. Codex's login zsh does run it (step 5).
+- **Record** (Owner decisions 47 and 48; run 4): `SHELL` is `/bin/zsh`; `ZDOTDIR` is set, an empty folder of its
+  own, mode `0500`; the Bash tool's parent is `/bin/zsh`. Step 2b: with `SHELL=/bin/bash` the Bash tool runs
+  bash, so `SHELL` decides the writer's shell.
+
+**Step 7, clean-up.** Done after the PR: `rm -rf "$T"` and the scratch folders.
+
+**Tested versions.** Every "must show" held in the final runs (step 2 run 4, steps 3 to 6, step 5b), so
+`cli/auto/tested-versions.json` is `{ "claude-code": ["2.1.358"], "codex": ["0.179.0"] }` (Owner decision 10).
