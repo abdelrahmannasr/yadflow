@@ -595,6 +595,49 @@ test('the page helpers: formats, words and ranges', () => {
   assert.equal(PG.editable({ value: { a: 1, m: 2, b: 3 }, status: 'measured' }), true);
 });
 
+// ---- EP-autopilot-run-budgets-S01 R18, R19 (T03): the new input's words and the new kind words (TC-105) -------
+test('TC-105: the share of the planning task spent on the spec has its plain name, its per cent and its range', () => {
+  assert.equal(PG.plainName('rates.specSharePermille'), 'Share of the planning task spent on the spec');
+  assert.deepEqual(PG.accValue('rates.specSharePermille', { value: 667, status: 'provisional' }), { main: ['66.7%'], small: [], na: false });
+  assert.deepEqual(PG.rangeOf('rates.specSharePermille'), [1, 999]);
+  const inputs = { rates: { specSharePermille: { value: 667, status: 'provisional', source: 'x' } } };
+  const why = (text) => PG.invalidWhy(inputs, 'rates.specSharePermille', [], text);
+  assert.equal(why('0'), '0 is outside 1–999 per mille (‰).');
+  assert.equal(why('1000'), '1,000 is outside 1–999 per mille (‰).');
+  assert.deepEqual([why('1'), why('999')], [null, null]);
+  assert.equal(PG.plainName('durations.ci'), 'Checks on one task (CI)');
+  assert.equal(PG.plainName('ceilingPermille'), 'Hard stop when a run passes');
+  assert.deepEqual(PG.accValue('ceilingPermille', { value: 2000, status: 'provisional' }).main, ['2× plan']);
+});
+
+test('TC-105: the timeline names the spec, tasks and checks kinds in its table and bar tips, never the raw kind', () => {
+  // No real plan has these kinds before T08 and T09: three agent activities of the shown scenario are edited to them.
+  const data = pageData();
+  const sc = data.plan.scenarios.find((s) => s.id === runOf(data.plan).balanced);
+  const works = sc.timeline.filter((a) => a.kind === 'work' && a.finish > a.start);
+  assert.ok(works.length >= 3);
+  const WORDS = { spec: 'agent writes the spec', tasks: 'agent writes the task list', checks: 'checks run on the task' };
+  const edited = Object.keys(WORDS).map((kind, i) => { works[i].kind = kind; return [kind, works[i].id]; });
+  const review = sc.timeline.find((a) => a.kind === 'agent-review' && a.finish > a.start);
+  assert.ok(review);
+  const p = pageDom(data);
+  const rowOf = (id) => p.doc.querySelectorAll('#tl-table tbody tr').find((tr) => tr.querySelector('td').textContent === id);
+  const tipOf = (id) => {
+    p.doc.querySelectorAll('#gantt rect.bar').find((r) => r.getAttribute('data-id') === id).dispatchEvent(ev('mouseenter'));
+    assert.equal(p.$('tip').hidden, false, id);
+    return p.text('tip');
+  };
+  for (const [kind, id] of edited) {
+    assert.equal(rowOf(id).querySelectorAll('td')[1].textContent, WORDS[kind], id);
+    // The tip's lines: the id, then the kind's words (the raw kind would follow the id at once).
+    assert.ok(tipOf(id).startsWith(`${id}${WORDS[kind]}`), id);
+  }
+  // agent-review reads as before (T11 changes it).
+  assert.equal(rowOf(review.id).querySelectorAll('td')[1].textContent, 'agent reviews the task PR, CI, merge');
+  assert.ok(tipOf(review.id).startsWith(`${review.id}agent reviews the task PR, CI, merge`));
+  assert.ok(p.text('tl-table').includes('agent does the task'), 'the other work kinds read as before');
+});
+
 // ---- EP-autopilot-run-S05 R16 (T13): the page reads autopilot-build only, says the estimate, shows the scope -----
 // One ready epic for one of the nine items: the Build track then uses its real story, so it is no estimate.
 const READY = [{ id: 'EP-ready', refs: ['engine#730'], stories: [{ id: 'EP-ready-S01', repo: 'engine', ref: 'engine#730' }] }];
@@ -839,7 +882,11 @@ test('trust section: every input of the worked example has a plain name; one the
   assert.equal(PG.plainName('sizing.somethingNew'), null);
   const p = pageDom(data);
   const row = p.doc.querySelector('#accuracy [data-path="durations.ci"]');
-  assert.equal(row.querySelector('.acc-what').textContent, 'CI checks before a mergedurations.ci', 'the plain name, then the machine name');
+  assert.equal(row.querySelector('.acc-what').textContent, 'Checks on one task (CI)durations.ci', 'the plain name, then the machine name');
+  // EP-autopilot-run-budgets-S01 R18: the stop keeps its words.
+  const ceiling = p.doc.querySelector('#accuracy [data-path="ceilingPermille"]');
+  assert.equal(ceiling.querySelector('.acc-what').textContent, 'Hard stop when a run passesceilingPermille');
+  assert.equal(ceiling.querySelector('.acc-val').textContent.startsWith('2× plan'), true);
   const extra = { ...data, inputs: { ...data.inputs, sizing: { ...data.inputs.sizing, somethingNew: { value: 4, status: 'measured', source: 'x' } } } };
   const q = pageDom(extra);
   const odd = q.doc.querySelector('#accuracy [data-path="sizing.somethingNew"]');
