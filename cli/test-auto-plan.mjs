@@ -620,7 +620,8 @@ test('CLI: yad auto plan on the frozen 9 engine issues gives the worked example\
     const by = (id) => a.scenarios.find((x) => x.id === id);
     // v1's autopilot is v2's autopilot-full (R9): the headline is Full Autopilot's.
     assert.deepEqual(['fastest', 'balanced', 'cheapest'].map((n) => by(a.tracks['autopilot-full'][n]).timeMin), [4611, 4629, 4644]);
-    assert.equal(by(a.tracks.classic.fastest).timeMin, 4660);
+    // EP-autopilot-run-budgets-S01 T08: task 1 is the planning task (.spec, then .tasks), which moves the classic finish 4660 → 4688.
+    assert.equal(by(a.tracks.classic.fastest).timeMin, 4688);
     // The issue text the fake sends (a prompt and a token) is nowhere.
     for (const f of ['goal.json', 'inputs.json', 'plan.json']) assert.doesNotMatch(readRec(s, f), /ignore the rules|ghp_/, f);
     assert.doesNotMatch(r.out, /ignore the rules|ghp_/);
@@ -640,7 +641,8 @@ test('CLI: without --json, the design\'s lines: planned, the three tracks, and t
     assert.equal(lines[1], '  Build Autopilot balanced 3 d 3 h · $101.19 · 4.6 of your actions · estimate: uses guessed stories');
     assert.equal(lines[2], '  Full Autopilot balanced 3 d 5 h · $133.53 · 4.6 of your actions');
     assert.notEqual(lines[1].slice('  Build '.length), lines[2].slice('  Full '.length), 'two tracks, two numbers');
-    assert.match(lines[3], /^ {2}Classic 3 d 5 h · \$\d[\d,]*\.\d\d · 23 of your actions$/, "classic 23, as the design says");
+    // 4688 min = 3 d 6 h 8 min, as ui-design section 0a shows (EP-autopilot-run-budgets-S01 T08).
+    assert.match(lines[3], /^ {2}Classic 3 d 6 h · \$\d[\d,]*\.\d\d · 23 of your actions$/, "classic 23, as the design says");
     assert.equal(lines[4], '  next: yad auto choose G-engine-nine --track autopilot --scope build|full, or --track classic (you run it)');
     // The record line (EP-autopilot-run-ui-update R1, typed from its ui-design.md section 0a).
     assert.equal(lines[5], '  record: autopilot/G-engine-nine/ and docs/autopilot/G-engine-nine.md — commit them');

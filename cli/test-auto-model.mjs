@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const MODEL = new URL('./auto/model.mjs', import.meta.url);
 const M = await import(MODEL);
-const { plan, stableStringify, breakdown, sha256, inputsSha, isNotAvailable, NA, FORMULA_VERSION, TRACKS } = M;
+const { plan, stableStringify, breakdown, sha256, inputsSha, isNotAvailable, NA, FORMULA_VERSION, TRACKS, activitiesOf, attempts } = M;
 
 const fixture = (name) => JSON.parse(fs.readFileSync(new URL(`./fixtures/autopilot/${name}`, import.meta.url), 'utf8'));
 const inputs = () => fixture('inputs.json');
@@ -25,19 +25,49 @@ function walk(x, fn, at = '') {
   else fn(x, at);
 }
 
-// TC-11
-test('hand check: one issue, one task, classic, one agent takes 3,790 minutes, all on one chain', () => {
+// TC-11, with TC-97: a sizing of one task plans 2 (R4), and task 1 is the planning task, `.spec` then `.tasks` (R2).
+test('hand check: one issue, two tasks, classic, one agent takes 4,108 minutes, all on one chain (TC-11, TC-97)', () => {
   const inp = inputs();
   inp.goal.items = inp.goal.items.slice(0, 1);
   inp.sizing.tasksPerStory.value = { a: 1, m: 1, b: 1 };
   const p = plan(inp, { calibrationVersion: 1 });
   const s = byId(p, 'classic/classic-today/k1');
-  assert.equal(s.timeMin, 3790);
+  assert.equal(s.timeMin, 4108);
   assert.equal(p.tracks.classic.fastest, 'classic/classic-today/k1');
-  // 25 + 6 + 25 + 4 + 177 + 146 + 3407, every activity critical
-  assert.deepEqual(s.timeline.map((a) => a.finish - a.start).sort((x, y) => x - y), [4, 6, 25, 25, 146, 177, 3407]);
+  // Shape: epic 25 + its gate 6 + stories 25 + its gate 4 = 60.
+  // Task 1: taskWork 15 + 4 × 50 + 805 = 1020; E = attempts(16 + 25) = ⌊1,000,000 ÷ 959⌋ = 1042‰;
+  //   d = ⌊1020 × 1042 ÷ 6000⌋ = 177, split at 667‰: .spec ⌊177 × 667 ÷ 1000⌋ = 118, .tasks 177 − 118 = 59.
+  // Task 2: E = attempts(16) = ⌊1,000,000 ÷ 984⌋ = 1016‰; d = ⌊1020 × 1016 ÷ 6000⌋ = 172.
+  // Each PR wait 16 + 4 × 74 + 569 = 881 → ⌊881 ÷ 6⌋ = 146; the deploy 3407.
+  // 60 + 118 + 59 + 146 + 172 + 146 + 3407 = 4108 (was 3790 with one task of 177), every activity critical.
+  const len = Object.fromEntries(s.timeline.map((a) => [a.id, a.finish - a.start]));
+  assert.deepEqual(len, { 'E1.epic': 25, 'E1.epic-review': 6, 'E1.stories': 25, 'E1.stories-review': 4,
+    'E1-S1.spec': 118, 'E1-S1.tasks': 59, 'E1-S1.T1.review': 146, 'E1-S1.T2.work': 172, 'E1-S1.T2.review': 146, 'Z.deploy': 3407 });
   assert.ok(s.timeline.every((a) => a.critical === true));
-  assert.equal(Math.max(...s.timeline.map((a) => a.finish)), 3790);
+  assert.equal(Math.max(...s.timeline.map((a) => a.finish)), 4108);
+});
+
+// TC-97
+test('at least 2 tasks: a sizing of 1 task plans 2, and every lane has .spec, .tasks and .T2.work (TC-97)', () => {
+  const inp = inputs();
+  inp.sizing.tasksPerStory.value = { a: 1, m: 1, b: 1 }; // ⌊(1 + 4 + 1) ÷ 6⌋ = 1, raised to 2
+  const p = plan(inp, { calibrationVersion: 1 });
+  assert.equal(p.breakdown.tasksPerStory, 2);
+  const lanes = p.breakdown.epics.flatMap((e) => e.stories);
+  assert.equal(lanes.length, 9);
+  assert.ok(lanes.every((st) => st.tasks === 2), 'every story plans 2 tasks');
+  for (const track of TRACKS) {
+    for (const s of named(p, track)) {
+      const ids = new Set(s.timeline.map((a) => a.id));
+      for (const st of lanes) {
+        for (const id of [`${st.id}.spec`, `${st.id}.tasks`, `${st.id}.T2.work`]) assert.ok(ids.has(id), `${s.id}: ${id}`);
+        assert.ok(!ids.has(`${st.id}.T1.work`) && !ids.has(`${st.id}.T3.work`), `${s.id}: ${st.id} has no T1.work and no T3`);
+      }
+    }
+  }
+  // A sizing of 3 still plans 3; with no sizing, the table's (1 + 4 + 8) ÷ 6 = 2.
+  assert.equal(breakdown({ goal: { items: [item(1)] }, sizing: { tasksPerStory: { value: { a: 3, m: 3, b: 3 }, status: 'measured' } } }).tasksPerStory, 3);
+  assert.equal(breakdown({ goal: { items: [item(1)] } }).tasksPerStory, 2);
 });
 
 // TC-12
@@ -252,7 +282,7 @@ test('tracks: autopilot-build has no Shape activities, its stories start at once
       const stories = (s) => s.timeline.filter((a) => !/^E\d+\.[a-z-]+$/.test(a.id)).map((a) => a.id);
       assert.deepEqual(stories(b), stories(f), `${n}: the same task activities as autopilot-full`);
       assert.ok(f.timeline.some((a) => a.kind === 'author'), `${n}: autopilot-full keeps the Shape activities`);
-      const first = b.timeline.filter((a) => /^E\d+-S\d+\.T1\.work$/.test(a.id));
+      const first = b.timeline.filter((a) => /^E\d+-S\d+\.spec$/.test(a.id)); // a lane's first activity is its spec
       assert.ok(first.some((a) => a.start === 0), `${n}: a story's first task starts at once, with no predecessor`);
       assert.ok(b.timeMin < f.timeMin, `${n}: building only is faster than Shape and build`);
       assert.equal(b.unreviewedMerges, f.unreviewedMerges - (f.timeline.filter((a) => a.kind === 'agent-gate').length), `${n}: only the Shape gates' merges are gone`);
@@ -269,7 +299,7 @@ test('schema: scenarios and timelines have the contract fields and forms', () =>
   assert.match(p.inputsSha, /^[0-9a-f]{64}$/);
   assert.deepEqual(p.scenarios.map((s) => s.id), p.scenarios.map((s) => s.id).slice().sort());
   const fields = ['agents', 'costMicroUsd', 'hardStopAt', 'id', 'limitShare', 'ownerActionsPermille', 'policy', 'riskScore', 'timeMin', 'timeP90Min', 'track', 'unreviewedMerges'];
-  const kinds = ['author', 'work', 'agent-gate', 'agent-review', 'human-gate', 'human-review', 'owner-stop', 'owner-deploy'];
+  const kinds = ['author', 'spec', 'tasks', 'work', 'agent-gate', 'agent-review', 'human-gate', 'human-review', 'owner-stop', 'owner-deploy'];
   for (const s of p.scenarios) {
     assert.match(s.id, /^(autopilot-build|autopilot-full|classic)\/[^/]+\/k\d+$/);
     assert.equal(s.id, `${s.track}/${s.policy}/k${s.agents}`);
@@ -297,7 +327,8 @@ test('schema: scenarios and timelines have the contract fields and forms', () =>
         assert.ok(kinds.includes(a.kind), a.kind);
         assert.ok(a.finish >= a.start && a.start >= 0, a.id);
         assert.equal(typeof a.critical, 'boolean');
-        assert.match(a.id, /^(E\d+-S\d+\.T\d+\.(work|review|stop)|E\d+\.[a-z-]+|Z\.deploy)$/, a.id);
+        assert.match(a.id, /^(E\d+-S\d+\.(spec|tasks)|E\d+-S\d+\.T\d+\.(work|review|stop)|E\d+\.[a-z-]+|Z\.deploy)$/, a.id);
+        assert.doesNotMatch(a.id, /\.T1\.work$/, 'task 1 is the planning task, .spec and .tasks');
       }
     }
     for (const s of p.scenarios.filter((x) => x.track === track && !ids.has(x.id))) assert.equal(s.timeline, undefined, `${s.id} carries no timeline`);
@@ -329,7 +360,11 @@ test('sha256: the pure hash equals node:crypto, for ASCII, multi-byte text and b
 // TC-09: the worked example, field by field (the research names mapped to the contract's), and the
 // engine's own plan.json by sha256.
 // The worked example is model v1: its autopilot track is v2's autopilot-full (ids autopilot/… → autopilot-full/…).
-test('golden: the worked example gives its plan.json, field by field', () => {
+// EP-autopilot-run-budgets-S01 Reading 9: the planning task (`.spec` then `.tasks`) moves the finish time and p90 of
+// 11 of the 24 options, and so the timelines and `hardStopAt`; those are pinned by the byte test below only. This
+// test keeps what the split keeps: each option's cost, owner actions, merges and risk; the Pareto sets; the picks;
+// the limit shares; the breakdown; and the headlines (the classic fastest now 4,688 minutes, was 4,660).
+test('golden: the worked example gives its plan.json, field by field, but for the finish times', () => {
   const ref = fixture('worked-plan.json');
   const p = plan(inputs(), { calibrationVersion: 1 });
   const v2 = { autopilot: 'autopilot-full', classic: 'classic' };
@@ -340,9 +375,9 @@ test('golden: the worked example gives its plan.json, field by field', () => {
     for (const o of T.options) {
       const s = byId(p, idOf(o.id));
       assert.deepEqual(
-        { policy: s.policy, agents: s.agents, timeMin: s.timeMin, timeP90Min: s.timeP90Min, costMicroUsd: s.costMicroUsd,
+        { policy: s.policy, agents: s.agents, costMicroUsd: s.costMicroUsd,
           ownerActionsPermille: s.ownerActionsPermille, unreviewedMerges: s.unreviewedMerges, riskScore: s.riskScore },
-        { policy: o.policy, agents: o.agents, timeMin: o.timeMin, timeP90Min: o.timeP90Min, costMicroUsd: o.costMicroUsd,
+        { policy: o.policy, agents: o.agents, costMicroUsd: o.costMicroUsd,
           ownerActionsPermille: o.risk.expectedOwnerActionsPermille, unreviewedMerges: o.risk.mergesWithoutHumanReview, riskScore: o.risk.score },
         o.id);
     }
@@ -351,8 +386,6 @@ test('golden: the worked example gives its plan.json, field by field', () => {
       const r = T.scenarios[n];
       assert.equal(p.tracks[track][n], idOf(r.id), `${track} ${n}`);
       const s = byId(p, idOf(r.id));
-      assert.deepEqual(s.timeline, r.timeline, `${track} ${n} timeline`);
-      assert.deepEqual(s.hardStopAt, r.hardStopAt, `${track} ${n} hardStopAt`);
       assert.equal(s.limitShare, r.shareOfWeeklyLimitPermille, `${track} ${n} limitShare`);
     }
   }
@@ -362,7 +395,9 @@ test('golden: the worked example gives its plan.json, field by field', () => {
   assert.equal(ref.formulaVersion, 'autopilot-model/1', 'the worked example is model v1');
   // the headline numbers of the analysis
   assert.deepEqual(['fastest', 'balanced', 'cheapest'].map((n) => byId(p, p.tracks['autopilot-full'][n]).timeMin), [4611, 4629, 4644]);
-  assert.equal(byId(p, p.tracks.classic.fastest).timeMin, 4660);
+  // The classic fastest (classic/classic-today/k3) finishes 28 minutes later than v1's 4,660: with task 1 cut in two,
+  // the 3 agents fit the lanes' work differently. Its cost, owner actions and work time are v1's.
+  assert.equal(byId(p, p.tracks.classic.fastest).timeMin, 4688);
 });
 
 // The fixture inputs.json is the worked example's frozen input: it keeps formulaVersion autopilot-model/1 while the
@@ -491,17 +526,17 @@ test('ready epics: with two ready epics, autopilot-build has no Shape, holds onl
     tasksPerStory: 2,
   });
   assert.ok(p.scenarios.every((s) => !('estimate' in s)), 'no scenario carries the estimate mark');
-  const want = ['EP-alpha-S01.T1.review', 'EP-alpha-S01.T1.stop', 'EP-alpha-S01.T1.work', 'EP-alpha-S01.T2.review', 'EP-alpha-S01.T2.stop', 'EP-alpha-S01.T2.work',
-    'EP-alpha-S02.T1.review', 'EP-alpha-S02.T1.stop', 'EP-alpha-S02.T1.work', 'EP-alpha-S02.T2.review', 'EP-alpha-S02.T2.stop', 'EP-alpha-S02.T2.work',
-    'EP-beta-S01.T1.review', 'EP-beta-S01.T1.stop', 'EP-beta-S01.T1.work', 'EP-beta-S01.T2.review', 'EP-beta-S01.T2.stop', 'EP-beta-S01.T2.work', 'Z.deploy'];
+  // task 1 of each lane is its planning task, `.spec` then `.tasks` (sorted after the `.T<k>` ids)
+  const lane = (id) => [`${id}.T1.review`, `${id}.T1.stop`, `${id}.T2.review`, `${id}.T2.stop`, `${id}.T2.work`, `${id}.spec`, `${id}.tasks`];
+  const want = [...lane('EP-alpha-S01'), ...lane('EP-alpha-S02'), ...lane('EP-beta-S01'), 'Z.deploy'];
   for (const n of ['fastest', 'cheapest', 'balanced']) {
     const b = byId(p, p.tracks['autopilot-build'][n]);
     assert.deepEqual(b.timeline.map((a) => a.id), want, `${n}: only the ready lanes, named by their stories`);
     assert.ok(b.timeline.every((a) => !['author', 'agent-gate'].includes(a.kind)), `${n}: no Shape activity`);
-    for (const id of ['EP-alpha-S01.T1.work', 'EP-alpha-S02.T1.work', 'EP-beta-S01.T1.work']) {
-      assert.ok(b.timeline.some((a) => a.id === id), id);
+    for (const id of ['EP-alpha-S01.spec', 'EP-alpha-S02.spec', 'EP-beta-S01.spec']) {
+      assert.equal(b.timeline.find((a) => a.id === id).kind, 'spec', id);
     }
-    assert.ok(b.timeline.some((a) => a.id.endsWith('.T1.work') && a.start === 0), `${n}: a story with no Shape before it starts at once`);
+    assert.ok(b.timeline.some((a) => a.id.endsWith('.spec') && a.start === 0), `${n}: a story with no Shape before it starts at once`);
     // A ready epic's Shape is done: no track draws it (Owner decision 15). Classic has no owner stops.
     assert.deepEqual(byId(p, p.tracks['autopilot-full'][n]).timeline.map((a) => a.id), want, `autopilot-full ${n}: the same stories, with no Shape`);
     assert.deepEqual(byId(p, p.tracks.classic[n]).timeline.map((a) => a.id), want.filter((id) => !id.endsWith('.stop')), `classic ${n}: the same stories, with no Shape`);
@@ -537,15 +572,16 @@ test('ready epics: a mixed goal; Build holds only the ready lanes, classic and a
   assert.ok(p.scenarios.every((s) => !('estimate' in s)), 'an epic is ready: Build is not an estimate');
   for (const n of ['fastest', 'cheapest', 'balanced']) {
     const b = byId(p, p.tracks['autopilot-build'][n]);
-    assert.deepEqual(b.timeline.map((a) => a.id), ['EP-alpha-S01.T1.review', 'EP-alpha-S01.T1.stop', 'EP-alpha-S01.T1.work',
-      'EP-alpha-S01.T2.review', 'EP-alpha-S01.T2.stop', 'EP-alpha-S01.T2.work', 'Z.deploy'], `${n}: Build leaves out the items that are not covered`);
+    assert.deepEqual(b.timeline.map((a) => a.id), ['EP-alpha-S01.T1.review', 'EP-alpha-S01.T1.stop',
+      'EP-alpha-S01.T2.review', 'EP-alpha-S01.T2.stop', 'EP-alpha-S01.T2.work', 'EP-alpha-S01.spec', 'EP-alpha-S01.tasks', 'Z.deploy'],
+    `${n}: Build leaves out the items that are not covered`);
     for (const t of ['autopilot-full', 'classic']) {
       const s = byId(p, p.tracks[t][n]);
       const ids = s.timeline.map((a) => a.id);
       assert.deepEqual(ids.filter((id) => SHAPE.test(id)), ['E1.epic', 'E1.epic-review', 'E1.stories', 'E1.stories-review',
         'E2.epic', 'E2.epic-review', 'E2.stories', 'E2.stories-review'], `${t} ${n}: Shape only for the guessed epics`);
       for (const st of ['EP-alpha-S01', 'E1-S1', 'E1-S2', 'E1-S3', 'E1-S4', 'E1-S5', 'E2-S1']) {
-        assert.ok(ids.includes(`${st}.T1.work`) && ids.includes(`${st}.T2.work`), `${t} ${n}: ${st}`);
+        assert.ok(ids.includes(`${st}.spec`) && ids.includes(`${st}.tasks`) && ids.includes(`${st}.T2.work`), `${t} ${n}: ${st}`);
       }
     }
   }
@@ -575,7 +611,7 @@ test('ready epics: a story that names two repos is <story-id>@<repo> per lane; a
     { id: 'EP-pay-S02', ref: 'EP-pay-S02', repo: 'engine', tasks: 2 },
   ] }]);
   const b = byId(p, p.tracks['autopilot-build'].balanced);
-  for (const id of ['EP-pay-S01@engine.T1.work', 'EP-pay-S01@engine.T2.stop', 'EP-pay-S01@site.T1.work', 'EP-pay-S01@site.T2.review', 'EP-pay-S02.T1.work']) {
+  for (const id of ['EP-pay-S01@engine.spec', 'EP-pay-S01@engine.T2.stop', 'EP-pay-S01@site.tasks', 'EP-pay-S01@site.T2.review', 'EP-pay-S02.spec']) {
     assert.ok(b.timeline.some((a) => a.id === id), id);
   }
   // The model reads the lanes, not the story file: with its engine lane built, the story has one lane left and keeps
@@ -649,30 +685,33 @@ test('guard: a malformed goal.covered throws', () => {
   }
 });
 
-// ---- R12, R13a: per-activity budgets (EP-autopilot-run-S05 T11) ----
-const AGENT_KINDS = ['author', 'work', 'agent-gate', 'agent-review'];
+// ---- R12: per-activity budgets (EP-autopilot-run-S05 T11) ----
+const AGENT_KINDS = ['author', 'spec', 'tasks', 'work', 'agent-gate', 'agent-review'];
 const workTime = (s) => s.timeline.filter((a) => AGENT_KINDS.includes(a.kind)).reduce((n, a) => n + a.finish - a.start, 0);
 const codeUnitSorted = (ids) => ids.every((id, i) => i === 0 || ids[i - 1] < id);
 
 // TC-32
 test('budgets: each named scenario has whole-number budgets, sorted by id, summing to its cost and work time (TC-32)', () => {
   // [track, pick, scenario, timeMin, cost, entries, work time]: typed literals, pinned from a reviewed run (one story of Build balanced, two ready epics: 180 + 175 + 2 × 33 = 421 min, 11,243,444 µ$, × 3 stories)
+  // EP-autopilot-run-budgets-S01 T08: task 1's `.work` entry is now two, `.spec` and `.tasks`, so each lane has one
+  // entry more (worked example 9 lanes: 36 → 45, 44 → 53, 22 → 31; two ready epics 3 lanes: 12 → 15, 6 → 9). The cost
+  // and the work time do not move. Only the classic fastest's finish moves, 4660 → 4688 (the worked-example test above).
   const goals = [
     ['worked example', inputs(), [
-      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k6', 4515, 156430305, 36, 3735],
-      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k6', 4533, 101190996, 36, 3789],
-      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k6', 4548, 80433360, 36, 3834],
-      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k6', 4611, 190299289, 44, 3927],
-      ['autopilot-full', 'balanced', 'autopilot-full/P2-tiered/k6', 4629, 133529900, 44, 3981],
-      ['autopilot-full', 'cheapest', 'autopilot-full/P3-lean/k6', 4644, 97367852, 44, 4026],
-      ['classic', 'fastest', 'classic/classic-today/k3', 4660, 173468409, 22, 3241],
+      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k6', 4515, 156430305, 45, 3735],
+      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k6', 4533, 101190996, 45, 3789],
+      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k6', 4548, 80433360, 45, 3834],
+      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k6', 4611, 190299289, 53, 3927],
+      ['autopilot-full', 'balanced', 'autopilot-full/P2-tiered/k6', 4629, 133529900, 53, 3981],
+      ['autopilot-full', 'cheapest', 'autopilot-full/P3-lean/k6', 4644, 97367852, 53, 4026],
+      ['classic', 'fastest', 'classic/classic-today/k3', 4688, 173468409, 31, 3241],
     ]],
     ['two ready epics', withReady(TWO_READY, NINE), [
-      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k3', 3878, 52143435, 12, 1245],
-      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k3', 3884, 33730332, 12, 1263],
-      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k3', 3889, 26811120, 12, 1278],
-      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k3', 3878, 52143435, 12, 1245],
-      ['classic', 'fastest', 'classic/classic-today/k3', 4048, 47553195, 6, 1047],
+      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k3', 3878, 52143435, 15, 1245],
+      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k3', 3884, 33730332, 15, 1263],
+      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k3', 3889, 26811120, 15, 1278],
+      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k3', 3878, 52143435, 15, 1245],
+      ['classic', 'fastest', 'classic/classic-today/k3', 4048, 47553195, 9, 1047],
     ]],
   ];
   for (const [goal, inp, rows] of goals) {
@@ -700,9 +739,13 @@ test('budgets: each named scenario has whole-number budgets, sorted by id, summi
       for (const s of p.scenarios.filter((x) => x.track === track && !x.timeline)) assert.equal(s.budgets, undefined, `${goal} ${s.id}: not named, no budgets`);
     }
   }
-  // one entry, typed: a ready epic's first task, on Build balanced
+  // one entry, typed: a ready epic's first task, on Build balanced. It was one `.T1.work` of 5,306,791 µ$ and 180 min;
+  // split at 667‰: `.spec` ⌊180 × 667 ÷ 1000⌋ = 120 min and ⌊5,306,791 × 667 ÷ 1000⌋ = 3,539,629 µ$ (P2 plans and
+  // builds on Claude, so it is all one pool), `.tasks` the rest, 60 min and 1,767,162 µ$.
   const b = byId(plan(withReady(TWO_READY, NINE), { calibrationVersion: 1 }), 'autopilot-build/P2-tiered/k3').budgets;
-  assert.deepEqual(b['EP-alpha-S01.T1.work'], { costMicroUsd: 5306791, timeMin: 180 });
+  assert.equal(b['EP-alpha-S01.T1.work'], undefined, 'task 1 is the planning task');
+  assert.deepEqual(b['EP-alpha-S01.spec'], { costMicroUsd: 3539629, timeMin: 120 });
+  assert.deepEqual(b['EP-alpha-S01.tasks'], { costMicroUsd: 1767162, timeMin: 60 });
   assert.deepEqual(b['EP-alpha-S01.T1.review'], { costMicroUsd: 382520, timeMin: 33 });
   assert.equal(b['EP-alpha-S01.T1.stop'], undefined, 'the owner\'s stop is not an agent activity');
 });
@@ -732,21 +775,176 @@ test('budgets: a named scenario whose cost or time is not available has budgets 
   }
 });
 
-// R13a: the runner's split of one lane (S08 builds it); the rule is fixed here so S05's budgets are enough.
-test('budgets: the R13a split of one lane sums back to its W + V', () => {
-  const p = plan(withReady(TWO_READY, NINE), { calibrationVersion: 1 });
-  const b = byId(p, p.tracks['autopilot-build'].balanced).budgets;
-  const s = 300; // tokens.planShare of the worked example, per mille
-  const lane = Object.entries(b).filter(([id]) => id.startsWith('EP-alpha-S01.'));
-  const split = (key) => {
-    const W = lane.filter(([id]) => id.endsWith('.work')).reduce((n, [, x]) => n + x[key], 0);
-    const V = lane.filter(([id]) => id.endsWith('.review')).reduce((n, [, x]) => n + x[key], 0);
-    const share = Math.floor(W * s / 1000);
-    const spec = Math.floor(share / 2);
-    return { W, V, spec, tasks: share - spec, implement: W - share, checks: 0, pr: 0, merge: 0, review: V };
-  };
-  const cost = split('costMicroUsd'), time = split('timeMin');
-  assert.deepEqual(cost, { W: 10478404, V: 765040, spec: 1571760, tasks: 1571761, implement: 7334883, checks: 0, pr: 0, merge: 0, review: 765040 });
-  assert.deepEqual(time, { W: 355, V: 66, spec: 53, tasks: 53, implement: 249, checks: 0, pr: 0, merge: 0, review: 66 });
-  for (const x of [cost, time]) assert.equal(x.spec + x.tasks + x.implement + x.checks + x.pr + x.merge + x.review, x.W + x.V);
+// ---- EP-autopilot-run-budgets-S01 T08: the planning task (R1 to R4, R3a, R6) ----
+const V2_SHA = '1492562c6b73d83daef00694ce724cc27aecc84e33f694391f7a10060eb415bb';
+const lanesOf = (p) => p.breakdown.epics.flatMap((e) => e.stories);
+const sumOf = (budgets, prefix, key) => Object.entries(budgets).filter(([id]) => id.startsWith(prefix)).reduce((n, [, b]) => n + b[key], 0);
+const budgetTime = (s) => Object.values(s.budgets).reduce((n, b) => n + b.timeMin, 0); // R14a: a /2 plan's work time
+// The named scenario of one track and policy (each of the worked example's 7 has one).
+const namedOf = (p, track, policy) => named(p, track).find((s) => s.policy === policy);
+
+// TC-95
+test('planning task: .spec then .tasks in place of T1.work, and cost, risk and work time equal the frozen /2 golden (TC-95)', () => {
+  // The frozen /2 golden first, so a rebuild cannot change it.
+  const v2Text = fs.readFileSync(new URL('./fixtures/autopilot/plan-v2.json', import.meta.url), 'utf8');
+  assert.equal(hex(v2Text), V2_SHA, 'plan-v2.json is the frozen /2 golden');
+  const v2 = JSON.parse(v2Text);
+  assert.equal(v2.formulaVersion, 'autopilot-model/2');
+  const p = plan(inputs(), { calibrationVersion: 1 });
+  // The ids and kinds, on every named scenario.
+  for (const track of TRACKS) {
+    for (const s of named(p, track)) {
+      const at = Object.fromEntries(s.timeline.map((a) => [a.id, a]));
+      for (const { id } of lanesOf(p)) {
+        const spec = at[`${id}.spec`], tasks = at[`${id}.tasks`], review = at[`${id}.T1.review`];
+        assert.equal(spec?.kind, 'spec', `${s.id}: ${id}.spec`);
+        assert.equal(tasks?.kind, 'tasks', `${s.id}: ${id}.tasks`);
+        assert.equal(at[`${id}.T1.work`], undefined, `${s.id}: no ${id}.T1.work`);
+        assert.ok(review, `${s.id}: ${id}.T1.review stays`);
+        assert.equal(Boolean(at[`${id}.T1.stop`]), isAuto(s), `${s.id}: ${id}.T1.stop on the Autopilot tracks only`);
+        assert.ok(spec.finish <= tasks.start && tasks.finish <= review.start, `${s.id}: ${id}: spec, then tasks, then the review`);
+      }
+    }
+  }
+  // Every scenario's cost (each pool) and risk, against /2.
+  assert.deepEqual(p.scenarios.map((s) => s.id), v2.scenarios.map((s) => s.id));
+  for (const s of p.scenarios) {
+    const o = v2.scenarios.find((x) => x.id === s.id);
+    assert.deepEqual(s.costMicroUsd, o.costMicroUsd, `${s.id}: cost`);
+    assert.equal(s.riskScore, o.riskScore, `${s.id}: risk (the attempts are counted once, on .tasks)`);
+  }
+  // Each track and policy's work time, and each lane's cost and work time, on the named scenarios.
+  let groups = 0;
+  for (const track of TRACKS) {
+    for (const policy of [...new Set(p.scenarios.filter((s) => s.track === track).map((s) => s.policy))]) {
+      const now = namedOf(p, track, policy), then = namedOf(v2, track, policy);
+      assert.ok(now && then, `${track}/${policy} has a named scenario`);
+      groups++;
+      assert.equal(budgetTime(now), budgetTime(then), `${track}/${policy}: work time`);
+      for (const { id } of lanesOf(p)) {
+        for (const key of ['costMicroUsd', 'timeMin']) {
+          assert.equal(sumOf(now.budgets, `${id}.`, key), sumOf(then.budgets, `${id}.`, key), `${now.id}: ${id} ${key}`);
+        }
+      }
+    }
+  }
+  assert.equal(groups, 7, '3 + 3 + 1 tracks and policies');
+});
+
+// TC-96: the expected numbers are worked out here from the inputs, the /2 way (one task 1 of `d`, `v36`, `E`).
+const expectDur = (t, E) => { const six = t.a + 4 * t.m + t.b; return { d: Math.floor(six * E / 6000), v36: Math.floor((t.b - t.a) * (t.b - t.a) * E * E / 1_000_000) }; };
+function task1Of(inp, pol) {
+  const r = inp.rates, f = (tier) => (tier === 'sonnet' ? r.sonnetReworkFactor.value : 1);
+  const E = attempts(r.rework.implement.value * f(pol.build) + r.rework.tasks.value * f(pol.plan));
+  return { E, ...expectDur(inp.durations.taskWork.value, E) };
+}
+const policiesOf = (inp, track) => (track === 'classic' ? [inp.classicPolicy] : inp.policies);
+
+test('planning task: through activitiesOf, .spec takes the share at 1‰ and 999‰, .tasks the rest and the attempts (TC-96)', () => {
+  const v2 = JSON.parse(fs.readFileSync(new URL('./fixtures/autopilot/plan-v2.json', import.meta.url), 'utf8'));
+  for (const share of [1, 999]) {
+    const inp = inputs();
+    inp.rates.specSharePermille.value = share;
+    for (const track of TRACKS) {
+      for (const pol of policiesOf(inp, track)) {
+        const acts = activitiesOf(inp, track, pol.id);
+        assert.deepEqual(acts.map((a) => a.id), acts.map((a) => a.id).slice().sort(), 'sorted by id');
+        const by = Object.fromEntries(acts.map((a) => [a.id, a]));
+        const t1 = task1Of(inp, pol);
+        assert.ok(t1.d >= 2, 'the worked example\'s task 1 is longer than 1 minute');
+        const old = namedOf(v2, track, pol.id).budgets; // the /2 task 1's cost, both pools together
+        for (const lane of breakdown(inp).epics.flatMap((e) => e.stories)) {
+          const at = `${share}‰ ${track}/${pol.id} ${lane.id}`;
+          const spec = by[`${lane.id}.spec`], tasks = by[`${lane.id}.tasks`];
+          assert.equal(by[`${lane.id}.T1.work`], undefined, at);
+          // the minutes: ⌊d × share ÷ 1000⌋, at least 1 (at 1‰ it is ⌊177 × 1 ÷ 1000⌋ = 0, raised to 1)
+          const d = Math.max(Math.floor(t1.d * share / 1000), 1);
+          assert.deepEqual([spec.d, tasks.d], [d, t1.d - d], `${at}: d`);
+          assert.ok(spec.d >= 1 && tasks.d >= 1, at);
+          // the variance, with no floor
+          const v = Math.floor(t1.v36 * share / 1000);
+          assert.deepEqual([spec.v36, tasks.v36], [v, t1.v36 - v], `${at}: v36`);
+          // only .tasks has the attempts
+          assert.equal(spec.E, null, `${at}: .spec has no attempts`);
+          assert.equal(tasks.E, t1.E, `${at}: .tasks has task 1's attempts`);
+          for (const a of [spec, tasks]) {
+            assert.equal(a.agent, true, at);
+            assert.equal(a.repo, lane.repo, at);
+            assert.equal(a.merge, false, at);
+          }
+          // the cost: each pool split ⌊c × share ÷ 1000⌋ / the rest, and the two together the /2 task 1's
+          for (const pool of ['claude', 'openai']) {
+            const c = spec.cost[pool] + tasks.cost[pool];
+            assert.equal(spec.cost[pool], Math.floor(c * share / 1000), `${at}: ${pool}`);
+          }
+          assert.equal(spec.cost.claude + spec.cost.openai + tasks.cost.claude + tasks.cost.openai,
+            old[`${lane.id}.T1.work`].costMicroUsd, `${at}: the /2 task 1's cost`);
+        }
+      }
+    }
+  }
+  // Reading 2: a 1-minute task 1 gives .spec 0 and .tasks 1 (the 1-minute floor applies from 2 minutes).
+  const one = inputs();
+  one.durations.taskWork.value = { a: 1, m: 1, b: 1 }; // ⌊6 × 1042 ÷ 6000⌋ = 1
+  const acts = activitiesOf(one, 'classic', 'classic-today');
+  assert.equal(task1Of(one, one.classicPolicy).d, 1);
+  for (const lane of breakdown(one).epics.flatMap((e) => e.stories)) {
+    assert.deepEqual(acts.filter((a) => a.id.startsWith(`${lane.id}.`) && ['spec', 'tasks'].includes(a.kind)).map((a) => [a.kind, a.d]),
+      [['spec', 0], ['tasks', 1]], lane.id);
+  }
+  // A track or a policy the inputs do not hold is refused.
+  assert.throws(() => activitiesOf(inputs(), 'classic', 'P1-frontier'), /no policy P1-frontier on the classic track/);
+  assert.throws(() => activitiesOf(inputs(), 'autopilot', 'P1-frontier'), /no track autopilot/);
+});
+
+// R3a
+test('planning task: activitiesOf is for tests only: not on the page, and plan() does not call it', async () => {
+  const { MODEL_LINE } = await import('./auto/report.mjs');
+  assert.doesNotMatch(MODEL_LINE, /activitiesOf/, 'the page is not given it');
+  const src = fs.readFileSync(MODEL, 'utf8');
+  const body = src.slice(src.indexOf('export function plan('), src.indexOf('\n}\n', src.indexOf('export function plan(')));
+  assert.ok(body.length > 0);
+  assert.doesNotMatch(body, /activitiesOf/, 'plan() does not call it'); // and the golden byte test shows the plan is unchanged
+  // It agrees with the plan: the budgets of a named scenario are its agent activities' cost and minutes.
+  const p = plan(inputs(), { calibrationVersion: 1 });
+  const s = byId(p, p.tracks['autopilot-build'].balanced);
+  const acts = activitiesOf(inputs(), s.track, s.policy).filter((a) => a.agent);
+  assert.deepEqual(Object.fromEntries(acts.map((a) => [a.id, { costMicroUsd: a.cost.claude + a.cost.openai, timeMin: a.d }])), s.budgets);
+});
+
+// TC-101, the model half
+test('the share input: the fixture holds 667, provisional; 0 and 1000 throw; missing or not available makes time and cost "not available" (TC-101)', () => {
+  const f = inputs().rates.specSharePermille;
+  assert.equal(f.value, 667);
+  assert.equal(f.status, 'provisional');
+  for (const bad of [0, 1000, 2.5, -1, '667']) {
+    const inp = inputs();
+    inp.rates.specSharePermille.value = bad;
+    assert.throws(() => plan(inp), /^Error: model: rates\.specSharePermille must be a whole number from 1 to 999$/, String(bad));
+    assert.throws(() => activitiesOf(inp, 'classic', 'classic-today'), /specSharePermille must be a whole number from 1 to 999/, String(bad));
+  }
+  for (const v of [1, 999]) {
+    const inp = inputs();
+    inp.rates.specSharePermille.value = v;
+    assert.doesNotThrow(() => plan(inp), String(v));
+  }
+  const cases = [
+    ['missing', (i) => { delete i.rates.specSharePermille; }],
+    ['the status', (i) => { i.rates.specSharePermille.status = 'not-available'; }],
+    ['the word', (i) => { i.rates.specSharePermille.value = NA; }],
+  ];
+  for (const [name, change] of cases) {
+    const inp = inputs();
+    change(inp);
+    const p = plan(inp, { calibrationVersion: 1 });
+    for (const s of p.scenarios) {
+      const at = `${name}: ${s.id}`;
+      for (const v of [s.timeMin, s.timeP90Min, s.hardStopAt.timeMin, s.hardStopAt.costMicroUsd,
+        s.costMicroUsd.claude, s.costMicroUsd.openai, s.costMicroUsd.total]) assert.equal(v, NA, at);
+      assert.equal(typeof s.riskScore, 'number', `${at}: risk does not read the share`);
+      if (s.timeline) assert.equal(s.budgets, NA, `${at}: budgets`);
+    }
+    for (const t of TRACKS) assert.equal(Object.keys(p.tracks[t]).sort().join(), 'balanced,cheapest,fastest,pareto', `${name}: ${t}`);
+    walk(p, (v, at) => assert.ok(v !== null && !Number.isNaN(v), `${name}: ${at}`));
+  }
 });
