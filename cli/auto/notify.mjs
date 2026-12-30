@@ -158,7 +158,11 @@ export function checkUsage(root, goalId, { readings, home = os.homedir(), run: r
   const totals = runTotals(records, { budgetOf });
   if (totals.unreadable.length) s8(`usage cannot be read: ${listed(totals.unreadable)}`);
   const win = windowsNow(readings ?? readSamples(home).readings);
-  const planned = { costMicroUsd: scenario.costMicroUsd?.total, timeMin: scenario.timeMin };
+  // EP-autopilot-run-budgets (R17, AD24): the time side measures the agent's minutes against the work time, not the
+  // finish time (`timeMin`, which holds the waits). A work time that is not a whole number cannot be read, so W2
+  // fires on it, and so does S6 until a `resume` record sets the owner's ceiling: from then S6 measures against that
+  // ceiling only. The cost side is the total cost, as before. S11 (forecastRule) still compares finish times.
+  const planned = { costMicroUsd: scenario.costMicroUsd?.total, timeMin: scenario.workTimeMin };
   const hits = usageRules({ measured: { costMicroUsd: totals.costMicroUsd, timeMin: totals.timeMin, ...win }, planned, halts: totals.halts, ceiling: resumeCeiling(records) });
   for (const h of hits) {
     const type = h.effect === 'stop' ? 'stop' : 'warning';
