@@ -71,7 +71,7 @@
   },
   "calibrationVersion": 1,
   "formulaVersion": "autopilot-model/2",
-  "inputsSha": "e9c21d39cca697905087dc83f5fcd268330b7f3f71375e159764e474214347b9",
+  "inputsSha": "8fc494e56a527d8c050c43729b419d1e842cc177c217bb4a58b27c19c63fd524",
   "scenarios": [
     {
       "agents": 1,
