@@ -231,22 +231,63 @@ test('TC-03 (F3): a step whose usage was not read adds the unit\'s full budget',
   assert.deepEqual(S.runTotals([{ ...step, usage: { read: false } }], { budgetOf: () => { throw new Error('x'); } }).unreadable, [U]);
 });
 
-test('TC-04: a review adds its usage; a session with no step or review after it adds its full budget', () => {
+test('TC-04: a review adds its usage and its minutes; a session with no step or review after it adds its full budget', () => {
   const recs = [
-    { type: 'review', unit: 'EP-x-S01/engine/review', usage: { costMicroUsd: 60_000, read: true } },
+    { type: 'review', unit: 'EP-x-S01/engine/review', usage: { costMicroUsd: 60_000, read: true }, elapsedMin: 12 },
     { type: 'session', unit: 'EP-x-S02/engine/implement' },
   ];
-  const lost = { 'EP-x-S02/engine/implement': { costMicroUsd: 900_000, timeMin: 90 } };
-  assert.deepEqual(S.runTotals(recs, { budgetOf: (u) => lost[u] ?? budgetOf(u) }), { costMicroUsd: 960_000, timeMin: 90, halts: {}, unreadable: [] });
+  const lost = { 'EP-x-S02/engine/implement': { costMicroUsd: 900_000, timeMin: 40 } };
+  // 60000 + 900000 µ$; 12 minutes of review + the lost session's 40.
+  assert.deepEqual(S.runTotals(recs, { budgetOf: (u) => lost[u] ?? budgetOf(u) }), { costMicroUsd: 960_000, timeMin: 52, halts: {}, unreadable: [] });
   // A session whose unit ended in a step or a review adds nothing of its own.
   const ended = [
     { type: 'session', unit: U }, { type: 'step', unit: U, usage: { costMicroUsd: 7 }, elapsedMin: 1 },
-    { type: 'session', unit: 'EP-x-S01/engine/review' }, { type: 'review', unit: 'EP-x-S01/engine/review', usage: { costMicroUsd: 3 } },
+    { type: 'session', unit: 'EP-x-S01/engine/review' }, { type: 'review', unit: 'EP-x-S01/engine/review', usage: { costMicroUsd: 3 }, elapsedMin: 2 },
   ];
-  assert.deepEqual(S.runTotals(ended, { budgetOf }), { costMicroUsd: 10, timeMin: 1, halts: {}, unreadable: [] });
+  assert.deepEqual(S.runTotals(ended, { budgetOf }), { costMicroUsd: 10, timeMin: 1 + 2, halts: {}, unreadable: [] });
   // A step before its session does not end it; a lost session with no budget, or no unit, is unreadable.
   assert.equal(S.runTotals([ended[1], ended[0]], { budgetOf }).costMicroUsd, 400_007);
   assert.deepEqual(S.runTotals([{ type: 'session', unit: 'EP-x-S09/engine/spec' }, { type: 'session' }], { budgetOf }).unreadable, ['EP-x-S09/engine/spec', 'line 2']);
+});
+
+// EP-autopilot-run-budgets R16: a review's minutes fall back to its unit's time budget, and fail closed.
+test('TC-103: a review adds its elapsedMin; one that is not a whole number adds its unit\'s time budget, or is unreadable', () => {
+  const R1 = 'EP-x-S01/engine/review';
+  const R2 = 'EP-x-S02/engine/review';
+  const recs = [
+    { type: 'review', unit: R1, usage: { costMicroUsd: 1, read: true }, elapsedMin: 12 },
+    { type: 'review', unit: R2, usage: { costMicroUsd: 2, read: true }, elapsedMin: 'x' },
+  ];
+  const own = { [R2]: { costMicroUsd: 50_000, timeMin: 30 } };
+  // 12 of its own + 30 from R2's budget.
+  assert.deepEqual(S.runTotals(recs, { budgetOf: (u) => own[u] ?? null }), { costMicroUsd: 3, timeMin: 42, halts: {}, unreadable: [] });
+  // With no budget either, the unit is unreadable: never counted as 0 minutes without a note.
+  assert.deepEqual(S.runTotals(recs, { budgetOf: () => null }), { costMicroUsd: 3, timeMin: 12, halts: {}, unreadable: [R2] });
+  for (const bad of [undefined, null, 1.5, -1, '12', 2 ** 53, -0]) {
+    assert.deepEqual(S.runTotals([{ ...recs[1], elapsedMin: bad }]).unreadable, [R2], String(bad));
+    assert.equal(S.runTotals([{ ...recs[1], elapsedMin: bad }], { budgetOf: (u) => own[u] ?? null }).timeMin, 30, String(bad));
+  }
+  // A budget whose time is not a whole number does not rescue it.
+  assert.deepEqual(S.runTotals([recs[1]], { budgetOf: () => ({ costMicroUsd: 1, timeMin: 2.5 }) }).unreadable, [R2]);
+});
+
+test('TC-103: a time budget of 0 does not stand in for minutes that cannot be read, for a review or a step', () => {
+  const zero = () => ({ costMicroUsd: 0, timeMin: 0 });
+  const review = { type: 'review', unit: 'EP-x-S01/engine/review', usage: { costMicroUsd: 5, read: true }, elapsedMin: 'x' };
+  const step = { type: 'step', unit: U, story: 'EP-x-S01', repo: 'engine', usage: { costMicroUsd: 5, read: true }, elapsedMin: 'x' };
+  assert.deepEqual(S.runTotals([review], { budgetOf: zero }), { costMicroUsd: 5, timeMin: 0, halts: {}, unreadable: [review.unit] });
+  assert.deepEqual(S.runTotals([step], { budgetOf: zero }), { costMicroUsd: 5, timeMin: 0, halts: {}, unreadable: [U] });
+  // The cost side is unchanged: a cost that cannot be read still takes a budget of 0.
+  assert.deepEqual(S.runTotals([{ ...review, usage: { costMicroUsd: 'x', read: true }, elapsedMin: 3 }], { budgetOf: zero }), { costMicroUsd: 0, timeMin: 3, halts: {}, unreadable: [] });
+});
+
+test('TC-103: a good elapsedMin of 0 counts as 0 minutes, with nothing unreadable', () => {
+  const recs = [
+    { type: 'review', unit: 'EP-x-S01/engine/review', usage: { costMicroUsd: 5, read: true }, elapsedMin: 0 },
+    { type: 'step', unit: U, story: 'EP-x-S01', repo: 'engine', usage: { costMicroUsd: 7, read: true }, elapsedMin: 0 },
+  ];
+  assert.deepEqual(S.runTotals(recs, { budgetOf }), { costMicroUsd: 12, timeMin: 0, halts: {}, unreadable: [] });
+  assert.deepEqual(S.runTotals(recs), { costMicroUsd: 12, timeMin: 0, halts: {}, unreadable: [] });
 });
 
 test('TC-05: S7 keys a lane as <story>/<repo> and fires on its second halted step', () => {
@@ -666,7 +707,7 @@ const actor = (role, assistant, more = {}) => (assistant === 'yad-runner'
 const REC_USAGE = { costMicroUsd: 400000, tokens: 12000, read: true };
 const REC_STEP = { type: 'step', run: RUN, unit: UNIT, epic: 'EP-x', story: 'EP-x-S01', repo: 'api', step: 'implement', actor: actor('build', 'claude-code'), result: 'ok', halted: false, usage: REC_USAGE, denied: 0, elapsedMin: 7 };
 const REC_CHECKS = { ...REC_STEP, unit: 'EP-x-S01/api/checks', step: 'checks', actor: actor('build', 'yad-runner'), usage: { costMicroUsd: 0, tokens: 0, read: true }, elapsedMin: 2 };
-const REC_REVIEW = { type: 'review', run: RUN, unit: 'EP-x-S01/api/review', repo: 'api', pr: 12, sha: SHA40, verdict: 'changes', findings: 3, actor: actor('review', 'codex'), usage: { costMicroUsd: 90000, tokens: 3000, read: false } };
+const REC_REVIEW = { type: 'review', run: RUN, unit: 'EP-x-S01/api/review', repo: 'api', pr: 12, sha: SHA40, verdict: 'changes', findings: 3, actor: actor('review', 'codex'), usage: { costMicroUsd: 90000, tokens: 3000, read: false }, elapsedMin: 12 };
 const REC_MERGE = { type: 'merge', run: RUN, unit: 'EP-x-S01/api/merge', repo: 'api', pr: 12, sha: SHA40, method: 'squash', conditions: ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M6b', 'M7', 'M8'], actor: actor('merge', 'yad-runner') };
 const REC_ACTED = { step: REC_STEP, checks: REC_CHECKS, review: REC_REVIEW, merge: REC_MERGE };
 const ACTOR_ORDER = ['kind', 'track', 'run', 'role', 'assistant', 'assistantVersion', 'model', 'effort', 'session'];
@@ -744,6 +785,9 @@ test('TC-23: a bad unit, result, usage, method or condition list is refused', ()
       [{ ...REC_REVIEW, unit: 'EP-x-S01/api/merge' }, /not a review unit/],
       [{ ...REC_REVIEW, unit: 'EP-x-S01/web/review' }, /unit's repo is not its repo/],
       [{ ...REC_REVIEW, verdict: 'ok' }], [{ ...REC_REVIEW, findings: 1.5 }], [{ ...REC_REVIEW, pr: 0 }], [{ ...REC_REVIEW, sha: 'abc' }],
+      // R15: a review's elapsedMin is required and a whole number.
+      [omit(REC_REVIEW, 'elapsedMin')], [{ ...REC_REVIEW, elapsedMin: 'x' }], [{ ...REC_REVIEW, elapsedMin: 1.5 }], [{ ...REC_REVIEW, elapsedMin: -1 }],
+      [{ ...REC_REVIEW, elapsedMin: -0 }], [{ ...REC_REVIEW, elapsedMin: null }],
       [{ ...REC_MERGE, unit: 'EP-x-S01/api/review' }, /not a merge unit/],
       [{ ...REC_MERGE, method: 'ff' }],
       [{ ...REC_MERGE, conditions: REC_MERGE.conditions.filter((c) => c !== 'M6b') }],
@@ -790,7 +834,7 @@ test('TC-23: actor and usage are read once and copied; every actor kind is writt
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 
-test('TC-23: a step written here is counted by runTotals as before: cost, elapsedMin and a halt', () => {
+test('TC-23: a step written here is counted by runTotals as before (cost, elapsedMin and a halt); a review adds its minutes', () => {
   const T = tmp();
   try {
     R.appendRunLog(T, 'G-x', REC_STEP, { now: NOW });
@@ -798,7 +842,7 @@ test('TC-23: a step written here is counted by runTotals as before: cost, elapse
     R.appendRunLog(T, 'G-x', REC_REVIEW, { now: NOW });
     R.appendRunLog(T, 'G-x', REC_MERGE, { now: NOW });
     const totals = S.runTotals(R.readRunLogFull(T, 'G-x').records);
-    assert.deepEqual(totals, { costMicroUsd: 400000 + 0 + 90000, timeMin: 7 + 2, halts: { 'EP-x-S01/api': 1 }, unreadable: [] });
+    assert.deepEqual(totals, { costMicroUsd: 400000 + 0 + 90000, timeMin: 7 + 2 + 12, halts: { 'EP-x-S01/api': 1 }, unreadable: [] });
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
 });
 

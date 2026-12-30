@@ -477,11 +477,14 @@ export const unitIdOk = (u) => typeof u === 'string' && u.length <= 200 && /^[^/
 const text = (v) => typeof v === 'string' && v.length > 0;
 
 // EP-autopilot-run-S01 — a run's measured totals from its run log (contract: Events, "Counting").
-// Cost and time sum over the whole goal: every `step` (cost and `elapsedMin`), every `review` (cost), and the full
-// budget of each `session` with no later `step` or `review` of its unit (lost in a crash, or still running).
+// Cost and time sum over the whole goal: every `step` and every `review` (cost and `elapsedMin`; a review's minutes
+// count too, EP-autopilot-run-budgets R16), and the full budget of each `session` with no later `step` or `review`
+// of its unit (lost in a crash, or still running).
 // When `usage.read` is false, the larger of the record's cost and the unit's budget is added (F3). A needed number
 // that is not a whole number falls back to the budget; with none, the unit id (or `line <n>`, when the record has
-// no unit id) goes in `unreadable`. `halts` counts the `step` records with `halted: true` after the last `resume`,
+// no unit id) goes in `unreadable`. A record's own `-0` is not a whole number the writer accepts, so it is not read.
+// On the time side, a fallback budget of 0 minutes (as a `pr` or `merge` unit has) counts as no budget: the unit
+// goes in `unreadable`, never silently at 0. `halts` counts the `step` records with `halted: true` after the last `resume`,
 // per lane `<story>/<repo>`. `budgetOf(unit)` → `{costMicroUsd, timeMin}` or null.
 export function runTotals(records = [], { budgetOf } = {}) {
   const list = Array.isArray(records) ? records : [];
@@ -497,8 +500,10 @@ export function runTotals(records = [], { budgetOf } = {}) {
   };
   const where = (r, i) => (unitIdOk(r.unit) ? r.unit : `line ${i + 1}`);
   // The whole number to add, or null (and the record noted as unreadable).
-  const pick = (r, i, own, key, notRead) => {
-    const b = budget(r.unit)[key];
+  const pick = (r, i, ownValue, key, notRead) => {
+    const own = Object.is(ownValue, -0) ? null : ownValue;
+    const fallback = budget(r.unit)[key];
+    const b = key === 'timeMin' && fallback === 0 ? null : fallback;
     if (notRead) {
       const known = [own, b].filter(isInt);
       if (known.length) return Math.max(...known);
@@ -514,9 +519,9 @@ export function runTotals(records = [], { budgetOf } = {}) {
     if (r.type === 'step' || r.type === 'review') {
       const c = pick(r, i, r.usage?.costMicroUsd, 'costMicroUsd', r.usage?.read === false);
       if (c !== null) costMicroUsd += c;
+      const t = pick(r, i, r.elapsedMin, 'timeMin', false);
+      if (t !== null) timeMin += t;
       if (r.type === 'step') {
-        const t = pick(r, i, r.elapsedMin, 'timeMin', false);
-        if (t !== null) timeMin += t;
         if (r.halted === true && i > lastResume) {
           if (text(r.story) && text(r.repo)) {
             const lane = `${r.story}/${r.repo}`;
