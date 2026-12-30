@@ -812,7 +812,13 @@ test('planning task: .spec then .tasks in place of T1.work, and cost, risk and w
     const o = v2.scenarios.find((x) => x.id === s.id);
     assert.deepEqual(s.costMicroUsd, o.costMicroUsd, `${s.id}: cost`);
     assert.equal(s.riskScore, o.riskScore, `${s.id}: risk (the attempts are counted once, on .tasks)`);
+    assert.equal(s.ownerActionsPermille, o.ownerActionsPermille, `${s.id}: owner actions`);
+    assert.equal(s.unreviewedMerges, o.unreviewedMerges, `${s.id}: unreviewed merges`);
+    // the variance split adds up along the critical chain: the p90 margin is the /2 one
+    assert.equal(s.timeP90Min - s.timeMin, o.timeP90Min - o.timeMin, `${s.id}: the p90 margin`);
   }
+  // No pick and no Pareto set moves.
+  assert.deepEqual(p.tracks, v2.tracks, 'the picks and the Pareto sets equal /2');
   // Each track and policy's work time, and each lane's cost and work time, on the named scenarios.
   let groups = 0;
   for (const track of TRACKS) {
@@ -895,6 +901,38 @@ test('planning task: through activitiesOf, .spec takes the share at 1‰ and 999
   // A track or a policy the inputs do not hold is refused.
   assert.throws(() => activitiesOf(inputs(), 'classic', 'P1-frontier'), /no policy P1-frontier on the classic track/);
   assert.throws(() => activitiesOf(inputs(), 'autopilot', 'P1-frontier'), /no track autopilot/);
+});
+
+// TC-96, the edges: the 1-minute floor at exactly 2 minutes, the variance with no floor, both cost pools, and a
+// share that is not available. The first lane of the worked example stands for every lane.
+const firstPair = (inp, track, pol) => {
+  const lane = breakdown(inp).epics[0].stories[0].id;
+  const by = Object.fromEntries(activitiesOf(inp, track, pol).map((a) => [a.id, a]));
+  return [by[`${lane}.spec`], by[`${lane}.tasks`]];
+};
+test('planning task: the floor at 2 minutes, no floor on the variance, each cost pool split, and "not available" (TC-96)', () => {
+  // ⌊6 × 2 × 1042 ÷ 6000⌋ = 2 minutes at share 1‰: ⌊2 × 1 ÷ 1000⌋ = 0, raised to 1, so .spec 1 and .tasks 1.
+  const two = inputs();
+  two.durations.taskWork.value = { a: 2, m: 2, b: 2 };
+  two.rates.specSharePermille.value = 1;
+  assert.deepEqual(firstPair(two, 'classic', 'classic-today').map((a) => a.d), [1, 1]);
+  // {1, 2, 9}: d 3, v36 69; at 1‰ the minutes get the floor (1) and the variance does not (0).
+  const v = inputs();
+  v.durations.taskWork.value = { a: 1, m: 2, b: 9 };
+  v.rates.specSharePermille.value = 1;
+  assert.deepEqual(firstPair(v, 'classic', 'classic-today').map((a) => [a.d, a.v36]), [[1, 0], [2, 69]]);
+  // An OpenAI build model, so task 1 has cost in both pools. The /2 task 1 is claude 2,407,693 µ$ and openai
+  // 6,193,077 µ$; at 667‰ .spec gets ⌊2,407,693 × 667 ÷ 1000⌋ = 1,605,931 and ⌊6,193,077 × 667 ÷ 1000⌋ = 4,130,782.
+  const oa = inputs();
+  oa.prices['gpt-build'] = { value: { vendor: 'openai', input: 17, cacheWrite: 23, cacheRead: 3, output: 91, cachedInput: 1 }, status: 'published' };
+  oa.policies.push({ id: 'A-oa-build', plan: 'opus', build: 'gpt-build', review: 'opus' });
+  assert.deepEqual(firstPair(oa, 'autopilot-full', 'A-oa-build').map((a) => a.cost),
+    [{ claude: 1605931, openai: 4130782 }, { claude: 801762, openai: 2062295 }]);
+  // A share that is missing reads "not available" in the test view too.
+  const na = inputs();
+  delete na.rates.specSharePermille;
+  const [spec] = firstPair(na, 'classic', 'classic-today');
+  assert.deepEqual([spec.d, spec.v36, spec.cost], ['not available', 'not available', { claude: 'not available', openai: 'not available' }]);
 });
 
 // R3a
