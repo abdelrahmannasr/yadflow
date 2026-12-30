@@ -156,7 +156,7 @@ test('inputs: the worked example\'s calibration and the 9 issues give the worked
 });
 
 // TC-31
-test('inputs: every value input is {value, status, source}; the 8 approved values, 300‰ and 500‰ are provisional', () => {
+test('inputs: every value input is {value, status, source}; the 8 approved values, 300‰, 500‰ and 667‰ are provisional', () => {
   const inputs = I.buildInputs({ goal: { source: NINE, items: nineItems() }, calibration: fixture('calibration.json'),
     limits: { weeklyCapacityMicroUsd: { value: 30000000, status: 'derived', source: 'sampler' }, fiveHourCapacityMicroUsd: { value: 'not available', status: 'not-available', source: 'no readings' } } });
   for (const [at, x] of valueInputs(inputs)) {
@@ -167,10 +167,17 @@ test('inputs: every value input is {value, status, source}; the 8 approved value
   }
   const prov = valueInputs(inputs).filter(([, x]) => x.status === 'provisional').map(([at]) => at).sort();
   assert.deepEqual(prov, ['ceilingPermille', 'durations.agentGateReview', 'durations.agentPrReview', 'durations.ci', 'durations.shapeAuthor',
-    'rates.sameVendorReviewPenaltyPermille', 'rates.sonnetReworkFactor', 'rates.stopPerTask', 'resources.lanesPerRepo', 'tokens.planShare']);
+    'rates.sameVendorReviewPenaltyPermille', 'rates.sonnetReworkFactor', 'rates.specSharePermille', 'rates.stopPerTask', 'resources.lanesPerRepo', 'tokens.planShare']);
   assert.equal(inputs.tokens.planShare.value, 300);
   assert.equal(inputs.rates.sameVendorReviewPenaltyPermille.value, 500);
-  for (const at of ['tokens.planShare', 'rates.sameVendorReviewPenaltyPermille']) assert.match(at.split('.').reduce((o, k) => o[k], inputs).source, /proposal/, at);
+  for (const at of ['tokens.planShare', 'rates.sameVendorReviewPenaltyPermille', 'rates.specSharePermille']) assert.match(at.split('.').reduce((o, k) => o[k], inputs).source, /proposal/, at);
+  // EP-autopilot-run-budgets-S01 R13 (TC-101): the share of a lane's planning task spent on the spec, a proposal of
+  // the architecture (AD21) with no date in its source, so the page's "You approved these on" date stays the owner's.
+  const spec = inputs.rates.specSharePermille;
+  assert.deepEqual(Object.keys(spec).sort(), ['note', 'source', 'status', 'value']);
+  assert.deepEqual([spec.value, spec.status], [667, 'provisional']);
+  assert.match(spec.note, /spec/);
+  assert.doesNotMatch(spec.source, /\d{4}-\d{2}-\d{2}/);
   // The limit shares carry S04's status; the proxies say what they stand in for.
   assert.deepEqual(inputs.resources.weeklyCapacityMicroUsd, { value: 30000000, status: 'derived', source: 'sampler' });
   assert.equal(inputs.resources.fiveHourCapacityMicroUsd.status, 'not-available');
