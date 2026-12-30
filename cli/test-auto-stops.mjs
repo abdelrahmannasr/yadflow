@@ -1364,7 +1364,7 @@ test('preflightLines: it is pure: it reads no file, imports nothing from stops.m
 
 const I = await import('./auto/integrity.mjs');
 const { buildInputs } = await import('./auto/inputs.mjs');
-const { stableStringify } = await import('./auto/model.mjs');
+const { stableStringify, FORMULA_VERSION } = await import('./auto/model.mjs');
 const { closingRecord } = await import('./epic-state.mjs');
 const sha = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -1382,8 +1382,8 @@ const heldLock = (o = {}) => ({ held: true, path: '/clone/.git/yad-autopilot-run
 const integrityFailing = (byRepo) => (root, repos) => repos.map((repo) => ({ repo, facts: {}, why: {}, failed: byRepo[repo] ?? [] }));
 
 // A plan record for GOAL written by hand in the shapes `yad auto plan` and `choose` write: the real buildInputs,
-// a v2 plan that hashes it, and the person's Autopilot choice of its balanced build scenario.
-function recordPlan(root, { formulaVersion = 'autopilot-model/2', epics = [{ id: 'EP-a', repos: ['engine'] }] } = {}) {
+// a plan at the model's formula version that hashes it, and the person's Autopilot choice of its balanced build scenario.
+function recordPlan(root, { formulaVersion = FORMULA_VERSION, epics = [{ id: 'EP-a', repos: ['engine'] }] } = {}) {
   const dir = path.join(root, 'autopilot', GOAL);
   fs.mkdirSync(dir, { recursive: true });
   const goal = {
@@ -1393,7 +1393,8 @@ function recordPlan(root, { formulaVersion = 'autopilot-model/2', epics = [{ id:
   };
   const inputs = stableStringify(buildInputs({ goal }));
   const plan = stableStringify({ formulaVersion, inputsSha: sha(inputs), tracks: { 'autopilot-build': { fastest: 'S-b', cheapest: 'S-b', balanced: 'S-b' } },
-    scenarios: [{ id: 'S-b', timeMin: 90, costMicroUsd: { total: 1_500_000 } }] });
+    scenarios: [{ id: 'S-b', timeMin: 90, workTimeMin: 90, costMicroUsd: { total: 1_500_000 },
+      budgets: { 'EP-a-S01.T1.review': { costMicroUsd: 500_000, timeMin: 30 }, 'EP-a-S01.T2.work': { costMicroUsd: 1_000_000, timeMin: 60 } } }] });
   fs.writeFileSync(path.join(dir, 'inputs.json'), inputs);
   fs.writeFileSync(path.join(dir, 'plan.json'), plan);
   fs.writeFileSync(path.join(dir, 'decision.json'), JSON.stringify({ track: 'autopilot', scope: 'build', scenario: 'S-b', planSha: sha(plan) }));

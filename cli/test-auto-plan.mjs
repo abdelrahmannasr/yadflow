@@ -1270,8 +1270,8 @@ test('CLI: a plan made by an older planner is YAD-AUTO-DECISION on both tracks, 
     assert.equal(JSON.parse(readRec(s, 'plan.json')).formulaVersion, 'autopilot-model/1', 'the plan is left as it is');
     // v2's keys with another version, and a plan with no version.
     fs.writeFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json'), kept);
-    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/3'; });
-    refused('autopilot-model/3');
+    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/9'; });
+    refused('autopilot-model/9');
     editPlan(s, (p) => { delete p.formulaVersion; });
     refused('no formula version');
     assert.equal(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic', '--json']).json().formulaVersion, null);
@@ -1364,7 +1364,7 @@ test('runChoose: the R6 order with step 4 — after the mode, the plan and the i
     // Within 4: the old plan before the inputs that do not match.
     fs.writeFileSync(inputsFile(s), JSON.stringify(JSON.parse(kept)));
     assert.deepEqual([choose({ track: 'classic' }).code, choose({ track: 'classic' }).error], ['YAD-AUTO-DECISION', OLD]);
-    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/2'; });
+    editPlan(s, (p) => { p.formulaVersion = M.FORMULA_VERSION; });
     assert.deepEqual([choose({ track: 'classic' }).code, choose({ track: 'classic' }).error], ['YAD-AUTO-DECISION', EDITED]);
     // 4 before 5: a scenario the plan does not name.
     assert.deepEqual([choose({ track: 'classic', scenario: 'classic/none/k1' }).code, choose({ track: 'classic', scenario: 'classic/none/k1' }).error], ['YAD-AUTO-DECISION', EDITED]);
@@ -1675,7 +1675,7 @@ test('decisionState: R6\'s order when two checks would fail: 1, 2, 3, then 4 and
     assert.match(first(), /older planner/, '4 before 5 and 6');
     s.put('inputs.json', `${readRec(s, 'inputs.json')} `);
     assert.match(first(), /older planner/, '4 before 5');
-    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/2'; });
+    editPlan(s, (p) => { p.formulaVersion = M.FORMULA_VERSION; });
     assert.match(first(), /do not match its plan/, '5 before 6');
     s.reset();
     editPlan(s, (p) => { p.scenarios.find((x) => x.id === s.balanced).timeMin = 'not available'; });
