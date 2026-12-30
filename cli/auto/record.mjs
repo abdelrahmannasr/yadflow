@@ -235,6 +235,8 @@ const RUN_RECORDS = {
     f('findings', whole, 'a whole number'),
     f('actor', actorOk, 'a whole actor block'),
     f('usage', usageOk, 'exactly {costMicroUsd, tokens, read}: whole numbers and a boolean'),
+    // EP-autopilot-run-budgets R15: the review's minutes, counted in the run's time (AD24).
+    f('elapsedMin', whole, 'a whole number'),
   ],
   merge: [
     f('unit', unitIdOk, 'a unit id'),
