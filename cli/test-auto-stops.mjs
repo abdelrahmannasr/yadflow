@@ -893,10 +893,11 @@ test('TC-18: a stop takes rules S1-S12, a unit, a reason word and choices; every
 
 // ---- T04: notices, stops and the usage check --------------------------------------------------------------
 
-// A goal with a plan, its chosen scenario (cost $1.00, 100 min, 5-hour share 400‰) and a run log of steps.
+// A goal with a plan, its chosen scenario (cost $1.00, 100 min of work and finish time, 5-hour share 400‰) and a
+// run log of steps. `over` changes the scenario's fields.
 const SCEN = 'autopilot/balanced/k2';
-function goalWithPlan(T, goalId = 'G-x', steps = []) {
-  const plan = { scenarios: [{ id: SCEN, costMicroUsd: { total: 1_000_000 }, timeMin: 100, limitShare: { fiveHourPermille: 400, weekPermille: 100 } }] };
+function goalWithPlan(T, goalId = 'G-x', steps = [], over = {}) {
+  const plan = { scenarios: [{ id: SCEN, costMicroUsd: { total: 1_000_000 }, timeMin: 100, workTimeMin: 100, limitShare: { fiveHourPermille: 400, weekPermille: 100 }, ...over }] };
   R.writeAutopilotFile(T, `autopilot/${goalId}/plan.json`, JSON.stringify(plan));
   R.writeDecision(T, goalId, { goalId, track: 'autopilot', scenario: SCEN, planSha: 'x' });
   if (steps.length) R.writeAutopilotFile(T, `autopilot/${goalId}/run-log.jsonl`, `${steps.map((x) => JSON.stringify({ type: 'step', ...x })).join('\n')}\n`);
@@ -1054,6 +1055,67 @@ test('TC-06 (F4, R8): after a resume, rules count again; the newest readable cei
     assert.deepEqual(N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...fakes().send }).fired, ['S6', 'W1']);
     assert.match(logOf(T).filter((x) => x.type === 'stop' && x.rule === 'S6').at(-1).trigger, /the new ceiling/);
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
+});
+
+// ---- EP-autopilot-run-budgets-S01 T07: the usage check measures against work time (R17) ------------------
+
+// One check on a fresh goal: a chosen scenario with `over`, and one step of `cost` µ$ and `min` minutes.
+function checkOnce(over, cost, min) {
+  const T = tmp();
+  try {
+    goalWithPlan(T, 'G-x', [{ usage: { costMicroUsd: cost }, elapsedMin: min }], over);
+    const f = fakes();
+    const r = N.checkUsage(T, 'G-x', { readings: [], now: NOW, ...f.send });
+    const log = logOf(T);
+    return { fired: r.fired, warnings: log.filter((x) => x.type === 'warning'), stops: log.filter((x) => x.type === 'stop'), lines: f.lines };
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+}
+
+test('TC-102 (R17): W2 and the time side of S6 compare with the work time; W1 and S6 on cost with the total cost', () => {
+  const scen = { timeMin: 700, workTimeMin: 380, costMicroUsd: { total: 4_200_000 } };
+  assert.deepEqual(checkOnce(scen, 10, 379).fired, [], '379 min: quiet');
+  const at380 = checkOnce(scen, 10, 380);
+  assert.deepEqual(at380.fired, ['W2']);
+  assert.deepEqual(at380.warnings.map((w) => [w.rule, w.measured, w.planned]), [['W2', 380, 380]]);
+  assert.deepEqual(checkOnce(scen, 10, 700).fired, ['W2'], 'no S6 at the finish time');
+  const at760 = checkOnce(scen, 10, 760);
+  assert.deepEqual(at760.fired, ['S6', 'W2']);
+  assert.deepEqual(at760.stops.map((s) => s.trigger), ['time at 2× the plan']);
+  assert.deepEqual(checkOnce(scen, 10, 1400).stops.map((s) => s.trigger), ['time at 2× the plan']);
+  // The cost side is the total cost, as before.
+  assert.deepEqual(checkOnce(scen, 4_199_999, 1).fired, []);
+  const w1 = checkOnce(scen, 4_200_000, 1);
+  assert.deepEqual(w1.fired, ['W1']);
+  assert.deepEqual(w1.warnings.map((w) => [w.rule, w.measured, w.planned]), [['W1', 4_200_000, 4_200_000]]);
+  const s6 = checkOnce(scen, 8_400_000, 1);
+  assert.deepEqual(s6.fired, ['S6', 'W1']);
+  assert.deepEqual(s6.stops.map((s) => s.trigger), ['cost at 2× the plan']);
+  // A finish time under the work time: W2 waits for the work time, so no W2 at 300.
+  assert.deepEqual(checkOnce({ ...scen, timeMin: 300 }, 10, 300).fired, []);
+});
+
+test('TC-02 (R17, this change): a work time that is not a whole number fires W2 and S6, never "not judged"', () => {
+  for (const bad of [4.5, 'not available', undefined]) {
+    const r = checkOnce({ workTimeMin: bad }, 10, 1);
+    assert.deepEqual(r.fired, ['S6', 'W2'], String(bad));
+    assert.deepEqual(r.stops.map((s) => s.trigger), ['the planned time cannot be read'], String(bad));
+    assert.deepEqual(r.warnings.map((w) => [w.rule, w.measured, w.planned]), [['W2', 1, 'not available']], String(bad));
+  }
+  // A finish time that cannot be read does not matter: the work time is what is measured against.
+  assert.deepEqual(checkOnce({ timeMin: 'not available' }, 10, 1).fired, []);
+});
+
+test('TC-106 (R17): the W2 notice reads the work time; the trigger words keep their form', () => {
+  const r = checkOnce({ timeMin: 700, workTimeMin: 380, costMicroUsd: { total: 4_200_000 } }, 10, 385);
+  assert.deepEqual(r.fired, ['W2']);
+  assert.ok(r.lines[0].includes(' · time 385 min of 380 min planned · '), r.lines[0]);
+  assert.equal(N.noticeText({ goalId: 'G-x', ref: 'W2', rule: 'W2', numbers: { measured: 385, planned: 380 } }),
+    'Autopilot warning: W2 time at the plan · goal G-x · time 385 min of 380 min planned · yad auto status G-x');
+  const planned = { costMicroUsd: 4_200_000, timeMin: 380 };
+  const trig = (min, ceiling) => S.usageRules({ measured: { costMicroUsd: 0, timeMin: min }, planned, ceiling }).map((h) => [h.id, h.trigger]);
+  assert.deepEqual(trig(380), [['W2', 'time at 1× the plan']]);
+  assert.deepEqual(trig(760), [['S6', 'time at 2× the plan'], ['W2', 'time at 1× the plan']]);
+  assert.deepEqual(trig(500, { costMicroUsd: 9_000_000, timeMin: 500 }), [['S6', 'time at the new ceiling'], ['W2', 'time at 1× the plan']]);
 });
 
 test('TC-54: a notice holds only ids, rule names, numbers and links; it goes to the terminal, the run log and the desktop', () => {
