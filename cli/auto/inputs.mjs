@@ -6,7 +6,7 @@
 //                   `goal.epics` and `goal.covered`, read from the Product's ledger (EP-autopilot-run-S05 R10);
 //   measured-proxy  measured, but from a nearby measure, which the source names (D12);
 //   derived         worked out from other inputs or the sizing table, which the source names;
-//   provisional     the values the owner approved on 2026-12-12, and two proposals written as provisional;
+//   provisional     the values the owner approved on 2026-12-12, and three proposals written as provisional;
 //   published       the price table and the normal table;
 //   not-available   a figure the calibration does not have. Never a guess: the model then says "not available"
 //                   in every field it feeds (S02 R6).
@@ -22,10 +22,11 @@ import { ITEM_TYPES, PRIORITIES } from '../issues.mjs';
 const CAL = 'autopilot/calibration.json';
 const APPROVED = 'owner-approved provisional value, 2026-12-12';
 const PROPOSAL = 'the EP-autopilot analysis\'s proposal, written as provisional until it can be measured';
+const SPEC_SHARE = 'the EP-autopilot-run-budgets architecture\'s proposal (AD21), written as provisional until it can be measured';
 const READ_ON = '2026-12-12';
 const LEDGER = 'the Product\'s ledger';
 
-// The provisional values: the 8 the owner approved, and the two proposals (contract: `provisional`).
+// The provisional values: the 8 the owner approved, and the three proposals (contract: `provisional`).
 const prov = (value, note, source = APPROVED) => ({ value, status: 'provisional', source, note });
 export const PROVISIONAL = Object.freeze({
   'durations.shapeAuthor': prov({ a: 10, m: 20, b: 60 }, 'agent writes one Shape artifact; session attribution too weak to measure'),
@@ -38,6 +39,7 @@ export const PROVISIONAL = Object.freeze({
   ceilingPermille: prov(2000, 'hard stop at 2× the plan'),
   'tokens.planShare': prov(300, 'share (‰) of a task\'s tokens spent planning (frontier tier); not measurable from the current logs', PROPOSAL),
   'rates.sameVendorReviewPenaltyPermille': prov(500, 'risk added per merge whose reviewer is the same vendor as the builder; no measure exists', PROPOSAL),
+  'rates.specSharePermille': prov(667, 'share (‰) of a lane\'s planning task spent on the spec; no run has measured it', SPEC_SHARE),
 });
 
 // The price table: tenths of a US dollar per million tokens (so µ$ = tokens × price ÷ 10).
@@ -207,6 +209,7 @@ export function buildInputs({ goal, calibration = null, limits = null, proposals
       sonnetReworkFactor: PROVISIONAL['rates.sonnetReworkFactor'],
       stopPerTask: PROVISIONAL['rates.stopPerTask'],
       sameVendorReviewPenaltyPermille: PROVISIONAL['rates.sameVendorReviewPenaltyPermille'],
+      specSharePermille: PROVISIONAL['rates.specSharePermille'],
     },
     tokens: { perTaskPr: perTaskPr(cal), planShare: PROVISIONAL['tokens.planShare'], review: reviewTokens(cal) },
     prices: PRICES,

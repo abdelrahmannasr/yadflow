@@ -371,8 +371,9 @@ test('TC-39: the page draws all 11 regions from the recorded plan', () => {
   assert.equal(p.doc.querySelectorAll('#mirror tbody tr').length, 7);
   assert.equal(p.doc.querySelectorAll('#choose-body .cmd').length, 2);
   assert.match(p.text('choose-body'), reOf(`yad auto choose G-engine-nine --track autopilot --scope build --scenario ${runOf(data.plan).balanced}`));
-  assert.match(p.text('accuracy'), /^The plan is worked out from 29 inputs\./);
-  assert.match(p.text('accuracy'), /Your estimates 10You approved these on 2026-12-12\./);
+  // 30 inputs and 11 estimates: EP-autopilot-run-budgets-S01 R13 adds rates.specSharePermille, a provisional input.
+  assert.match(p.text('accuracy'), /^The plan is worked out from 30 inputs\./);
+  assert.match(p.text('accuracy'), /Your estimates 11You approved these on 2026-12-12\./);
   assert.ok(p.doc.querySelectorAll('#inputs-list details').length >= 5);
   assert.equal(p.$('report-trace').hidden, true);
   assert.match(p.text('foot'), /makes no network calls/);
@@ -610,6 +611,20 @@ test('TC-105: the share of the planning task spent on the spec has its plain nam
   assert.deepEqual(PG.accValue('ceilingPermille', { value: 2000, status: 'provisional' }).main, ['2× plan']);
 });
 
+test('TC-101, TC-105: the inputs panel shows the new input in its "Rates (‰)" group, marked provisional like the other estimates', () => {
+  const p = pageDom(pageData());
+  const rates = p.doc.querySelector('#inputs-list details[data-group="rates"]');
+  assert.equal(rates.querySelector('.grp-title').textContent, 'Rates (‰)');
+  const row = (path) => rates.querySelector(`[data-path="${path}"]`);
+  assert.ok(row('rates.specSharePermille'), 'the new input is in the Rates group');
+  for (const path of ['rates.specSharePermille', 'rates.stopPerTask', 'rates.sameVendorReviewPenaltyPermille']) {
+    assert.equal(row(path).querySelector('.chip').textContent, 'provisional', path);
+    assert.ok(row(path).querySelector('.chip').classList.contains('provisional'), path);
+  }
+  assert.ok(boxOf(p, 'rates.specSharePermille'), 'it can be edited, like the other provisional values');
+  assert.equal(boxOf(p, 'rates.specSharePermille').value, '667');
+});
+
 test('TC-105: the timeline names the spec, tasks and checks kinds in its table and bar tips, never the raw kind', () => {
   // No real plan has these kinds before T08 and T09: three agent activities of the shown scenario are edited to them.
   const data = pageData();
@@ -753,17 +768,19 @@ const MEASURED_LIMITS = { weeklyCapacityMicroUsd: { value: 1_084_210_526, status
 const verdict = (p) => p.doc.querySelector('#accuracy [role="status"]');
 const accGroups = (p) => p.doc.querySelectorAll('#accuracy .acc-group').map((g) => [g.getAttribute('data-group'), g.querySelector('h4').textContent, g.querySelectorAll('li').length, g.querySelector('.acc-fill').textContent]);
 
-test('trust section: the live plan — the source bar counts 4, 4, 2, 10, 9, and its label names every count', () => {
+// The live plan had 29 inputs; today's inputs add rates.specSharePermille (EP-autopilot-run-budgets-S01 R13), a
+// provisional estimate LIVE does not restate: so 30 inputs, and 11 estimates where the live plan had 10.
+test('trust section: the live plan — the source bar counts 4, 4, 2, 11, 9, and its label names every count', () => {
   const p = pageDom(liveData());
-  assert.deepEqual(PG.sourceCounts(p.api.state.inputs), { measured: 4, published: 4, derived: 2, estimate: 10, missing: 9, total: 29 });
+  assert.deepEqual(PG.sourceCounts(p.api.state.inputs), { measured: 4, published: 4, derived: 2, estimate: 11, missing: 9, total: 30 });
   const bar = p.doc.querySelector('#accuracy .acc-bar');
   assert.equal(bar.getAttribute('role'), 'img');
-  assert.equal(bar.getAttribute('aria-label'), '29 inputs: 4 measured, 4 published prices, 2 worked out, 10 your estimates, 9 missing');
+  assert.equal(bar.getAttribute('aria-label'), '30 inputs: 4 measured, 4 published prices, 2 worked out, 11 your estimates, 9 missing');
   assert.deepEqual(bar.children.map((i) => [i.className, i.style.props.get('--n')]),
-    [['acc-s-measured', '4'], ['acc-s-published', '4'], ['acc-s-derived', '2'], ['acc-s-estimate', '10'], ['acc-s-missing', '9']]);
+    [['acc-s-measured', '4'], ['acc-s-published', '4'], ['acc-s-derived', '2'], ['acc-s-estimate', '11'], ['acc-s-missing', '9']]);
   assert.deepEqual(p.doc.querySelectorAll('#accuracy .acc-legend li').map((li) => li.textContent),
-    ['4measured in this project', '4published prices', '2worked out from others', '10your estimates', '9missing']);
-  assert.match(p.text('accuracy'), /^The plan is worked out from 29 inputs\. Here is where each one comes from, and what is still missing\./);
+    ['4measured in this project', '4published prices', '2worked out from others', '11your estimates', '9missing']);
+  assert.match(p.text('accuracy'), /^The plan is worked out from 30 inputs\. Here is where each one comes from, and what is still missing\./);
 });
 
 test('trust section: the live plan — missing inputs grouped by what fills them, each group with its last line', () => {
@@ -778,8 +795,9 @@ test('trust section: the live plan — missing inputs grouped by what fills them
   assert.match(p.doc.querySelector('#accuracy .acc-missing').textContent, /No data yet\. Each one is left out, never guessed and never 0\./);
   // tokens.perTaskPr is missing because no merged PR was read: it is with the merged PRs.
   assert.ok(p.doc.querySelector('#accuracy .acc-group[data-group="prs"] [data-path="tokens.perTaskPr"]'));
-  // The estimates: one date in their sources; the two with no date do not hide it.
-  assert.match(p.doc.querySelector('#accuracy .acc-estimates').textContent, /^Your estimates 10You approved these on 2026-12-12\. Each real run replaces them with a measure\./);
+  // The estimates: one date in their sources; the three with no date (rates.specSharePermille the third, R13) do not
+  // hide it.
+  assert.match(p.doc.querySelector('#accuracy .acc-estimates').textContent, /^Your estimates 11You approved these on 2026-12-12\. Each real run replaces them with a measure\./);
   assert.equal(p.doc.querySelector('#accuracy .acc-known summary').textContent, 'Show the 10 inputs that are measured, published or worked out');
   assert.equal(p.doc.querySelector('#accuracy .acc-known').open, false);
   // The rules: each source word, in order; anything else is Other, its own source its last line.
@@ -798,7 +816,8 @@ test('trust section: the verdict has five states, decided in order', () => {
   const partly = pageDom(pageData());
   assert.equal(verdict(partly).textContent, 'PartlySome numbers rest on missing data.2 inputs have no data. The figures that need them read "not available".');
   const est = pageDom(pageData({ limits: MEASURED_LIMITS }));
-  assert.equal(verdict(est).textContent, 'EstimatesThe plan rests partly on your estimates.10 values are your estimates. Each real run replaces one with a measure.');
+  // 11 estimates: rates.specSharePermille (EP-autopilot-run-budgets-S01 R13) is the eleventh.
+  assert.equal(verdict(est).textContent, 'EstimatesThe plan rests partly on your estimates.11 values are your estimates. Each real run replaces one with a measure.');
   assert.equal(est.doc.querySelector('#accuracy .acc-missing'), null, 'no missing input: no Missing card');
   assert.ok(est.doc.querySelector('#accuracy .acc-cols').classList.contains('one'), 'the Estimates card takes the full width');
   const allKnown = (i) => { for (const [, f] of PG.inputEntries(i)) if (f.status === 'provisional' || f.status === 'proposal') f.status = 'measured'; };
