@@ -1044,7 +1044,7 @@ test('epics: a phase: record whose epic id is not one yadflow can use covers not
 
 const E = await import('./epic-state.mjs');
 const { buildInputs } = await import('./auto/inputs.mjs');
-const { stableStringify } = await import('./auto/model.mjs');
+const { stableStringify, FORMULA_VERSION } = await import('./auto/model.mjs');
 
 const GOAL_ID = 'G-pay';
 // Every file under a folder with a hash of its bytes, so a test can show that nothing was written or changed.
@@ -1086,7 +1086,7 @@ function planRecord(root, epics, { inputs } = {}) {
     covered: ['app#1'],
   };
   fs.writeFileSync(path.join(dir, 'inputs.json'), inputs ?? stableStringify(buildInputs({ goal })));
-  fs.writeFileSync(path.join(dir, 'plan.json'), stableStringify({ formulaVersion: 'autopilot-model/2' }));
+  fs.writeFileSync(path.join(dir, 'plan.json'), stableStringify({ formulaVersion: FORMULA_VERSION }));
 }
 
 test('approvedByPerson: a person\'s solo merge and a local advance pass; an agent, a bot, a merge with no merger, or a step not done do not', () => {
