@@ -213,8 +213,16 @@ function network(inputs, wbs, ready, track, pol, read) {
           ...work, E, cost: { task: { volume: T.perTaskPr, E } } });
       }
       const rev = auto ? sum3(read(D.agentPrReview, ['time'], ZERO3), read(D.ci, ['time'], ZERO3)) : read(D.classicPrWait, ['time'], ZERO3);
+      let review = expectDur(rev, 1000);
+      if (auto) {
+        // R5: the task's CI time is its own activity, `.checks`, after the work and before the review. It is cut out
+        // of the review, which keeps the rest of its duration and variance, so the two add up to the review before.
+        const checks = expectDur(read(D.ci, ['time'], ZERO3), 1000);
+        prev = add({ id: `${tid}.checks`, kind: 'checks', repo: null, agent: true, pred: [prev], ...checks, cost: null });
+        review = { d: review.d - checks.d, v36: review.v36 - checks.v36 };
+      }
       prev = add({ id: `${tid}.review`, kind: auto ? 'agent-review' : 'human-review', repo: null, agent: auto,
-        pred: [prev], ...expectDur(rev, 1000), cost: auto ? { review: T.review } : null, merge: true });
+        pred: [prev], ...review, cost: auto ? { review: T.review } : null, merge: true });
       if (auto) {
         const resp = read(D.ownerStopResponse, ['time'], ZERO3), p = read(R.stopPerTask, ['time', 'owner'], 0);
         const exp = { a: fdiv(resp.a * p, 1000), m: fdiv(resp.m * p, 1000), b: fdiv(resp.b * p, 1000) };
@@ -321,9 +329,15 @@ function schedule(acts, k, lanes, lf) {
       return n < k && r < lanes;
     });
   };
+  // A task's `.checks` is ranked by its review's latest finish, so the two stay together: CI and the review were one
+  // block before AD22 split them, and a waiting `.checks` must not jump ahead of every ready review.
+  // The tie-break uses the review's id too, so no other activity can sort between the two.
+  const pairOf = (id) => (by[id].kind === 'checks' ? id.replace(/\.checks$/, '.review') : id);
+  const rank = (id) => lf[pairOf(id)];
   const left = new Set(acts.map((a) => a.id));
   while (left.size) {
-    const eligible = [...left].filter((id) => by[id].pred.every((p) => p in done)).sort((x, y) => lf[x] - lf[y] || cmpStr(x, y));
+    const eligible = [...left].filter((id) => by[id].pred.every((p) => p in done))
+      .sort((x, y) => rank(x) - rank(y) || cmpStr(pairOf(x), pairOf(y)) || cmpStr(x, y));
     const a = by[eligible[0]];
     const ready = Math.max(0, ...a.pred.map((p) => done[p].f));
     let s = ready;
@@ -446,7 +460,7 @@ export function plan(inputs, calibration = null) {
 // R12: a named scenario's per-activity budgets, one per agent activity, sorted by id (the activities already are).
 // "not available" when its time or total cost is not known. The guard checks the sums against the scenario's total
 // cost and its work time (finish − start over the agents' timeline kinds); on valid inputs it cannot fire.
-const AGENT_KINDS = ['author', 'spec', 'tasks', 'work', 'agent-gate', 'agent-review'];
+const AGENT_KINDS = ['author', 'spec', 'tasks', 'work', 'checks', 'agent-gate', 'agent-review'];
 function budgetsOf(s, acts, times, costOf) {
   if (!Number.isSafeInteger(s.timeMin) || !Number.isSafeInteger(s.costMicroUsd.total)) return NA;
   const budgets = {};
