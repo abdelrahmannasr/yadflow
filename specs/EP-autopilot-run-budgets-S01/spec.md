@@ -142,6 +142,14 @@ contract.
     (`scenarioFault`, called at `plan.mjs:334`, before the track matters). So the new fields are checked on both
     tracks. On a plan the model writes, they are "not available" only when `timeMin` or the cost already is, so no
     classic answer changes in practice. T14 adds one classic case.
+11. **A `.checks` is scheduled by its review's urgency (owner's choice, 2026-12-31).** The scheduler places the ready
+    activity with the earliest latest finish (`lf`) first. A task's `.checks` has an earlier `lf` than the reviews of its wave, so
+    with R5 alone every waiting `.checks` went ahead of every ready review. On the worked example 10 of 42 finish
+    times moved later than T08 (all at k = 2 and k = 4, up to 15 minutes). On other inputs they moved up to about
+    5.5% later, also at k = 1, and some picks moved; cost and work time never moved. Chosen: `schedule` ranks a
+    `.checks` by its review's `lf`, so the pair stays together, as the one review block did. On the worked example
+    every finish time is then T08's. This is a scheduling rule, not a change to the contract. AD22's "4 of 42 on the
+    worked example, all at k = 2" should read "none on the worked example" when the architecture is next edited.
 
 ## Requirements
 
