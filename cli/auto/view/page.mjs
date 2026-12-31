@@ -470,7 +470,7 @@ const ICON = {
 };
 const KIND = {
   author: 'agent writes a Shape artifact', 'agent-gate': 'agent reviews the Shape artifact, CI, merge', 'human-gate': 'you approve the Shape artifact',
-  spec: 'agent writes the spec', tasks: 'agent writes the task list', work: 'agent does the task', checks: 'checks run on the task', 'agent-review': 'agent reviews the task PR, CI, merge', 'human-review': 'you review the task PR',
+  spec: 'agent writes the spec', tasks: 'agent writes the task list', work: 'agent does the task', checks: 'checks run on the task', 'agent-review': 'agent reviews the task PR, merge', 'human-review': 'you review the task PR',
   'owner-stop': 'expected critical stop (your answer)', 'owner-deploy': 'you deploy',
 };
 // The inputs panel's groups: [title, id, the inputs' top-level keys]. Every input with a status is in one.
