@@ -1208,6 +1208,8 @@ test('work time: a duration or the share not available gives workTimeMin and har
     ['durations.ci', (i) => { i.durations.ci.status = 'not-available'; }, isAuto],
     ['durations.taskWork', (i) => { i.durations.taskWork.value = NA; }, () => true],
     ['rates.specSharePermille', (i) => { i.rates.specSharePermille.status = 'not-available'; }, () => true],
+    // not an agent duration, but the scenario's time is not known, so neither is its work time (R7)
+    ['durations.deployWait', (i) => { i.durations.deployWait.status = 'not-available'; }, () => true],
   ];
   for (const [name, change, reads] of cases) {
     const inp = inputs();
@@ -1225,4 +1227,14 @@ test('work time: a duration or the share not available gives workTimeMin and har
     assert.equal(s.workTimeMin, byId(want, s.id).workTimeMin, `ceiling: ${s.id} keeps its work time`);
     assert.equal(s.hardStopAt.timeMin, NA, `ceiling: ${s.id}`);
   }
+});
+
+// TC-99, R8 read through another ceiling: 1500‰ is not a plain doubling, and it rounds down.
+test('work time: the hard stop reads the ceiling and rounds down: 3241 at 1500‰ is 4861 (TC-99)', () => {
+  const inp = inputs();
+  inp.ceilingPermille.value = 1500;
+  const p = plan(inp, { calibrationVersion: 1 });
+  // ⌊3241 × 1500 ÷ 1000⌋ = ⌊4861.5⌋ = 4861
+  assert.deepEqual([byId(p, 'classic/classic-today/k3').workTimeMin, byId(p, 'classic/classic-today/k3').hardStopAt.timeMin], [3241, 4861]);
+  for (const s of p.scenarios) assert.equal(s.hardStopAt.timeMin, Math.floor(s.workTimeMin * 1500 / 1000), s.id);
 });
