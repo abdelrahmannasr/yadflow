@@ -687,7 +687,7 @@ test('TC-105, R19: on the worked example\'s real timeline, every kind reads its 
   const auto = data.plan.scenarios.find((s) => s.id === runOf(data.plan).balanced);
   assert.equal(auto.track, RUN);
   const shown = checkAll(auto);
-  const FORM = { spec: /\.spec$/, tasks: /\.tasks$/, checks: /\.T\d+\.checks$/, 'agent-review': /./ };
+  const FORM = { spec: /\.spec$/, tasks: /\.tasks$/, checks: /\.T\d+\.checks$/, 'agent-review': /\.T\d+\.review$/ };
   for (const [kind, re] of Object.entries(FORM)) {
     const a = shown.find((x) => x.kind === kind);
     assert.ok(a, `the Autopilot track has a ${kind} row`);
