@@ -647,10 +647,65 @@ test('TC-105: the timeline names the spec, tasks and checks kinds in its table a
     // The tip's lines: the id, then the kind's words (the raw kind would follow the id at once).
     assert.ok(tipOf(id).startsWith(`${id}${WORDS[kind]}`), id);
   }
-  // agent-review reads as before (T11 changes it).
-  assert.equal(rowOf(review.id).querySelectorAll('td')[1].textContent, 'agent reviews the task PR, CI, merge');
-  assert.ok(tipOf(review.id).startsWith(`${review.id}agent reviews the task PR, CI, merge`));
+  // agent-review reads as R19 says (T11).
+  assert.equal(rowOf(review.id).querySelectorAll('td')[1].textContent, 'agent reviews the task PR, merge');
+  assert.ok(tipOf(review.id).startsWith(`${review.id}agent reviews the task PR, merge`));
   assert.ok(p.text('tl-table').includes('agent does the task'), 'the other work kinds read as before');
+});
+
+test('TC-105, R19: on the worked example\'s real timeline, every kind reads its words in the table and the bar tips, the ids as they are', () => {
+  // The model emits the .spec, .tasks and .T<k>.checks activities itself: nothing is edited.
+  const data = pageData();
+  const WORDS = {
+    author: 'agent writes a Shape artifact', 'agent-gate': 'agent reviews the Shape artifact, CI, merge', 'human-gate': 'you approve the Shape artifact',
+    spec: 'agent writes the spec', tasks: 'agent writes the task list', work: 'agent does the task', checks: 'checks run on the task',
+    'agent-review': 'agent reviews the task PR, merge', 'human-review': 'you review the task PR',
+    'owner-stop': 'expected critical stop (your answer)', 'owner-deploy': 'you deploy',
+  };
+  const RAW = Object.keys(WORDS);
+  const p = pageDom(data);
+  const rows = () => p.doc.querySelectorAll('#tl-table tbody tr');
+  const rowOf = (id) => rows().find((tr) => tr.querySelector('td').textContent === id);
+  const tipOf = (id) => {
+    p.doc.querySelectorAll('#gantt rect.bar').find((r) => r.getAttribute('data-id') === id).dispatchEvent(ev('mouseenter'));
+    assert.equal(p.$('tip').hidden, false, id);
+    return p.text('tip');
+  };
+  // Every row of the shown timeline: its id as it is, its kind's words, never a raw kind word.
+  const checkAll = (sc) => {
+    const shown = sc.timeline.filter((a) => a.finish > a.start);
+    assert.equal(rows().length, shown.length, sc.id);
+    for (const a of shown) {
+      const cells = rowOf(a.id).querySelectorAll('td');
+      assert.equal(cells[0].textContent, a.id);
+      assert.equal(cells[1].textContent, WORDS[a.kind], a.id);
+      assert.equal(RAW.includes(cells[1].textContent), false, a.id);
+    }
+    return shown;
+  };
+  // The Autopilot track's shown scenario: a row of each new kind, by its id's form, in the table and its bar tip.
+  const auto = data.plan.scenarios.find((s) => s.id === runOf(data.plan).balanced);
+  assert.equal(auto.track, RUN);
+  const shown = checkAll(auto);
+  const FORM = { spec: /\.spec$/, tasks: /\.tasks$/, checks: /\.T\d+\.checks$/, 'agent-review': /./ };
+  for (const [kind, re] of Object.entries(FORM)) {
+    const a = shown.find((x) => x.kind === kind);
+    assert.ok(a, `the Autopilot track has a ${kind} row`);
+    assert.match(a.id, re, kind);
+    assert.equal(rowOf(a.id).querySelectorAll('td')[1].textContent, WORDS[kind], a.id);
+    const tip = tipOf(a.id);
+    assert.ok(tip.startsWith(`${a.id}${WORDS[kind]}`), `${a.id}: ${tip}`);
+  }
+  assert.ok(shown.some((a) => a.kind === 'work') && p.text('tl-table').includes('agent does the task'), 'the work kind reads as before');
+  // The classic track: its review and its other kinds still read their old words.
+  const classic = data.plan.scenarios.find((s) => s.id === data.plan.tracks.classic.balanced);
+  p.doc.querySelectorAll('#scenarios .sc').find((c) => c.getAttribute('data-id') === classic.id).click();
+  const cshown = checkAll(classic);
+  for (const kind of ['human-review', 'author', 'human-gate']) {
+    const a = cshown.find((x) => x.kind === kind);
+    assert.ok(a, `the classic track has a ${kind} row`);
+    assert.ok(tipOf(a.id).startsWith(`${a.id}${WORDS[kind]}`), a.id);
+  }
 });
 
 // ---- EP-autopilot-run-S05 R16 (T13): the page reads autopilot-build only, says the estimate, shows the scope -----
