@@ -83,7 +83,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 312860610,
-        "timeMin": 14340
+        "timeMin": 7470
       },
       "id": "autopilot-build/P1-frontier/k1",
       "limitShare": "not available",
@@ -93,7 +93,8 @@
       "timeMin": 7170,
       "timeP90Min": 9628,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3735
     },
     {
       "agents": 2,
@@ -105,7 +106,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 312860610,
-        "timeMin": 10624
+        "timeMin": 7470
       },
       "id": "autopilot-build/P1-frontier/k2",
       "limitShare": "not available",
@@ -115,7 +116,8 @@
       "timeMin": 5312,
       "timeP90Min": 7770,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3735
     },
     {
       "agents": 3,
@@ -127,7 +129,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 312860610,
-        "timeMin": 9360
+        "timeMin": 7470
       },
       "id": "autopilot-build/P1-frontier/k3",
       "limitShare": "not available",
@@ -137,7 +139,8 @@
       "timeMin": 4680,
       "timeP90Min": 7138,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3735
     },
     {
       "agents": 4,
@@ -149,7 +152,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 312860610,
-        "timeMin": 9124
+        "timeMin": 7470
       },
       "id": "autopilot-build/P1-frontier/k4",
       "limitShare": "not available",
@@ -159,7 +162,8 @@
       "timeMin": 4562,
       "timeP90Min": 7020,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3735
     },
     {
       "agents": 5,
@@ -171,7 +175,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 312860610,
-        "timeMin": 9096
+        "timeMin": 7470
       },
       "id": "autopilot-build/P1-frontier/k5",
       "limitShare": "not available",
@@ -181,7 +185,8 @@
       "timeMin": 4548,
       "timeP90Min": 7006,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3735
     },
     {
       "agents": 6,
@@ -447,7 +452,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 312860610,
-        "timeMin": 9030
+        "timeMin": 7470
       },
       "id": "autopilot-build/P1-frontier/k6",
       "limitShare": "not available",
@@ -1033,7 +1038,8 @@
         }
       ],
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3735
     },
     {
       "agents": 1,
@@ -1045,7 +1051,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 14448
+        "timeMin": 7578
       },
       "id": "autopilot-build/P2-tiered/k1",
       "limitShare": "not available",
@@ -1055,7 +1061,8 @@
       "timeMin": 7224,
       "timeP90Min": 9683,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3789
     },
     {
       "agents": 2,
@@ -1067,7 +1074,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 10676
+        "timeMin": 7578
       },
       "id": "autopilot-build/P2-tiered/k2",
       "limitShare": "not available",
@@ -1077,7 +1084,8 @@
       "timeMin": 5338,
       "timeP90Min": 7797,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3789
     },
     {
       "agents": 3,
@@ -1089,7 +1097,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 9396
+        "timeMin": 7578
       },
       "id": "autopilot-build/P2-tiered/k3",
       "limitShare": "not available",
@@ -1099,7 +1107,8 @@
       "timeMin": 4698,
       "timeP90Min": 7157,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3789
     },
     {
       "agents": 4,
@@ -1111,7 +1120,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 9156
+        "timeMin": 7578
       },
       "id": "autopilot-build/P2-tiered/k4",
       "limitShare": "not available",
@@ -1121,7 +1130,8 @@
       "timeMin": 4578,
       "timeP90Min": 7037,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3789
     },
     {
       "agents": 5,
@@ -1133,7 +1143,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 9132
+        "timeMin": 7578
       },
       "id": "autopilot-build/P2-tiered/k5",
       "limitShare": "not available",
@@ -1143,7 +1153,8 @@
       "timeMin": 4566,
       "timeP90Min": 7025,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3789
     },
     {
       "agents": 6,
@@ -1409,7 +1420,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 9066
+        "timeMin": 7578
       },
       "id": "autopilot-build/P2-tiered/k6",
       "limitShare": "not available",
@@ -1995,7 +2006,8 @@
         }
       ],
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3789
     },
     {
       "agents": 1,
@@ -2007,7 +2019,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 14538
+        "timeMin": 7668
       },
       "id": "autopilot-build/P3-lean/k1",
       "limitShare": "not available",
@@ -2017,7 +2029,8 @@
       "timeMin": 7269,
       "timeP90Min": 9728,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3834
     },
     {
       "agents": 2,
@@ -2029,7 +2042,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 10722
+        "timeMin": 7668
       },
       "id": "autopilot-build/P3-lean/k2",
       "limitShare": "not available",
@@ -2039,7 +2052,8 @@
       "timeMin": 5361,
       "timeP90Min": 7820,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3834
     },
     {
       "agents": 3,
@@ -2051,7 +2065,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 9426
+        "timeMin": 7668
       },
       "id": "autopilot-build/P3-lean/k3",
       "limitShare": "not available",
@@ -2061,7 +2075,8 @@
       "timeMin": 4713,
       "timeP90Min": 7172,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3834
     },
     {
       "agents": 4,
@@ -2073,7 +2088,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 9178
+        "timeMin": 7668
       },
       "id": "autopilot-build/P3-lean/k4",
       "limitShare": "not available",
@@ -2083,7 +2098,8 @@
       "timeMin": 4589,
       "timeP90Min": 7048,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3834
     },
     {
       "agents": 5,
@@ -2095,7 +2111,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 9162
+        "timeMin": 7668
       },
       "id": "autopilot-build/P3-lean/k5",
       "limitShare": "not available",
@@ -2105,7 +2121,8 @@
       "timeMin": 4581,
       "timeP90Min": 7040,
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3834
     },
     {
       "agents": 6,
@@ -2371,7 +2388,7 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 9096
+        "timeMin": 7668
       },
       "id": "autopilot-build/P3-lean/k6",
       "limitShare": "not available",
@@ -2957,7 +2974,8 @@
         }
       ],
       "track": "autopilot-build",
-      "unreviewedMerges": 18
+      "unreviewedMerges": 18,
+      "workTimeMin": 3834
     },
     {
       "agents": 1,
@@ -2968,7 +2986,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 380598578,
-        "timeMin": 14724
+        "timeMin": 7854
       },
       "id": "autopilot-full/P1-frontier/k1",
       "limitShare": "not available",
@@ -2978,7 +2996,8 @@
       "timeMin": 7362,
       "timeP90Min": 9821,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3927
     },
     {
       "agents": 2,
@@ -2989,7 +3008,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 380598578,
-        "timeMin": 10816
+        "timeMin": 7854
       },
       "id": "autopilot-full/P1-frontier/k2",
       "limitShare": "not available",
@@ -2999,7 +3018,8 @@
       "timeMin": 5408,
       "timeP90Min": 7867,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3927
     },
     {
       "agents": 3,
@@ -3010,7 +3030,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 380598578,
-        "timeMin": 9552
+        "timeMin": 7854
       },
       "id": "autopilot-full/P1-frontier/k3",
       "limitShare": "not available",
@@ -3020,7 +3040,8 @@
       "timeMin": 4776,
       "timeP90Min": 7235,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3927
     },
     {
       "agents": 4,
@@ -3031,7 +3052,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 380598578,
-        "timeMin": 9316
+        "timeMin": 7854
       },
       "id": "autopilot-full/P1-frontier/k4",
       "limitShare": "not available",
@@ -3041,7 +3062,8 @@
       "timeMin": 4658,
       "timeP90Min": 7117,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3927
     },
     {
       "agents": 5,
@@ -3052,7 +3074,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 380598578,
-        "timeMin": 9288
+        "timeMin": 7854
       },
       "id": "autopilot-full/P1-frontier/k5",
       "limitShare": "not available",
@@ -3062,7 +3084,8 @@
       "timeMin": 4644,
       "timeP90Min": 7103,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3927
     },
     {
       "agents": 6,
@@ -3359,7 +3382,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 380598578,
-        "timeMin": 9222
+        "timeMin": 7854
       },
       "id": "autopilot-full/P1-frontier/k6",
       "limitShare": "not available",
@@ -4001,7 +4024,8 @@
         }
       ],
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3927
     },
     {
       "agents": 1,
@@ -4012,7 +4036,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 14832
+        "timeMin": 7962
       },
       "id": "autopilot-full/P2-tiered/k1",
       "limitShare": "not available",
@@ -4022,7 +4046,8 @@
       "timeMin": 7416,
       "timeP90Min": 9875,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3981
     },
     {
       "agents": 2,
@@ -4033,7 +4058,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 10868
+        "timeMin": 7962
       },
       "id": "autopilot-full/P2-tiered/k2",
       "limitShare": "not available",
@@ -4043,7 +4068,8 @@
       "timeMin": 5434,
       "timeP90Min": 7893,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3981
     },
     {
       "agents": 3,
@@ -4054,7 +4080,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 9588
+        "timeMin": 7962
       },
       "id": "autopilot-full/P2-tiered/k3",
       "limitShare": "not available",
@@ -4064,7 +4090,8 @@
       "timeMin": 4794,
       "timeP90Min": 7253,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3981
     },
     {
       "agents": 4,
@@ -4075,7 +4102,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 9348
+        "timeMin": 7962
       },
       "id": "autopilot-full/P2-tiered/k4",
       "limitShare": "not available",
@@ -4085,7 +4112,8 @@
       "timeMin": 4674,
       "timeP90Min": 7133,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3981
     },
     {
       "agents": 5,
@@ -4096,7 +4124,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 9324
+        "timeMin": 7962
       },
       "id": "autopilot-full/P2-tiered/k5",
       "limitShare": "not available",
@@ -4106,7 +4134,8 @@
       "timeMin": 4662,
       "timeP90Min": 7121,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3981
     },
     {
       "agents": 6,
@@ -4403,7 +4432,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 9258
+        "timeMin": 7962
       },
       "id": "autopilot-full/P2-tiered/k6",
       "limitShare": "not available",
@@ -5045,7 +5074,8 @@
         }
       ],
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 3981
     },
     {
       "agents": 1,
@@ -5056,7 +5086,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 14922
+        "timeMin": 8052
       },
       "id": "autopilot-full/P3-lean/k1",
       "limitShare": "not available",
@@ -5066,7 +5096,8 @@
       "timeMin": 7461,
       "timeP90Min": 9920,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 4026
     },
     {
       "agents": 2,
@@ -5077,7 +5108,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 10914
+        "timeMin": 8052
       },
       "id": "autopilot-full/P3-lean/k2",
       "limitShare": "not available",
@@ -5087,7 +5118,8 @@
       "timeMin": 5457,
       "timeP90Min": 7916,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 4026
     },
     {
       "agents": 3,
@@ -5098,7 +5130,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 9618
+        "timeMin": 8052
       },
       "id": "autopilot-full/P3-lean/k3",
       "limitShare": "not available",
@@ -5108,7 +5140,8 @@
       "timeMin": 4809,
       "timeP90Min": 7268,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 4026
     },
     {
       "agents": 4,
@@ -5119,7 +5152,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 9370
+        "timeMin": 8052
       },
       "id": "autopilot-full/P3-lean/k4",
       "limitShare": "not available",
@@ -5129,7 +5162,8 @@
       "timeMin": 4685,
       "timeP90Min": 7144,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 4026
     },
     {
       "agents": 5,
@@ -5140,7 +5174,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 9354
+        "timeMin": 8052
       },
       "id": "autopilot-full/P3-lean/k5",
       "limitShare": "not available",
@@ -5150,7 +5184,8 @@
       "timeMin": 4677,
       "timeP90Min": 7136,
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 4026
     },
     {
       "agents": 6,
@@ -5447,7 +5482,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 9288
+        "timeMin": 8052
       },
       "id": "autopilot-full/P3-lean/k6",
       "limitShare": "not available",
@@ -6089,7 +6124,8 @@
         }
       ],
       "track": "autopilot-full",
-      "unreviewedMerges": 22
+      "unreviewedMerges": 22,
+      "workTimeMin": 4026
     },
     {
       "agents": 1,
@@ -6100,7 +6136,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 346936818,
-        "timeMin": 13588
+        "timeMin": 6482
       },
       "id": "classic/classic-today/k1",
       "limitShare": "not available",
@@ -6110,7 +6146,8 @@
       "timeMin": 6794,
       "timeP90Min": 9258,
       "track": "classic",
-      "unreviewedMerges": 0
+      "unreviewedMerges": 0,
+      "workTimeMin": 3241
     },
     {
       "agents": 2,
@@ -6121,7 +6158,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 346936818,
-        "timeMin": 10480
+        "timeMin": 6482
       },
       "id": "classic/classic-today/k2",
       "limitShare": "not available",
@@ -6131,7 +6168,8 @@
       "timeMin": 5240,
       "timeP90Min": 7704,
       "track": "classic",
-      "unreviewedMerges": 0
+      "unreviewedMerges": 0,
+      "workTimeMin": 3241
     },
     {
       "agents": 3,
@@ -6268,7 +6306,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 346936818,
-        "timeMin": 9376
+        "timeMin": 6482
       },
       "id": "classic/classic-today/k3",
       "limitShare": "not available",
@@ -6658,7 +6696,8 @@
         }
       ],
       "track": "classic",
-      "unreviewedMerges": 0
+      "unreviewedMerges": 0,
+      "workTimeMin": 3241
     },
     {
       "agents": 4,
@@ -6669,7 +6708,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 346936818,
-        "timeMin": 9376
+        "timeMin": 6482
       },
       "id": "classic/classic-today/k4",
       "limitShare": "not available",
@@ -6679,7 +6718,8 @@
       "timeMin": 4688,
       "timeP90Min": 7152,
       "track": "classic",
-      "unreviewedMerges": 0
+      "unreviewedMerges": 0,
+      "workTimeMin": 3241
     },
     {
       "agents": 5,
@@ -6690,7 +6730,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 346936818,
-        "timeMin": 9376
+        "timeMin": 6482
       },
       "id": "classic/classic-today/k5",
       "limitShare": "not available",
@@ -6700,7 +6740,8 @@
       "timeMin": 4688,
       "timeP90Min": 7152,
       "track": "classic",
-      "unreviewedMerges": 0
+      "unreviewedMerges": 0,
+      "workTimeMin": 3241
     },
     {
       "agents": 6,
@@ -6711,7 +6752,7 @@
       },
       "hardStopAt": {
         "costMicroUsd": 346936818,
-        "timeMin": 9376
+        "timeMin": 6482
       },
       "id": "classic/classic-today/k6",
       "limitShare": "not available",
@@ -6721,7 +6762,8 @@
       "timeMin": 4688,
       "timeP90Min": 7152,
       "track": "classic",
-      "unreviewedMerges": 0
+      "unreviewedMerges": 0,
+      "workTimeMin": 3241
     }
   ],
   "tracks": {
