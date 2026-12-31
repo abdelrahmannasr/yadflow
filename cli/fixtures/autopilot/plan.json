@@ -149,15 +149,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 312860610,
-        "timeMin": 9142
+        "timeMin": 9124
       },
       "id": "autopilot-build/P1-frontier/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
       "riskScore": 9522,
-      "timeMin": 4571,
-      "timeP90Min": 7029,
+      "timeMin": 4562,
+      "timeP90Min": 7020,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -1067,15 +1067,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 10682
+        "timeMin": 10676
       },
       "id": "autopilot-build/P2-tiered/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
-      "timeMin": 5341,
-      "timeP90Min": 7800,
+      "timeMin": 5338,
+      "timeP90Min": 7797,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -1111,15 +1111,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 9178
+        "timeMin": 9156
       },
       "id": "autopilot-build/P2-tiered/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
-      "timeMin": 4589,
-      "timeP90Min": 7048,
+      "timeMin": 4578,
+      "timeP90Min": 7037,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -2029,15 +2029,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 10726
+        "timeMin": 10722
       },
       "id": "autopilot-build/P3-lean/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
-      "timeMin": 5363,
-      "timeP90Min": 7822,
+      "timeMin": 5361,
+      "timeP90Min": 7820,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -2073,15 +2073,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 9208
+        "timeMin": 9178
       },
       "id": "autopilot-build/P3-lean/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
-      "timeMin": 4604,
-      "timeP90Min": 7063,
+      "timeMin": 4589,
+      "timeP90Min": 7048,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -3031,15 +3031,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 380598578,
-        "timeMin": 9334
+        "timeMin": 9316
       },
       "id": "autopilot-full/P1-frontier/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
       "riskScore": 11522,
-      "timeMin": 4667,
-      "timeP90Min": 7126,
+      "timeMin": 4658,
+      "timeP90Min": 7117,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },
@@ -4033,15 +4033,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 10874
+        "timeMin": 10868
       },
       "id": "autopilot-full/P2-tiered/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
-      "timeMin": 5437,
-      "timeP90Min": 7896,
+      "timeMin": 5434,
+      "timeP90Min": 7893,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },
@@ -4075,15 +4075,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 9370
+        "timeMin": 9348
       },
       "id": "autopilot-full/P2-tiered/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
-      "timeMin": 4685,
-      "timeP90Min": 7144,
+      "timeMin": 4674,
+      "timeP90Min": 7133,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },
@@ -5077,15 +5077,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 10918
+        "timeMin": 10914
       },
       "id": "autopilot-full/P3-lean/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
-      "timeMin": 5459,
-      "timeP90Min": 7918,
+      "timeMin": 5457,
+      "timeP90Min": 7916,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },
@@ -5119,15 +5119,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 9400
+        "timeMin": 9370
       },
       "id": "autopilot-full/P3-lean/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
-      "timeMin": 4700,
-      "timeP90Min": 7159,
+      "timeMin": 4685,
+      "timeP90Min": 7144,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },

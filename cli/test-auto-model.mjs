@@ -1003,11 +1003,19 @@ test('checks: on the Autopilot tracks every task has .checks, the CI time, cut o
   const v2 = JSON.parse(fs.readFileSync(new URL('./fixtures/autopilot/plan-v2.json', import.meta.url), 'utf8'));
   const three = inputs();
   three.sizing.tasksPerStory.value = { a: 3, m: 3, b: 3 }; // 3 tasks, so a task after T2 is checked too
-  for (const [name, inp] of [['worked example', inputs()], ['3 tasks', three]]) {
+  // A CI whose mean is not its middle value ({7, 13, 40}: d ⌊99 ÷ 6⌋ = 16), and a CI of no time (d 0: the review
+  // keeps all of it), so a model that takes `m`, or a 1-minute floor, cannot pass.
+  const skew = inputs();
+  skew.durations.ci.value = { a: 7, m: 13, b: 40 };
+  const none = inputs();
+  none.durations.ci.value = { a: 0, m: 0, b: 0 };
+  for (const [name, inp] of [['worked example', inputs()], ['3 tasks', three], ['ci {7, 13, 40}', skew], ['ci {0, 0, 0}', none]]) {
     const D = inp.durations;
     const ci = expectDur(D.ci.value, 1000); // { a: 5, m: 10, b: 20 }: d ⌊65 ÷ 6⌋ = 10, v36 15² = 225
     const old = expectDur(sum3(D.agentPrReview.value, D.ci.value), 1000); // {15, 30, 65}: d ⌊200 ÷ 6⌋ = 33, v36 50² = 2500
     if (name === 'worked example') assert.deepEqual([ci, old], [{ d: 10, v36: 225 }, { d: 33, v36: 2500 }]);
+    if (name === 'ci {7, 13, 40}') assert.deepEqual(ci, { d: 16, v36: 1089 });
+    if (name === 'ci {0, 0, 0}') assert.deepEqual(ci, { d: 0, v36: 0 });
     const tasks = breakdown(inp).tasksPerStory;
     for (const track of TRACKS) {
       for (const pol of policiesOf(inp, track)) {
@@ -1044,6 +1052,7 @@ test('checks: on the Autopilot tracks every task has .checks, the CI time, cut o
 // TC-98, through the timeline: the order, on every named scenario
 test('checks: on every named Autopilot scenario each task\'s .checks runs after its work and before its review (TC-98)', () => {
   const p = plan(inputs(), { calibrationVersion: 1 });
+  const ciD = expectDur(inputs().durations.ci.value, 1000).d; // 10
   for (const track of TRACKS) {
     for (const s of named(p, track)) {
       const at = Object.fromEntries(s.timeline.map((a) => [a.id, a]));
@@ -1057,8 +1066,8 @@ test('checks: on every named Autopilot scenario each task\'s .checks runs after 
           const work = at[workOf(id, k)], checks = at[`${id}.T${k}.checks`], review = at[`${id}.T${k}.review`];
           assert.equal(checks?.kind, 'checks', `${s.id}: ${id}.T${k}.checks`);
           assert.ok(work.finish <= checks.start && checks.finish <= review.start, `${s.id}: ${id}.T${k}: work, then checks, then the review`);
-          assert.equal(checks.finish - checks.start, 10, `${s.id}: ${id}.T${k}: CI takes 10 minutes`);
-          assert.deepEqual(s.budgets[`${id}.T${k}.checks`], { costMicroUsd: 0, timeMin: 10 }, `${s.id}: ${id}.T${k}: the checks budget`);
+          assert.equal(checks.finish - checks.start, ciD, `${s.id}: ${id}.T${k}: CI takes ${ciD} minutes`);
+          assert.deepEqual(s.budgets[`${id}.T${k}.checks`], { costMicroUsd: 0, timeMin: ciD }, `${s.id}: ${id}.T${k}: the checks budget`);
         }
       }
     }
@@ -1091,13 +1100,21 @@ test('checks: timeP90Min moves only where timeMin moves, against the T08 plan (T
     assert.equal(s.timeP90Min - p90, s.timeMin - tm, `${s.id}: and by as much`);
     if (s.timeMin !== tm) moved.push(`${s.id} ${tm}→${s.timeMin}`);
   }
-  // A task's review is now two activities, `.checks` then the review, and another activity can take the agent between
-  // them, so with 2 and 4 agents some Autopilot schedules fit the work differently. 1, 3, 5 and 6 agents and classic do
-  // not move; nor do the named scenarios (all k6), so no pick and no Pareto set moves (TC-95).
-  assert.deepEqual(moved, [
-    'autopilot-build/P1-frontier/k4 4562→4571', 'autopilot-build/P2-tiered/k2 5338→5341', 'autopilot-build/P2-tiered/k4 4578→4589',
-    'autopilot-build/P3-lean/k2 5361→5363', 'autopilot-build/P3-lean/k4 4589→4604', 'autopilot-full/P1-frontier/k4 4658→4667',
-    'autopilot-full/P2-tiered/k2 5434→5437', 'autopilot-full/P2-tiered/k4 4674→4685', 'autopilot-full/P3-lean/k2 5457→5459',
-    'autopilot-full/P3-lean/k4 4685→4700',
-  ]);
+  // A task's review is now two activities, `.checks` then the review. The scheduler ranks a `.checks` by its review's
+  // latest finish, so the pair stays together and no schedule of the worked example moves: every finish time is T08's.
+  assert.deepEqual(moved, []);
+});
+
+// The pair stays together with 1 agent too. With 2 issues of 2 tasks each, ranking `.checks` by its own latest finish
+// made every k1 Autopilot schedule 5 minutes later than T08 (for example autopilot-build/P1-frontier/k1 4270, not
+// 4265): a waiting `.checks` went ahead of a ready review. Ranked by its review's latest finish, each is T08's value.
+test('checks: a .checks is ranked by its review, so with 1 agent the finish time is T08\'s (TC-98)', () => {
+  const inp = inputs();
+  inp.goal.items = inp.goal.items.slice(0, 2);
+  inp.sizing.tasksPerStory.value = { a: 2, m: 2, b: 2 };
+  const at = Object.fromEntries(plan(inp, { calibrationVersion: 1 }).scenarios.filter((s) => s.agents === 1 && isAuto(s)).map((s) => [s.id, s.timeMin]));
+  assert.deepEqual(at, {
+    'autopilot-build/P1-frontier/k1': 4265, 'autopilot-build/P2-tiered/k1': 4277, 'autopilot-build/P3-lean/k1': 4287,
+    'autopilot-full/P1-frontier/k1': 4361, 'autopilot-full/P2-tiered/k1': 4373, 'autopilot-full/P3-lean/k1': 4383,
+  });
 });

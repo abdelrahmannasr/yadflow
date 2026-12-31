@@ -329,9 +329,12 @@ function schedule(acts, k, lanes, lf) {
       return n < k && r < lanes;
     });
   };
+  // A task's `.checks` is ranked by its review's latest finish, so the two stay together: CI and the review were one
+  // block before AD22 split them, and a waiting `.checks` must not jump ahead of every ready review.
+  const rank = (id) => (by[id].kind === 'checks' ? lf[id.replace(/\.checks$/, '.review')] : lf[id]);
   const left = new Set(acts.map((a) => a.id));
   while (left.size) {
-    const eligible = [...left].filter((id) => by[id].pred.every((p) => p in done)).sort((x, y) => lf[x] - lf[y] || cmpStr(x, y));
+    const eligible = [...left].filter((id) => by[id].pred.every((p) => p in done)).sort((x, y) => rank(x) - rank(y) || cmpStr(x, y));
     const a = by[eligible[0]];
     const ready = Math.max(0, ...a.pred.map((p) => done[p].f));
     let s = ready;
