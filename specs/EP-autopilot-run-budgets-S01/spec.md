@@ -148,7 +148,9 @@ contract.
     times moved later than T08 (all at k = 2 and k = 4, up to 15 minutes). On other inputs they moved up to about
     5.5% later, also at k = 1, and some picks moved; cost and work time never moved. Chosen: `schedule` ranks a
     `.checks` by its review's `lf`, so the pair stays together, as the one review block did. On the worked example
-    every finish time is then T08's. This is a scheduling rule, not a change to the contract. AD22's "4 of 42 on the
+    every finish time is then T08's. Ties between the two go to the review's id, so no other activity sorts between
+    them. On other inputs a finish time can now be earlier than T08's, and a pick can still move in rare cases (2 of
+    1,500 in the review's probe). This is a scheduling rule, not a change to the contract. AD22's "4 of 42 on the
     worked example, all at k = 2" should read "none on the worked example" when the architecture is next edited.
 
 ## Requirements
