@@ -178,7 +178,13 @@ test('not available: each input group feeds only its own fields, as "not availab
     ['durations.taskWork', (i) => { i.durations.taskWork = { value: NA, status: NA }; },
       (s) => [s.timeMin, s.timeP90Min, s.workTimeMin, s.hardStopAt.timeMin], (s) => [s.costMicroUsd.total]],
     ['rates.stopPerTask', (i) => { i.rates.stopPerTask.status = 'not-available'; },
-      (s) => (isAuto(s) ? [s.timeMin, s.ownerActionsPermille] : []), (s) => (s.track === 'classic' ? [s.timeMin, s.ownerActionsPermille] : [s.costMicroUsd.total])],
+      (s) => (isAuto(s) ? [s.timeMin, s.workTimeMin, s.hardStopAt.timeMin, s.ownerActionsPermille] : []),
+      (s) => (s.track === 'classic' ? [s.timeMin, s.workTimeMin, s.ownerActionsPermille] : [s.costMicroUsd.total])],
+    // The owner's answer time is not agent work, but an unknown time makes the work time unknown too (R7), so the
+    // hard stop fails closed. Classic has no critical stops, so it keeps its numbers.
+    ['durations.ownerStopResponse', (i) => { i.durations.ownerStopResponse.status = 'not-available'; },
+      (s) => (isAuto(s) ? [s.timeMin, s.timeP90Min, s.workTimeMin, s.hardStopAt.timeMin] : []),
+      (s) => (s.track === 'classic' ? [s.timeMin, s.workTimeMin, s.hardStopAt.timeMin] : [s.costMicroUsd.total])],
     ['rates.sameVendorReviewPenaltyPermille', (i) => { delete i.rates.sameVendorReviewPenaltyPermille; },
       (s) => (s.policy === 'P1-frontier' ? [s.riskScore] : []), (s) => (s.policy === 'P1-frontier' ? [s.timeMin] : [s.riskScore])],
     ['zTable', (i) => { i.zTable.status = 'not-available'; }, (s) => [s.timeP90Min], (s) => [s.timeMin]],
@@ -1162,7 +1168,7 @@ test('work time: workTimeMin is the agent kinds\' minutes, the same for every k;
         assert.equal(s.workTimeMin, work, `${s.id}: the sum of its agent activities' minutes, whatever k`);
         assert.equal(s.hardStopAt.timeMin, Math.floor(s.workTimeMin * 2000 / 1000), `${s.id}: hard stop = work time × 2000‰`);
         assert.equal(s.hardStopAt.costMicroUsd, Math.floor(s.costMicroUsd.total * 2000 / 1000), `${s.id}: the cost stop is unchanged`);
-        assert.ok(s.timeMin > s.workTimeMin, `${s.id}: timeMin stays the finish time, which also holds the owner's waits`);
+        assert.ok(s.timeMin > s.workTimeMin, `${s.id}: on the worked example timeMin stays above the work time, since its deploy wait alone is 3407 min (not a rule: many agents and a short deploy can finish below it)`);
       }
       // On the named scenario the budgets sum to it (and budgetsOf's own sum check did not throw building the plan).
       const n = namedOf(p, track, pol.id);
