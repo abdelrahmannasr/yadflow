@@ -1118,3 +1118,18 @@ test('checks: a .checks is ranked by its review, so with 1 agent the finish time
     'autopilot-full/P1-frontier/k1': 4361, 'autopilot-full/P2-tiered/k1': 4373, 'autopilot-full/P3-lean/k1': 4383,
   });
 });
+
+// The pair stays together on a tie too: ties go to the review's id, so a story whose id begins with another story's
+// task id cannot get in between (story `A.T1.checks` makes `A.T1.checks.spec`, which sorts between story A's
+// `A.T1.checks` and `A.T1.review`). With the activity's own
+// id as the tie-break, each k2 Autopilot schedule here was 10 minutes later than T08 (4275, not 4265).
+test('checks: a story id that sorts between a .checks and its review does not split the pair (TC-98)', () => {
+  const refs = inputs().goal.items.map((x) => x.ref);
+  const inp = withReady([{ id: 'EP-q', refs, stories: ['A', 'A.T1', 'A.T1.checks', 'A.T1.review'].map((id, j) => ({ id, repo: 'engine', ref: refs[j] })) }], refs);
+  inp.sizing.tasksPerStory.value = { a: 2, m: 2, b: 2 };
+  const at = Object.fromEntries(plan(inp, { calibrationVersion: 1 }).scenarios.filter((s) => s.agents === 2 && isAuto(s)).map((s) => [s.id, s.timeMin]));
+  assert.deepEqual(at, {
+    'autopilot-build/P1-frontier/k2': 4265, 'autopilot-build/P2-tiered/k2': 4277, 'autopilot-build/P3-lean/k2': 4287,
+    'autopilot-full/P1-frontier/k2': 4265, 'autopilot-full/P2-tiered/k2': 4277, 'autopilot-full/P3-lean/k2': 4287,
+  });
+});
