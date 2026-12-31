@@ -130,7 +130,7 @@ function shapeOf(inputs) {
   const per = isNotAvailable(sizing.maxStoriesPerEpic) ? SIZING_V1.maxStoriesPerEpic : raw(sizing.maxStoriesPerEpic);
   if (!wholeAtLeast1(per)) throw new Error('model: sizing.maxStoriesPerEpic must be a whole number of at least 1');
   const t = isNotAvailable(sizing.tasksPerStory) ? SIZING_V1.tasksPerStory : raw(sizing.tasksPerStory);
-  const tasks = Math.max(1, fdiv(t.a + 4 * t.m + t.b, 6));
+  const tasks = Math.max(2, fdiv(t.a + 4 * t.m + t.b, 6)); // at least 2: task 1 is the lane's planning task (R4)
   const epics = ready.map((e) => {
     const lanes = e.stories.slice().sort((x, y) => cmpStr(x.id, y.id) || cmpStr(x.repo, y.repo));
     const many = (id) => lanes.filter((s) => s.id === id).length > 1;
@@ -174,6 +174,12 @@ function network(inputs, wbs, ready, track, pol, read) {
     if (isNotAvailable(all)) return read(all, ['time'], ZERO3);
     return read(raw(all)[kind], ['time'], ZERO3);
   };
+  // R1: the share (per mille) of a lane's planning task spent on the spec. Not available: every time and cost of the
+  // scenario reads "not available"; 500 is used inside the arithmetic only, so the guard below still passes.
+  const specShare = read(R.specSharePermille, ['time', 'claude', 'openai'], 500);
+  if (!Number.isSafeInteger(specShare) || specShare < 1 || specShare > 999) {
+    throw new Error('model: rates.specSharePermille must be a whole number from 1 to 999');
+  }
   const lastShape = {};
   for (const e of build ? [] : epics.filter((x) => !ready.has(x.id))) {
     let prev = null;
@@ -192,8 +198,20 @@ function network(inputs, wbs, ready, track, pol, read) {
     for (let k = 1; k <= s.tasks; k++) {
       const tid = `${s.id}.T${k}`;
       const E = attempts(reworkOf('implement', pol.build) + (k === 1 ? reworkOf('tasks', pol.plan) : 0));
-      prev = add({ id: `${tid}.work`, kind: 'work', repo: s.repo, agent: true, pred: prev ? [prev] : [],
-        ...expectDur(read(D.taskWork, ['time'], ZERO3), E), E, cost: { task: { volume: T.perTaskPr, E } } });
+      const work = expectDur(read(D.taskWork, ['time'], ZERO3), E);
+      if (k === 1) {
+        // R2: task 1 is the lane's planning task, as two activities: `.spec`, then `.tasks` (which alone carries the
+        // attempts). `.spec` takes the share of the duration and variance, at least 1 minute once the task has 2;
+        // `.tasks` the rest, so the two add up to the task. `costing` splits the cost the same way (R3).
+        const d = Math.max(fdiv(work.d * specShare, 1000), work.d >= 2 ? 1 : 0), v36 = fdiv(work.v36 * specShare, 1000);
+        const cost = (part) => ({ task: { volume: T.perTaskPr, E }, split: { part, share: specShare } });
+        prev = add({ id: `${s.id}.spec`, kind: 'spec', repo: s.repo, agent: true, pred: prev ? [prev] : [], d, v36, cost: cost('spec') });
+        prev = add({ id: `${s.id}.tasks`, kind: 'tasks', repo: s.repo, agent: true, pred: [prev],
+          d: work.d - d, v36: work.v36 - v36, E, cost: cost('tasks') });
+      } else {
+        prev = add({ id: `${tid}.work`, kind: 'work', repo: s.repo, agent: true, pred: prev ? [prev] : [],
+          ...work, E, cost: { task: { volume: T.perTaskPr, E } } });
+      }
       const rev = auto ? sum3(read(D.agentPrReview, ['time'], ZERO3), read(D.ci, ['time'], ZERO3)) : read(D.classicPrWait, ['time'], ZERO3);
       prev = add({ id: `${tid}.review`, kind: auto ? 'agent-review' : 'human-review', repo: null, agent: auto,
         pred: [prev], ...expectDur(rev, 1000), cost: auto ? { review: T.review } : null, merge: true });
@@ -238,8 +256,36 @@ function costing(inputs, pol, read) {
       put(pol.build, claudeTokens(part(volume(a.cost.task.volume, pol.build), 1000 - share), price(pol.build)));
     }
     if (a.cost.review) put(pol.review, reviewTokens(volume(a.cost.review, pol.review), price(pol.review)));
+    if (a.cost.split) { // R3: the planning task's cost, worked out whole, then split per pool: `.spec` its share, `.tasks` the rest
+      for (const p of ['claude', 'openai']) {
+        const spec = fdiv(out[p] * a.cost.split.share, 1000);
+        out[p] = a.cost.split.part === 'spec' ? spec : out[p] - spec;
+      }
+    }
     return out;
   };
+}
+
+// R3a, for tests only: the activities of one track and one policy, sorted by id, as the plan works them out (the
+// `.spec` and `.tasks` split included). `plan()` does not call it and the page is not given it. `E` is null when the
+// activity has no attempts; a time or a pool the plan cannot know reads "not available".
+export function activitiesOf(inputs, track, policyId) {
+  if (!TRACKS.includes(track)) throw new Error(`model: no track ${track}`);
+  const list = isAutopilot(track) ? (inputs.policies || []) : [inputs.classicPolicy];
+  const pol = list.find((x) => x && x.id === policyId);
+  if (!pol) throw new Error(`model: no policy ${policyId} on the ${track} track`);
+  const { wbs, ready } = shapeOf(inputs);
+  const na = new Set();
+  const read = reader(na);
+  const acts = network(inputs, wbs, ready, track, pol, read);
+  const costOf = costing(inputs, pol, read);
+  const costs = acts.map(costOf); // every read first, so `na` is whole before any value is read from it
+  const time = (x) => (na.has('time') ? NA : x);
+  return acts.map((a, i) => {
+    const c = costs[i];
+    return { id: a.id, kind: a.kind, repo: a.repo, agent: a.agent, d: time(a.d), v36: time(a.v36), E: a.E ?? null,
+      cost: { claude: na.has('claude') ? NA : c.claude, openai: na.has('openai') ? NA : c.openai }, merge: a.merge === true };
+  });
 }
 
 // ---- 4. The critical path (F2) ----
@@ -400,7 +446,7 @@ export function plan(inputs, calibration = null) {
 // R12: a named scenario's per-activity budgets, one per agent activity, sorted by id (the activities already are).
 // "not available" when its time or total cost is not known. The guard checks the sums against the scenario's total
 // cost and its work time (finish − start over the agents' timeline kinds); on valid inputs it cannot fire.
-const AGENT_KINDS = ['author', 'work', 'agent-gate', 'agent-review'];
+const AGENT_KINDS = ['author', 'spec', 'tasks', 'work', 'agent-gate', 'agent-review'];
 function budgetsOf(s, acts, times, costOf) {
   if (!Number.isSafeInteger(s.timeMin) || !Number.isSafeInteger(s.costMicroUsd.total)) return NA;
   const budgets = {};
