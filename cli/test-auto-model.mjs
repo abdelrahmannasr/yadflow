@@ -299,7 +299,7 @@ test('schema: scenarios and timelines have the contract fields and forms', () =>
   assert.match(p.inputsSha, /^[0-9a-f]{64}$/);
   assert.deepEqual(p.scenarios.map((s) => s.id), p.scenarios.map((s) => s.id).slice().sort());
   const fields = ['agents', 'costMicroUsd', 'hardStopAt', 'id', 'limitShare', 'ownerActionsPermille', 'policy', 'riskScore', 'timeMin', 'timeP90Min', 'track', 'unreviewedMerges'];
-  const kinds = ['author', 'spec', 'tasks', 'work', 'agent-gate', 'agent-review', 'human-gate', 'human-review', 'owner-stop', 'owner-deploy'];
+  const kinds = ['author', 'spec', 'tasks', 'work', 'checks', 'agent-gate', 'agent-review', 'human-gate', 'human-review', 'owner-stop', 'owner-deploy'];
   for (const s of p.scenarios) {
     assert.match(s.id, /^(autopilot-build|autopilot-full|classic)\/[^/]+\/k\d+$/);
     assert.equal(s.id, `${s.track}/${s.policy}/k${s.agents}`);
@@ -327,7 +327,7 @@ test('schema: scenarios and timelines have the contract fields and forms', () =>
         assert.ok(kinds.includes(a.kind), a.kind);
         assert.ok(a.finish >= a.start && a.start >= 0, a.id);
         assert.equal(typeof a.critical, 'boolean');
-        assert.match(a.id, /^(E\d+-S\d+\.(spec|tasks)|E\d+-S\d+\.T\d+\.(work|review|stop)|E\d+\.[a-z-]+|Z\.deploy)$/, a.id);
+        assert.match(a.id, /^(E\d+-S\d+\.(spec|tasks)|E\d+-S\d+\.T\d+\.(work|checks|review|stop)|E\d+\.[a-z-]+|Z\.deploy)$/, a.id);
         assert.doesNotMatch(a.id, /\.T1\.work$/, 'task 1 is the planning task, .spec and .tasks');
       }
     }
@@ -526,8 +526,10 @@ test('ready epics: with two ready epics, autopilot-build has no Shape, holds onl
     tasksPerStory: 2,
   });
   assert.ok(p.scenarios.every((s) => !('estimate' in s)), 'no scenario carries the estimate mark');
-  // task 1 of each lane is its planning task, `.spec` then `.tasks` (sorted after the `.T<k>` ids)
-  const lane = (id) => [`${id}.T1.review`, `${id}.T1.stop`, `${id}.T2.review`, `${id}.T2.stop`, `${id}.T2.work`, `${id}.spec`, `${id}.tasks`];
+  // task 1 of each lane is its planning task, `.spec` then `.tasks` (sorted after the `.T<k>` ids); on the Autopilot
+  // tracks every task has its `.checks` (T09, R5)
+  const lane = (id) => [`${id}.T1.checks`, `${id}.T1.review`, `${id}.T1.stop`, `${id}.T2.checks`, `${id}.T2.review`, `${id}.T2.stop`,
+    `${id}.T2.work`, `${id}.spec`, `${id}.tasks`];
   const want = [...lane('EP-alpha-S01'), ...lane('EP-alpha-S02'), ...lane('EP-beta-S01'), 'Z.deploy'];
   for (const n of ['fastest', 'cheapest', 'balanced']) {
     const b = byId(p, p.tracks['autopilot-build'][n]);
@@ -539,7 +541,7 @@ test('ready epics: with two ready epics, autopilot-build has no Shape, holds onl
     assert.ok(b.timeline.some((a) => a.id.endsWith('.spec') && a.start === 0), `${n}: a story with no Shape before it starts at once`);
     // A ready epic's Shape is done: no track draws it (Owner decision 15). Classic has no owner stops.
     assert.deepEqual(byId(p, p.tracks['autopilot-full'][n]).timeline.map((a) => a.id), want, `autopilot-full ${n}: the same stories, with no Shape`);
-    assert.deepEqual(byId(p, p.tracks.classic[n]).timeline.map((a) => a.id), want.filter((id) => !id.endsWith('.stop')), `classic ${n}: the same stories, with no Shape`);
+    assert.deepEqual(byId(p, p.tracks.classic[n]).timeline.map((a) => a.id), want.filter((id) => !id.endsWith('.stop') && !id.endsWith('.checks')), `classic ${n}: the same stories, with no Shape`);
   }
   assert.equal(byId(p, 'autopilot-build/P1-frontier/k1').unreviewedMerges, 6, 'one merge per task: 3 stories × 2 tasks');
   walk(p, (v, at) => { assert.notEqual(v, null, at); if (typeof v === 'number') assert.ok(Number.isSafeInteger(v), at); });
@@ -572,8 +574,8 @@ test('ready epics: a mixed goal; Build holds only the ready lanes, classic and a
   assert.ok(p.scenarios.every((s) => !('estimate' in s)), 'an epic is ready: Build is not an estimate');
   for (const n of ['fastest', 'cheapest', 'balanced']) {
     const b = byId(p, p.tracks['autopilot-build'][n]);
-    assert.deepEqual(b.timeline.map((a) => a.id), ['EP-alpha-S01.T1.review', 'EP-alpha-S01.T1.stop',
-      'EP-alpha-S01.T2.review', 'EP-alpha-S01.T2.stop', 'EP-alpha-S01.T2.work', 'EP-alpha-S01.spec', 'EP-alpha-S01.tasks', 'Z.deploy'],
+    assert.deepEqual(b.timeline.map((a) => a.id), ['EP-alpha-S01.T1.checks', 'EP-alpha-S01.T1.review', 'EP-alpha-S01.T1.stop',
+      'EP-alpha-S01.T2.checks', 'EP-alpha-S01.T2.review', 'EP-alpha-S01.T2.stop', 'EP-alpha-S01.T2.work', 'EP-alpha-S01.spec', 'EP-alpha-S01.tasks', 'Z.deploy'],
     `${n}: Build leaves out the items that are not covered`);
     for (const t of ['autopilot-full', 'classic']) {
       const s = byId(p, p.tracks[t][n]);
@@ -686,31 +688,33 @@ test('guard: a malformed goal.covered throws', () => {
 });
 
 // ---- R12: per-activity budgets (EP-autopilot-run-S05 T11) ----
-const AGENT_KINDS = ['author', 'spec', 'tasks', 'work', 'agent-gate', 'agent-review'];
+const AGENT_KINDS = ['author', 'spec', 'tasks', 'work', 'checks', 'agent-gate', 'agent-review'];
 const workTime = (s) => s.timeline.filter((a) => AGENT_KINDS.includes(a.kind)).reduce((n, a) => n + a.finish - a.start, 0);
 const codeUnitSorted = (ids) => ids.every((id, i) => i === 0 || ids[i - 1] < id);
 
 // TC-32
 test('budgets: each named scenario has whole-number budgets, sorted by id, summing to its cost and work time (TC-32)', () => {
-  // [track, pick, scenario, timeMin, cost, entries, work time]: typed literals, pinned from a reviewed run (one story of Build balanced, two ready epics: 180 + 175 + 2 × 33 = 421 min, 11,243,444 µ$, × 3 stories)
+  // [track, pick, scenario, timeMin, cost, entries, work time]: typed literals, pinned from a reviewed run (one story of Build balanced, two ready epics: 180 + 175 + 2 × 33 = 421 min, each 33 now checks 10 + review 23, 11,243,444 µ$, × 3 stories)
   // EP-autopilot-run-budgets-S01 T08: task 1's `.work` entry is now two, `.spec` and `.tasks`, so each lane has one
   // entry more (worked example 9 lanes: 36 → 45, 44 → 53, 22 → 31; two ready epics 3 lanes: 12 → 15, 6 → 9). The cost
   // and the work time do not move. Only the classic fastest's finish moves, 4660 → 4688 (the worked-example test above).
+  // T09: on the Autopilot tracks every task gains a `.checks` entry, 2 per lane (worked example 9 lanes: 45 → 63,
+  // 53 → 71; two ready epics 3 lanes: 15 → 21). Its minutes come out of the review, so the work time does not move.
   const goals = [
     ['worked example', inputs(), [
-      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k6', 4515, 156430305, 45, 3735],
-      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k6', 4533, 101190996, 45, 3789],
-      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k6', 4548, 80433360, 45, 3834],
-      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k6', 4611, 190299289, 53, 3927],
-      ['autopilot-full', 'balanced', 'autopilot-full/P2-tiered/k6', 4629, 133529900, 53, 3981],
-      ['autopilot-full', 'cheapest', 'autopilot-full/P3-lean/k6', 4644, 97367852, 53, 4026],
+      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k6', 4515, 156430305, 63, 3735],
+      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k6', 4533, 101190996, 63, 3789],
+      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k6', 4548, 80433360, 63, 3834],
+      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k6', 4611, 190299289, 71, 3927],
+      ['autopilot-full', 'balanced', 'autopilot-full/P2-tiered/k6', 4629, 133529900, 71, 3981],
+      ['autopilot-full', 'cheapest', 'autopilot-full/P3-lean/k6', 4644, 97367852, 71, 4026],
       ['classic', 'fastest', 'classic/classic-today/k3', 4688, 173468409, 31, 3241],
     ]],
     ['two ready epics', withReady(TWO_READY, NINE), [
-      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k3', 3878, 52143435, 15, 1245],
-      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k3', 3884, 33730332, 15, 1263],
-      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k3', 3889, 26811120, 15, 1278],
-      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k3', 3878, 52143435, 15, 1245],
+      ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k3', 3878, 52143435, 21, 1245],
+      ['autopilot-build', 'balanced', 'autopilot-build/P2-tiered/k3', 3884, 33730332, 21, 1263],
+      ['autopilot-build', 'cheapest', 'autopilot-build/P3-lean/k3', 3889, 26811120, 21, 1278],
+      ['autopilot-full', 'fastest', 'autopilot-full/P1-frontier/k3', 3878, 52143435, 21, 1245],
       ['classic', 'fastest', 'classic/classic-today/k3', 4048, 47553195, 9, 1047],
     ]],
   ];
@@ -746,7 +750,9 @@ test('budgets: each named scenario has whole-number budgets, sorted by id, summi
   assert.equal(b['EP-alpha-S01.T1.work'], undefined, 'task 1 is the planning task');
   assert.deepEqual(b['EP-alpha-S01.spec'], { costMicroUsd: 3539629, timeMin: 120 });
   assert.deepEqual(b['EP-alpha-S01.tasks'], { costMicroUsd: 1767162, timeMin: 60 });
-  assert.deepEqual(b['EP-alpha-S01.T1.review'], { costMicroUsd: 382520, timeMin: 33 });
+  // T09: the review's 33 minutes (CI 10 and the review 23) are two entries: `.checks` 10 min at no cost, the review 23.
+  assert.deepEqual(b['EP-alpha-S01.T1.checks'], { costMicroUsd: 0, timeMin: 10 });
+  assert.deepEqual(b['EP-alpha-S01.T1.review'], { costMicroUsd: 382520, timeMin: 23 });
   assert.equal(b['EP-alpha-S01.T1.stop'], undefined, 'the owner\'s stop is not an agent activity');
 });
 
@@ -985,4 +991,113 @@ test('the share input: the fixture holds 667, provisional; 0 and 1000 throw; mis
     for (const t of TRACKS) assert.equal(Object.keys(p.tracks[t]).sort().join(), 'balanced,cheapest,fastest,pareto', `${name}: ${t}`);
     walk(p, (v, at) => assert.ok(v !== null && !Number.isNaN(v), `${name}: ${at}`));
   }
+});
+
+// ---- EP-autopilot-run-budgets-S01 T09: the checks activity (R5, R6 for `checks`) ----
+// The /2 review's d and v36 are worked out here from the inputs: expectDur(agentPrReview + ci, 1000).
+const sum3 = (x, y) => ({ a: x.a + y.a, m: x.m + y.m, b: x.b + y.b });
+const workOf = (lane, k) => (k === 1 ? `${lane}.tasks` : `${lane}.T${k}.work`); // task 1's work is its `.tasks`
+
+// TC-98, through activitiesOf: the checks' fields, and the review keeps the rest
+test('checks: on the Autopilot tracks every task has .checks, the CI time, cut out of its review; classic has none (TC-98)', () => {
+  const v2 = JSON.parse(fs.readFileSync(new URL('./fixtures/autopilot/plan-v2.json', import.meta.url), 'utf8'));
+  const three = inputs();
+  three.sizing.tasksPerStory.value = { a: 3, m: 3, b: 3 }; // 3 tasks, so a task after T2 is checked too
+  for (const [name, inp] of [['worked example', inputs()], ['3 tasks', three]]) {
+    const D = inp.durations;
+    const ci = expectDur(D.ci.value, 1000); // { a: 5, m: 10, b: 20 }: d ⌊65 ÷ 6⌋ = 10, v36 15² = 225
+    const old = expectDur(sum3(D.agentPrReview.value, D.ci.value), 1000); // {15, 30, 65}: d ⌊200 ÷ 6⌋ = 33, v36 50² = 2500
+    if (name === 'worked example') assert.deepEqual([ci, old], [{ d: 10, v36: 225 }, { d: 33, v36: 2500 }]);
+    const tasks = breakdown(inp).tasksPerStory;
+    for (const track of TRACKS) {
+      for (const pol of policiesOf(inp, track)) {
+        const acts = activitiesOf(inp, track, pol.id);
+        const by = Object.fromEntries(acts.map((a) => [a.id, a]));
+        if (track === 'classic') {
+          assert.deepEqual(acts.filter((a) => a.kind === 'checks' || a.id.endsWith('.checks')), [], `${name} classic: no checks`);
+          continue;
+        }
+        const then = name === 'worked example' ? namedOf(v2, track, pol.id).budgets : null;
+        let n = 0;
+        for (const lane of breakdown(inp).epics.flatMap((e) => e.stories)) {
+          for (let k = 1; k <= tasks; k++) {
+            const at = `${name} ${track}/${pol.id} ${lane.id}.T${k}`;
+            const checks = by[`${lane.id}.T${k}.checks`], review = by[`${lane.id}.T${k}.review`];
+            assert.ok(checks && review, at);
+            n++;
+            assert.deepEqual(
+              { kind: checks.kind, repo: checks.repo, agent: checks.agent, d: checks.d, v36: checks.v36, E: checks.E, cost: checks.cost, merge: checks.merge },
+              { kind: 'checks', repo: null, agent: true, d: ci.d, v36: ci.v36, E: null, cost: { claude: 0, openai: 0 }, merge: false }, at);
+            // the review keeps the rest of the /2 review, and its merge
+            assert.deepEqual([review.d + checks.d, review.v36 + checks.v36], [old.d, old.v36], `${at}: checks + review = the /2 review`);
+            assert.equal(review.kind, 'agent-review', at);
+            assert.equal(review.merge, true, `${at}: the review merges`);
+            if (then) assert.equal(checks.d + review.d, then[`${lane.id}.T${k}.review`].timeMin, `${at}: the /2 golden's review minutes`);
+          }
+        }
+        assert.equal(acts.filter((a) => a.kind === 'checks').length, n, `${name} ${track}/${pol.id}: one checks per task, no other`);
+      }
+    }
+  }
+});
+
+// TC-98, through the timeline: the order, on every named scenario
+test('checks: on every named Autopilot scenario each task\'s .checks runs after its work and before its review (TC-98)', () => {
+  const p = plan(inputs(), { calibrationVersion: 1 });
+  for (const track of TRACKS) {
+    for (const s of named(p, track)) {
+      const at = Object.fromEntries(s.timeline.map((a) => [a.id, a]));
+      if (!isAuto(s)) {
+        assert.ok(s.timeline.every((a) => a.kind !== 'checks'), `${s.id}: classic has no checks`);
+        assert.ok(!Object.keys(s.budgets).some((id) => id.endsWith('.checks')), `${s.id}: and no checks budget`);
+        continue;
+      }
+      for (const { id, tasks } of lanesOf(p)) {
+        for (let k = 1; k <= tasks; k++) {
+          const work = at[workOf(id, k)], checks = at[`${id}.T${k}.checks`], review = at[`${id}.T${k}.review`];
+          assert.equal(checks?.kind, 'checks', `${s.id}: ${id}.T${k}.checks`);
+          assert.ok(work.finish <= checks.start && checks.finish <= review.start, `${s.id}: ${id}.T${k}: work, then checks, then the review`);
+          assert.equal(checks.finish - checks.start, 10, `${s.id}: ${id}.T${k}: CI takes 10 minutes`);
+          assert.deepEqual(s.budgets[`${id}.T${k}.checks`], { costMicroUsd: 0, timeMin: 10 }, `${s.id}: ${id}.T${k}: the checks budget`);
+        }
+      }
+    }
+  }
+});
+
+// TC-98: the p90 moves only where the finish time moves. The T08 plan (the golden before this task) is pinned here
+// by its finish times, k1 to k6 per track and policy; its p90 margin (timeP90Min − timeMin) was /2's on every
+// scenario (TC-95 held on it), so its p90 is its finish time plus /2's margin.
+test('checks: timeP90Min moves only where timeMin moves, against the T08 plan (TC-98)', () => {
+  const T08 = {
+    'autopilot-build/P1-frontier': [7170, 5312, 4680, 4562, 4548, 4515],
+    'autopilot-build/P2-tiered': [7224, 5338, 4698, 4578, 4566, 4533],
+    'autopilot-build/P3-lean': [7269, 5361, 4713, 4589, 4581, 4548],
+    'autopilot-full/P1-frontier': [7362, 5408, 4776, 4658, 4644, 4611],
+    'autopilot-full/P2-tiered': [7416, 5434, 4794, 4674, 4662, 4629],
+    'autopilot-full/P3-lean': [7461, 5457, 4809, 4685, 4677, 4644],
+    'classic/classic-today': [6794, 5240, 4688, 4688, 4688, 4688],
+  };
+  const v2 = JSON.parse(fs.readFileSync(new URL('./fixtures/autopilot/plan-v2.json', import.meta.url), 'utf8'));
+  const p = plan(inputs(), { calibrationVersion: 1 });
+  assert.equal(p.scenarios.length, 42);
+  const moved = [];
+  for (const s of p.scenarios) {
+    const o = v2.scenarios.find((x) => x.id === s.id);
+    const margin = o.timeP90Min - o.timeMin;
+    const tm = T08[`${s.track}/${s.policy}`][s.agents - 1], p90 = tm + margin;
+    assert.equal(s.timeP90Min - s.timeMin, margin, `${s.id}: the p90 margin is unchanged`);
+    assert.equal(s.timeP90Min === p90, s.timeMin === tm, `${s.id}: the p90 moves only where the finish time moves`);
+    assert.equal(s.timeP90Min - p90, s.timeMin - tm, `${s.id}: and by as much`);
+    if (s.timeMin !== tm) moved.push(`${s.id} ${tm}→${s.timeMin}`);
+  }
+  // A task's review is now two activities, `.checks` then the review, and another activity can take the agent between
+  // them, so with 2 and 4 agents some Autopilot schedules fit the work differently. 1, 3, 5 and 6 agents and classic do
+  // not move; nor do the named scenarios (all k6), so no pick and no Pareto set moves (TC-95).
+  assert.deepEqual(moved, [
+    'autopilot-build/P1-frontier/k4 4562→4571', 'autopilot-build/P2-tiered/k2 5338→5341', 'autopilot-build/P2-tiered/k4 4578→4589',
+    'autopilot-build/P3-lean/k2 5361→5363', 'autopilot-build/P3-lean/k4 4589→4604', 'autopilot-full/P1-frontier/k4 4658→4667',
+    'autopilot-full/P2-tiered/k2 5434→5437', 'autopilot-full/P2-tiered/k4 4674→4685', 'autopilot-full/P3-lean/k2 5457→5459',
+    'autopilot-full/P3-lean/k4 4685→4700',
+  ]);
 });

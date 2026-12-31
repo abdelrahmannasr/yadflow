@@ -149,15 +149,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 312860610,
-        "timeMin": 9124
+        "timeMin": 9142
       },
       "id": "autopilot-build/P1-frontier/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
       "riskScore": 9522,
-      "timeMin": 4562,
-      "timeP90Min": 7020,
+      "timeMin": 4571,
+      "timeP90Min": 7029,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -186,13 +186,21 @@
     {
       "agents": 6,
       "budgets": {
+        "E1-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S1.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S1.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S1.T2.work": {
           "costMicroUsd": 7825405,
@@ -206,13 +214,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E1-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S2.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S2.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S2.T2.work": {
           "costMicroUsd": 7825405,
@@ -226,13 +242,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E1-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S3.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S3.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S3.T2.work": {
           "costMicroUsd": 7825405,
@@ -246,13 +270,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E1-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S4.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S4.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S4.T2.work": {
           "costMicroUsd": 7825405,
@@ -266,13 +298,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E1-S5.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S5.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S5.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S5.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S5.T2.work": {
           "costMicroUsd": 7825405,
@@ -286,13 +326,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E2-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S1.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S1.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S1.T2.work": {
           "costMicroUsd": 7825405,
@@ -306,13 +354,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E2-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S2.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S2.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S2.T2.work": {
           "costMicroUsd": 7825405,
@@ -326,13 +382,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E2-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S3.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S3.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S3.T2.work": {
           "costMicroUsd": 7825405,
@@ -346,13 +410,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E2-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S4.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S4.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S4.T2.work": {
           "costMicroUsd": 7825405,
@@ -387,10 +459,17 @@
       "timeline": [
         {
           "critical": true,
+          "finish": 423,
+          "id": "E1-S1.T1.checks",
+          "kind": "checks",
+          "start": 413
+        },
+        {
+          "critical": true,
           "finish": 446,
           "id": "E1-S1.T1.review",
           "kind": "agent-review",
-          "start": 413
+          "start": 423
         },
         {
           "critical": true,
@@ -401,10 +480,17 @@
         },
         {
           "critical": true,
+          "finish": 713,
+          "id": "E1-S1.T2.checks",
+          "kind": "checks",
+          "start": 703
+        },
+        {
+          "critical": true,
           "finish": 736,
           "id": "E1-S1.T2.review",
           "kind": "agent-review",
-          "start": 703
+          "start": 713
         },
         {
           "critical": true,
@@ -436,10 +522,17 @@
         },
         {
           "critical": true,
+          "finish": 423,
+          "id": "E1-S2.T1.checks",
+          "kind": "checks",
+          "start": 413
+        },
+        {
+          "critical": true,
           "finish": 446,
           "id": "E1-S2.T1.review",
           "kind": "agent-review",
-          "start": 413
+          "start": 423
         },
         {
           "critical": true,
@@ -450,10 +543,17 @@
         },
         {
           "critical": true,
+          "finish": 713,
+          "id": "E1-S2.T2.checks",
+          "kind": "checks",
+          "start": 703
+        },
+        {
+          "critical": true,
           "finish": 736,
           "id": "E1-S2.T2.review",
           "kind": "agent-review",
-          "start": 703
+          "start": 713
         },
         {
           "critical": true,
@@ -485,10 +585,17 @@
         },
         {
           "critical": true,
+          "finish": 423,
+          "id": "E1-S3.T1.checks",
+          "kind": "checks",
+          "start": 413
+        },
+        {
+          "critical": true,
           "finish": 446,
           "id": "E1-S3.T1.review",
           "kind": "agent-review",
-          "start": 413
+          "start": 423
         },
         {
           "critical": true,
@@ -499,10 +606,17 @@
         },
         {
           "critical": true,
+          "finish": 713,
+          "id": "E1-S3.T2.checks",
+          "kind": "checks",
+          "start": 703
+        },
+        {
+          "critical": true,
           "finish": 736,
           "id": "E1-S3.T2.review",
           "kind": "agent-review",
-          "start": 703
+          "start": 713
         },
         {
           "critical": true,
@@ -534,10 +648,17 @@
         },
         {
           "critical": true,
+          "finish": 482,
+          "id": "E1-S4.T1.checks",
+          "kind": "checks",
+          "start": 472
+        },
+        {
+          "critical": true,
           "finish": 505,
           "id": "E1-S4.T1.review",
           "kind": "agent-review",
-          "start": 472
+          "start": 482
         },
         {
           "critical": true,
@@ -548,10 +669,17 @@
         },
         {
           "critical": true,
+          "finish": 885,
+          "id": "E1-S4.T2.checks",
+          "kind": "checks",
+          "start": 875
+        },
+        {
+          "critical": true,
           "finish": 908,
           "id": "E1-S4.T2.review",
           "kind": "agent-review",
-          "start": 875
+          "start": 885
         },
         {
           "critical": true,
@@ -583,10 +711,17 @@
         },
         {
           "critical": true,
+          "finish": 482,
+          "id": "E1-S5.T1.checks",
+          "kind": "checks",
+          "start": 472
+        },
+        {
+          "critical": true,
           "finish": 505,
           "id": "E1-S5.T1.review",
           "kind": "agent-review",
-          "start": 472
+          "start": 482
         },
         {
           "critical": true,
@@ -597,10 +732,17 @@
         },
         {
           "critical": true,
+          "finish": 885,
+          "id": "E1-S5.T2.checks",
+          "kind": "checks",
+          "start": 875
+        },
+        {
+          "critical": true,
           "finish": 908,
           "id": "E1-S5.T2.review",
           "kind": "agent-review",
-          "start": 875
+          "start": 885
         },
         {
           "critical": true,
@@ -632,10 +774,17 @@
         },
         {
           "critical": true,
+          "finish": 482,
+          "id": "E2-S1.T1.checks",
+          "kind": "checks",
+          "start": 472
+        },
+        {
+          "critical": true,
           "finish": 505,
           "id": "E2-S1.T1.review",
           "kind": "agent-review",
-          "start": 472
+          "start": 482
         },
         {
           "critical": true,
@@ -646,10 +795,17 @@
         },
         {
           "critical": true,
+          "finish": 885,
+          "id": "E2-S1.T2.checks",
+          "kind": "checks",
+          "start": 875
+        },
+        {
+          "critical": true,
           "finish": 908,
           "id": "E2-S1.T2.review",
           "kind": "agent-review",
-          "start": 875
+          "start": 885
         },
         {
           "critical": true,
@@ -681,10 +837,17 @@
         },
         {
           "critical": true,
+          "finish": 541,
+          "id": "E2-S2.T1.checks",
+          "kind": "checks",
+          "start": 531
+        },
+        {
+          "critical": true,
           "finish": 564,
           "id": "E2-S2.T1.review",
           "kind": "agent-review",
-          "start": 531
+          "start": 541
         },
         {
           "critical": true,
@@ -695,10 +858,17 @@
         },
         {
           "critical": true,
+          "finish": 1057,
+          "id": "E2-S2.T2.checks",
+          "kind": "checks",
+          "start": 1047
+        },
+        {
+          "critical": true,
           "finish": 1080,
           "id": "E2-S2.T2.review",
           "kind": "agent-review",
-          "start": 1047
+          "start": 1057
         },
         {
           "critical": true,
@@ -730,10 +900,17 @@
         },
         {
           "critical": true,
+          "finish": 541,
+          "id": "E2-S3.T1.checks",
+          "kind": "checks",
+          "start": 531
+        },
+        {
+          "critical": true,
           "finish": 564,
           "id": "E2-S3.T1.review",
           "kind": "agent-review",
-          "start": 531
+          "start": 541
         },
         {
           "critical": true,
@@ -744,10 +921,17 @@
         },
         {
           "critical": true,
+          "finish": 1057,
+          "id": "E2-S3.T2.checks",
+          "kind": "checks",
+          "start": 1047
+        },
+        {
+          "critical": true,
           "finish": 1080,
           "id": "E2-S3.T2.review",
           "kind": "agent-review",
-          "start": 1047
+          "start": 1057
         },
         {
           "critical": true,
@@ -779,10 +963,17 @@
         },
         {
           "critical": true,
+          "finish": 541,
+          "id": "E2-S4.T1.checks",
+          "kind": "checks",
+          "start": 531
+        },
+        {
+          "critical": true,
           "finish": 564,
           "id": "E2-S4.T1.review",
           "kind": "agent-review",
-          "start": 531
+          "start": 541
         },
         {
           "critical": true,
@@ -793,10 +984,17 @@
         },
         {
           "critical": true,
+          "finish": 1057,
+          "id": "E2-S4.T2.checks",
+          "kind": "checks",
+          "start": 1047
+        },
+        {
+          "critical": true,
           "finish": 1080,
           "id": "E2-S4.T2.review",
           "kind": "agent-review",
-          "start": 1047
+          "start": 1057
         },
         {
           "critical": true,
@@ -869,15 +1067,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 10676
+        "timeMin": 10682
       },
       "id": "autopilot-build/P2-tiered/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
-      "timeMin": 5338,
-      "timeP90Min": 7797,
+      "timeMin": 5341,
+      "timeP90Min": 7800,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -913,15 +1111,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 202381992,
-        "timeMin": 9156
+        "timeMin": 9178
       },
       "id": "autopilot-build/P2-tiered/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
-      "timeMin": 4578,
-      "timeP90Min": 7037,
+      "timeMin": 4589,
+      "timeP90Min": 7048,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -950,13 +1148,21 @@
     {
       "agents": 6,
       "budgets": {
+        "E1-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S1.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S1.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S1.T2.work": {
           "costMicroUsd": 5171613,
@@ -970,13 +1176,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E1-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S2.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S2.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S2.T2.work": {
           "costMicroUsd": 5171613,
@@ -990,13 +1204,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E1-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S3.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S3.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S3.T2.work": {
           "costMicroUsd": 5171613,
@@ -1010,13 +1232,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E1-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S4.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S4.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S4.T2.work": {
           "costMicroUsd": 5171613,
@@ -1030,13 +1260,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E1-S5.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S5.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S5.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S5.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S5.T2.work": {
           "costMicroUsd": 5171613,
@@ -1050,13 +1288,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E2-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S1.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S1.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S1.T2.work": {
           "costMicroUsd": 5171613,
@@ -1070,13 +1316,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E2-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S2.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S2.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S2.T2.work": {
           "costMicroUsd": 5171613,
@@ -1090,13 +1344,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E2-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S3.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S3.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S3.T2.work": {
           "costMicroUsd": 5171613,
@@ -1110,13 +1372,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E2-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S4.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S4.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S4.T2.work": {
           "costMicroUsd": 5171613,
@@ -1151,10 +1421,17 @@
       "timeline": [
         {
           "critical": true,
+          "finish": 430,
+          "id": "E1-S1.T1.checks",
+          "kind": "checks",
+          "start": 420
+        },
+        {
+          "critical": true,
           "finish": 453,
           "id": "E1-S1.T1.review",
           "kind": "agent-review",
-          "start": 420
+          "start": 430
         },
         {
           "critical": true,
@@ -1165,10 +1442,17 @@
         },
         {
           "critical": true,
+          "finish": 725,
+          "id": "E1-S1.T2.checks",
+          "kind": "checks",
+          "start": 715
+        },
+        {
+          "critical": true,
           "finish": 748,
           "id": "E1-S1.T2.review",
           "kind": "agent-review",
-          "start": 715
+          "start": 725
         },
         {
           "critical": true,
@@ -1200,10 +1484,17 @@
         },
         {
           "critical": true,
+          "finish": 430,
+          "id": "E1-S2.T1.checks",
+          "kind": "checks",
+          "start": 420
+        },
+        {
+          "critical": true,
           "finish": 453,
           "id": "E1-S2.T1.review",
           "kind": "agent-review",
-          "start": 420
+          "start": 430
         },
         {
           "critical": true,
@@ -1214,10 +1505,17 @@
         },
         {
           "critical": true,
+          "finish": 725,
+          "id": "E1-S2.T2.checks",
+          "kind": "checks",
+          "start": 715
+        },
+        {
+          "critical": true,
           "finish": 748,
           "id": "E1-S2.T2.review",
           "kind": "agent-review",
-          "start": 715
+          "start": 725
         },
         {
           "critical": true,
@@ -1249,10 +1547,17 @@
         },
         {
           "critical": true,
+          "finish": 430,
+          "id": "E1-S3.T1.checks",
+          "kind": "checks",
+          "start": 420
+        },
+        {
+          "critical": true,
           "finish": 453,
           "id": "E1-S3.T1.review",
           "kind": "agent-review",
-          "start": 420
+          "start": 430
         },
         {
           "critical": true,
@@ -1263,10 +1568,17 @@
         },
         {
           "critical": true,
+          "finish": 725,
+          "id": "E1-S3.T2.checks",
+          "kind": "checks",
+          "start": 715
+        },
+        {
+          "critical": true,
           "finish": 748,
           "id": "E1-S3.T2.review",
           "kind": "agent-review",
-          "start": 715
+          "start": 725
         },
         {
           "critical": true,
@@ -1298,10 +1610,17 @@
         },
         {
           "critical": true,
+          "finish": 490,
+          "id": "E1-S4.T1.checks",
+          "kind": "checks",
+          "start": 480
+        },
+        {
+          "critical": true,
           "finish": 513,
           "id": "E1-S4.T1.review",
           "kind": "agent-review",
-          "start": 480
+          "start": 490
         },
         {
           "critical": true,
@@ -1312,10 +1631,17 @@
         },
         {
           "critical": true,
+          "finish": 900,
+          "id": "E1-S4.T2.checks",
+          "kind": "checks",
+          "start": 890
+        },
+        {
+          "critical": true,
           "finish": 923,
           "id": "E1-S4.T2.review",
           "kind": "agent-review",
-          "start": 890
+          "start": 900
         },
         {
           "critical": true,
@@ -1347,10 +1673,17 @@
         },
         {
           "critical": true,
+          "finish": 490,
+          "id": "E1-S5.T1.checks",
+          "kind": "checks",
+          "start": 480
+        },
+        {
+          "critical": true,
           "finish": 513,
           "id": "E1-S5.T1.review",
           "kind": "agent-review",
-          "start": 480
+          "start": 490
         },
         {
           "critical": true,
@@ -1361,10 +1694,17 @@
         },
         {
           "critical": true,
+          "finish": 900,
+          "id": "E1-S5.T2.checks",
+          "kind": "checks",
+          "start": 890
+        },
+        {
+          "critical": true,
           "finish": 923,
           "id": "E1-S5.T2.review",
           "kind": "agent-review",
-          "start": 890
+          "start": 900
         },
         {
           "critical": true,
@@ -1396,10 +1736,17 @@
         },
         {
           "critical": true,
+          "finish": 490,
+          "id": "E2-S1.T1.checks",
+          "kind": "checks",
+          "start": 480
+        },
+        {
+          "critical": true,
           "finish": 513,
           "id": "E2-S1.T1.review",
           "kind": "agent-review",
-          "start": 480
+          "start": 490
         },
         {
           "critical": true,
@@ -1410,10 +1757,17 @@
         },
         {
           "critical": true,
+          "finish": 900,
+          "id": "E2-S1.T2.checks",
+          "kind": "checks",
+          "start": 890
+        },
+        {
+          "critical": true,
           "finish": 923,
           "id": "E2-S1.T2.review",
           "kind": "agent-review",
-          "start": 890
+          "start": 900
         },
         {
           "critical": true,
@@ -1445,10 +1799,17 @@
         },
         {
           "critical": true,
+          "finish": 550,
+          "id": "E2-S2.T1.checks",
+          "kind": "checks",
+          "start": 540
+        },
+        {
+          "critical": true,
           "finish": 573,
           "id": "E2-S2.T1.review",
           "kind": "agent-review",
-          "start": 540
+          "start": 550
         },
         {
           "critical": true,
@@ -1459,10 +1820,17 @@
         },
         {
           "critical": true,
+          "finish": 1075,
+          "id": "E2-S2.T2.checks",
+          "kind": "checks",
+          "start": 1065
+        },
+        {
+          "critical": true,
           "finish": 1098,
           "id": "E2-S2.T2.review",
           "kind": "agent-review",
-          "start": 1065
+          "start": 1075
         },
         {
           "critical": true,
@@ -1494,10 +1862,17 @@
         },
         {
           "critical": true,
+          "finish": 550,
+          "id": "E2-S3.T1.checks",
+          "kind": "checks",
+          "start": 540
+        },
+        {
+          "critical": true,
           "finish": 573,
           "id": "E2-S3.T1.review",
           "kind": "agent-review",
-          "start": 540
+          "start": 550
         },
         {
           "critical": true,
@@ -1508,10 +1883,17 @@
         },
         {
           "critical": true,
+          "finish": 1075,
+          "id": "E2-S3.T2.checks",
+          "kind": "checks",
+          "start": 1065
+        },
+        {
+          "critical": true,
           "finish": 1098,
           "id": "E2-S3.T2.review",
           "kind": "agent-review",
-          "start": 1065
+          "start": 1075
         },
         {
           "critical": true,
@@ -1543,10 +1925,17 @@
         },
         {
           "critical": true,
+          "finish": 550,
+          "id": "E2-S4.T1.checks",
+          "kind": "checks",
+          "start": 540
+        },
+        {
+          "critical": true,
           "finish": 573,
           "id": "E2-S4.T1.review",
           "kind": "agent-review",
-          "start": 540
+          "start": 550
         },
         {
           "critical": true,
@@ -1557,10 +1946,17 @@
         },
         {
           "critical": true,
+          "finish": 1075,
+          "id": "E2-S4.T2.checks",
+          "kind": "checks",
+          "start": 1065
+        },
+        {
+          "critical": true,
           "finish": 1098,
           "id": "E2-S4.T2.review",
           "kind": "agent-review",
-          "start": 1065
+          "start": 1075
         },
         {
           "critical": true,
@@ -1633,15 +2029,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 10722
+        "timeMin": 10726
       },
       "id": "autopilot-build/P3-lean/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
-      "timeMin": 5361,
-      "timeP90Min": 7820,
+      "timeMin": 5363,
+      "timeP90Min": 7822,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -1677,15 +2073,15 @@
       "estimate": true,
       "hardStopAt": {
         "costMicroUsd": 160866720,
-        "timeMin": 9178
+        "timeMin": 9208
       },
       "id": "autopilot-build/P3-lean/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
-      "timeMin": 4589,
-      "timeP90Min": 7048,
+      "timeMin": 4604,
+      "timeP90Min": 7063,
       "track": "autopilot-build",
       "unreviewedMerges": 18
     },
@@ -1714,13 +2110,21 @@
     {
       "agents": 6,
       "budgets": {
+        "E1-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S1.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S1.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S1.T2.work": {
           "costMicroUsd": 3978166,
@@ -1734,13 +2138,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E1-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S2.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S2.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S2.T2.work": {
           "costMicroUsd": 3978166,
@@ -1754,13 +2166,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E1-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S3.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S3.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S3.T2.work": {
           "costMicroUsd": 3978166,
@@ -1774,13 +2194,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E1-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S4.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S4.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S4.T2.work": {
           "costMicroUsd": 3978166,
@@ -1794,13 +2222,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E1-S5.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S5.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S5.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S5.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S5.T2.work": {
           "costMicroUsd": 3978166,
@@ -1814,13 +2250,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E2-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S1.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S1.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S1.T2.work": {
           "costMicroUsd": 3978166,
@@ -1834,13 +2278,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E2-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S2.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S2.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S2.T2.work": {
           "costMicroUsd": 3978166,
@@ -1854,13 +2306,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E2-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S3.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S3.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S3.T2.work": {
           "costMicroUsd": 3978166,
@@ -1874,13 +2334,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E2-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S4.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S4.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S4.T2.work": {
           "costMicroUsd": 3978166,
@@ -1915,10 +2383,17 @@
       "timeline": [
         {
           "critical": true,
+          "finish": 441,
+          "id": "E1-S1.T1.checks",
+          "kind": "checks",
+          "start": 431
+        },
+        {
+          "critical": true,
           "finish": 464,
           "id": "E1-S1.T1.review",
           "kind": "agent-review",
-          "start": 431
+          "start": 441
         },
         {
           "critical": true,
@@ -1929,10 +2404,17 @@
         },
         {
           "critical": true,
+          "finish": 740,
+          "id": "E1-S1.T2.checks",
+          "kind": "checks",
+          "start": 730
+        },
+        {
+          "critical": true,
           "finish": 763,
           "id": "E1-S1.T2.review",
           "kind": "agent-review",
-          "start": 730
+          "start": 740
         },
         {
           "critical": true,
@@ -1964,10 +2446,17 @@
         },
         {
           "critical": true,
+          "finish": 441,
+          "id": "E1-S2.T1.checks",
+          "kind": "checks",
+          "start": 431
+        },
+        {
+          "critical": true,
           "finish": 464,
           "id": "E1-S2.T1.review",
           "kind": "agent-review",
-          "start": 431
+          "start": 441
         },
         {
           "critical": true,
@@ -1978,10 +2467,17 @@
         },
         {
           "critical": true,
+          "finish": 740,
+          "id": "E1-S2.T2.checks",
+          "kind": "checks",
+          "start": 730
+        },
+        {
+          "critical": true,
           "finish": 763,
           "id": "E1-S2.T2.review",
           "kind": "agent-review",
-          "start": 730
+          "start": 740
         },
         {
           "critical": true,
@@ -2013,10 +2509,17 @@
         },
         {
           "critical": true,
+          "finish": 441,
+          "id": "E1-S3.T1.checks",
+          "kind": "checks",
+          "start": 431
+        },
+        {
+          "critical": true,
           "finish": 464,
           "id": "E1-S3.T1.review",
           "kind": "agent-review",
-          "start": 431
+          "start": 441
         },
         {
           "critical": true,
@@ -2027,10 +2530,17 @@
         },
         {
           "critical": true,
+          "finish": 740,
+          "id": "E1-S3.T2.checks",
+          "kind": "checks",
+          "start": 730
+        },
+        {
+          "critical": true,
           "finish": 763,
           "id": "E1-S3.T2.review",
           "kind": "agent-review",
-          "start": 730
+          "start": 740
         },
         {
           "critical": true,
@@ -2062,10 +2572,17 @@
         },
         {
           "critical": true,
+          "finish": 503,
+          "id": "E1-S4.T1.checks",
+          "kind": "checks",
+          "start": 493
+        },
+        {
+          "critical": true,
           "finish": 526,
           "id": "E1-S4.T1.review",
           "kind": "agent-review",
-          "start": 493
+          "start": 503
         },
         {
           "critical": true,
@@ -2076,10 +2593,17 @@
         },
         {
           "critical": true,
+          "finish": 915,
+          "id": "E1-S4.T2.checks",
+          "kind": "checks",
+          "start": 905
+        },
+        {
+          "critical": true,
           "finish": 938,
           "id": "E1-S4.T2.review",
           "kind": "agent-review",
-          "start": 905
+          "start": 915
         },
         {
           "critical": true,
@@ -2111,10 +2635,17 @@
         },
         {
           "critical": true,
+          "finish": 503,
+          "id": "E1-S5.T1.checks",
+          "kind": "checks",
+          "start": 493
+        },
+        {
+          "critical": true,
           "finish": 526,
           "id": "E1-S5.T1.review",
           "kind": "agent-review",
-          "start": 493
+          "start": 503
         },
         {
           "critical": true,
@@ -2125,10 +2656,17 @@
         },
         {
           "critical": true,
+          "finish": 915,
+          "id": "E1-S5.T2.checks",
+          "kind": "checks",
+          "start": 905
+        },
+        {
+          "critical": true,
           "finish": 938,
           "id": "E1-S5.T2.review",
           "kind": "agent-review",
-          "start": 905
+          "start": 915
         },
         {
           "critical": true,
@@ -2160,10 +2698,17 @@
         },
         {
           "critical": true,
+          "finish": 503,
+          "id": "E2-S1.T1.checks",
+          "kind": "checks",
+          "start": 493
+        },
+        {
+          "critical": true,
           "finish": 526,
           "id": "E2-S1.T1.review",
           "kind": "agent-review",
-          "start": 493
+          "start": 503
         },
         {
           "critical": true,
@@ -2174,10 +2719,17 @@
         },
         {
           "critical": true,
+          "finish": 915,
+          "id": "E2-S1.T2.checks",
+          "kind": "checks",
+          "start": 905
+        },
+        {
+          "critical": true,
           "finish": 938,
           "id": "E2-S1.T2.review",
           "kind": "agent-review",
-          "start": 905
+          "start": 915
         },
         {
           "critical": true,
@@ -2209,10 +2761,17 @@
         },
         {
           "critical": true,
+          "finish": 565,
+          "id": "E2-S2.T1.checks",
+          "kind": "checks",
+          "start": 555
+        },
+        {
+          "critical": true,
           "finish": 588,
           "id": "E2-S2.T1.review",
           "kind": "agent-review",
-          "start": 555
+          "start": 565
         },
         {
           "critical": true,
@@ -2223,10 +2782,17 @@
         },
         {
           "critical": true,
+          "finish": 1090,
+          "id": "E2-S2.T2.checks",
+          "kind": "checks",
+          "start": 1080
+        },
+        {
+          "critical": true,
           "finish": 1113,
           "id": "E2-S2.T2.review",
           "kind": "agent-review",
-          "start": 1080
+          "start": 1090
         },
         {
           "critical": true,
@@ -2258,10 +2824,17 @@
         },
         {
           "critical": true,
+          "finish": 565,
+          "id": "E2-S3.T1.checks",
+          "kind": "checks",
+          "start": 555
+        },
+        {
+          "critical": true,
           "finish": 588,
           "id": "E2-S3.T1.review",
           "kind": "agent-review",
-          "start": 555
+          "start": 565
         },
         {
           "critical": true,
@@ -2272,10 +2845,17 @@
         },
         {
           "critical": true,
+          "finish": 1090,
+          "id": "E2-S3.T2.checks",
+          "kind": "checks",
+          "start": 1080
+        },
+        {
+          "critical": true,
           "finish": 1113,
           "id": "E2-S3.T2.review",
           "kind": "agent-review",
-          "start": 1080
+          "start": 1090
         },
         {
           "critical": true,
@@ -2307,10 +2887,17 @@
         },
         {
           "critical": true,
+          "finish": 565,
+          "id": "E2-S4.T1.checks",
+          "kind": "checks",
+          "start": 555
+        },
+        {
+          "critical": true,
           "finish": 588,
           "id": "E2-S4.T1.review",
           "kind": "agent-review",
-          "start": 555
+          "start": 565
         },
         {
           "critical": true,
@@ -2321,10 +2908,17 @@
         },
         {
           "critical": true,
+          "finish": 1090,
+          "id": "E2-S4.T2.checks",
+          "kind": "checks",
+          "start": 1080
+        },
+        {
+          "critical": true,
           "finish": 1113,
           "id": "E2-S4.T2.review",
           "kind": "agent-review",
-          "start": 1080
+          "start": 1090
         },
         {
           "critical": true,
@@ -2437,15 +3031,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 380598578,
-        "timeMin": 9316
+        "timeMin": 9334
       },
       "id": "autopilot-full/P1-frontier/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P1-frontier",
       "riskScore": 11522,
-      "timeMin": 4658,
-      "timeP90Min": 7117,
+      "timeMin": 4667,
+      "timeP90Min": 7126,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },
@@ -2473,13 +3067,21 @@
     {
       "agents": 6,
       "budgets": {
+        "E1-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S1.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S1.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S1.T2.work": {
           "costMicroUsd": 7825405,
@@ -2493,13 +3095,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E1-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S2.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S2.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S2.T2.work": {
           "costMicroUsd": 7825405,
@@ -2513,13 +3123,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E1-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S3.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S3.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S3.T2.work": {
           "costMicroUsd": 7825405,
@@ -2533,13 +3151,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E1-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S4.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S4.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S4.T2.work": {
           "costMicroUsd": 7825405,
@@ -2553,13 +3179,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E1-S5.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S5.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S5.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S5.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S5.T2.work": {
           "costMicroUsd": 7825405,
@@ -2589,13 +3223,21 @@
           "costMicroUsd": 765040,
           "timeMin": 23
         },
+        "E2-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S1.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S1.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S1.T2.work": {
           "costMicroUsd": 7825405,
@@ -2609,13 +3251,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E2-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S2.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S2.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S2.T2.work": {
           "costMicroUsd": 7825405,
@@ -2629,13 +3279,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E2-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S3.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S3.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S3.T2.work": {
           "costMicroUsd": 7825405,
@@ -2649,13 +3307,21 @@
           "costMicroUsd": 2672545,
           "timeMin": 59
         },
+        "E2-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S4.T1.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S4.T2.review": {
           "costMicroUsd": 765040,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S4.T2.work": {
           "costMicroUsd": 7825405,
@@ -2705,10 +3371,17 @@
       "timeline": [
         {
           "critical": true,
+          "finish": 519,
+          "id": "E1-S1.T1.checks",
+          "kind": "checks",
+          "start": 509
+        },
+        {
+          "critical": true,
           "finish": 542,
           "id": "E1-S1.T1.review",
           "kind": "agent-review",
-          "start": 509
+          "start": 519
         },
         {
           "critical": true,
@@ -2719,10 +3392,17 @@
         },
         {
           "critical": true,
+          "finish": 809,
+          "id": "E1-S1.T2.checks",
+          "kind": "checks",
+          "start": 799
+        },
+        {
+          "critical": true,
           "finish": 832,
           "id": "E1-S1.T2.review",
           "kind": "agent-review",
-          "start": 799
+          "start": 809
         },
         {
           "critical": true,
@@ -2754,10 +3434,17 @@
         },
         {
           "critical": true,
+          "finish": 519,
+          "id": "E1-S2.T1.checks",
+          "kind": "checks",
+          "start": 509
+        },
+        {
+          "critical": true,
           "finish": 542,
           "id": "E1-S2.T1.review",
           "kind": "agent-review",
-          "start": 509
+          "start": 519
         },
         {
           "critical": true,
@@ -2768,10 +3455,17 @@
         },
         {
           "critical": true,
+          "finish": 809,
+          "id": "E1-S2.T2.checks",
+          "kind": "checks",
+          "start": 799
+        },
+        {
+          "critical": true,
           "finish": 832,
           "id": "E1-S2.T2.review",
           "kind": "agent-review",
-          "start": 799
+          "start": 809
         },
         {
           "critical": true,
@@ -2803,10 +3497,17 @@
         },
         {
           "critical": true,
+          "finish": 519,
+          "id": "E1-S3.T1.checks",
+          "kind": "checks",
+          "start": 509
+        },
+        {
+          "critical": true,
           "finish": 542,
           "id": "E1-S3.T1.review",
           "kind": "agent-review",
-          "start": 509
+          "start": 519
         },
         {
           "critical": true,
@@ -2817,10 +3518,17 @@
         },
         {
           "critical": true,
+          "finish": 809,
+          "id": "E1-S3.T2.checks",
+          "kind": "checks",
+          "start": 799
+        },
+        {
+          "critical": true,
           "finish": 832,
           "id": "E1-S3.T2.review",
           "kind": "agent-review",
-          "start": 799
+          "start": 809
         },
         {
           "critical": true,
@@ -2852,10 +3560,17 @@
         },
         {
           "critical": true,
+          "finish": 578,
+          "id": "E1-S4.T1.checks",
+          "kind": "checks",
+          "start": 568
+        },
+        {
+          "critical": true,
           "finish": 601,
           "id": "E1-S4.T1.review",
           "kind": "agent-review",
-          "start": 568
+          "start": 578
         },
         {
           "critical": true,
@@ -2866,10 +3581,17 @@
         },
         {
           "critical": true,
+          "finish": 981,
+          "id": "E1-S4.T2.checks",
+          "kind": "checks",
+          "start": 971
+        },
+        {
+          "critical": true,
           "finish": 1004,
           "id": "E1-S4.T2.review",
           "kind": "agent-review",
-          "start": 971
+          "start": 981
         },
         {
           "critical": true,
@@ -2901,10 +3623,17 @@
         },
         {
           "critical": true,
+          "finish": 578,
+          "id": "E1-S5.T1.checks",
+          "kind": "checks",
+          "start": 568
+        },
+        {
+          "critical": true,
           "finish": 601,
           "id": "E1-S5.T1.review",
           "kind": "agent-review",
-          "start": 568
+          "start": 578
         },
         {
           "critical": true,
@@ -2915,10 +3644,17 @@
         },
         {
           "critical": true,
+          "finish": 981,
+          "id": "E1-S5.T2.checks",
+          "kind": "checks",
+          "start": 971
+        },
+        {
+          "critical": true,
           "finish": 1004,
           "id": "E1-S5.T2.review",
           "kind": "agent-review",
-          "start": 971
+          "start": 981
         },
         {
           "critical": true,
@@ -2978,10 +3714,17 @@
         },
         {
           "critical": true,
+          "finish": 578,
+          "id": "E2-S1.T1.checks",
+          "kind": "checks",
+          "start": 568
+        },
+        {
+          "critical": true,
           "finish": 601,
           "id": "E2-S1.T1.review",
           "kind": "agent-review",
-          "start": 568
+          "start": 578
         },
         {
           "critical": true,
@@ -2992,10 +3735,17 @@
         },
         {
           "critical": true,
+          "finish": 981,
+          "id": "E2-S1.T2.checks",
+          "kind": "checks",
+          "start": 971
+        },
+        {
+          "critical": true,
           "finish": 1004,
           "id": "E2-S1.T2.review",
           "kind": "agent-review",
-          "start": 971
+          "start": 981
         },
         {
           "critical": true,
@@ -3027,10 +3777,17 @@
         },
         {
           "critical": true,
+          "finish": 637,
+          "id": "E2-S2.T1.checks",
+          "kind": "checks",
+          "start": 627
+        },
+        {
+          "critical": true,
           "finish": 660,
           "id": "E2-S2.T1.review",
           "kind": "agent-review",
-          "start": 627
+          "start": 637
         },
         {
           "critical": true,
@@ -3041,10 +3798,17 @@
         },
         {
           "critical": true,
+          "finish": 1153,
+          "id": "E2-S2.T2.checks",
+          "kind": "checks",
+          "start": 1143
+        },
+        {
+          "critical": true,
           "finish": 1176,
           "id": "E2-S2.T2.review",
           "kind": "agent-review",
-          "start": 1143
+          "start": 1153
         },
         {
           "critical": true,
@@ -3076,10 +3840,17 @@
         },
         {
           "critical": true,
+          "finish": 637,
+          "id": "E2-S3.T1.checks",
+          "kind": "checks",
+          "start": 627
+        },
+        {
+          "critical": true,
           "finish": 660,
           "id": "E2-S3.T1.review",
           "kind": "agent-review",
-          "start": 627
+          "start": 637
         },
         {
           "critical": true,
@@ -3090,10 +3861,17 @@
         },
         {
           "critical": true,
+          "finish": 1153,
+          "id": "E2-S3.T2.checks",
+          "kind": "checks",
+          "start": 1143
+        },
+        {
+          "critical": true,
           "finish": 1176,
           "id": "E2-S3.T2.review",
           "kind": "agent-review",
-          "start": 1143
+          "start": 1153
         },
         {
           "critical": true,
@@ -3125,10 +3903,17 @@
         },
         {
           "critical": true,
+          "finish": 637,
+          "id": "E2-S4.T1.checks",
+          "kind": "checks",
+          "start": 627
+        },
+        {
+          "critical": true,
           "finish": 660,
           "id": "E2-S4.T1.review",
           "kind": "agent-review",
-          "start": 627
+          "start": 637
         },
         {
           "critical": true,
@@ -3139,10 +3924,17 @@
         },
         {
           "critical": true,
+          "finish": 1153,
+          "id": "E2-S4.T2.checks",
+          "kind": "checks",
+          "start": 1143
+        },
+        {
+          "critical": true,
           "finish": 1176,
           "id": "E2-S4.T2.review",
           "kind": "agent-review",
-          "start": 1143
+          "start": 1153
         },
         {
           "critical": true,
@@ -3241,15 +4033,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 10868
+        "timeMin": 10874
       },
       "id": "autopilot-full/P2-tiered/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
-      "timeMin": 5434,
-      "timeP90Min": 7893,
+      "timeMin": 5437,
+      "timeP90Min": 7896,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },
@@ -3283,15 +4075,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 267059800,
-        "timeMin": 9348
+        "timeMin": 9370
       },
       "id": "autopilot-full/P2-tiered/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P2-tiered",
       "riskScore": 837,
-      "timeMin": 4674,
-      "timeP90Min": 7133,
+      "timeMin": 4685,
+      "timeP90Min": 7144,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },
@@ -3319,13 +4111,21 @@
     {
       "agents": 6,
       "budgets": {
+        "E1-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S1.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S1.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S1.T2.work": {
           "costMicroUsd": 5171613,
@@ -3339,13 +4139,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E1-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S2.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S2.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S2.T2.work": {
           "costMicroUsd": 5171613,
@@ -3359,13 +4167,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E1-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S3.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S3.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S3.T2.work": {
           "costMicroUsd": 5171613,
@@ -3379,13 +4195,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E1-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S4.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S4.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S4.T2.work": {
           "costMicroUsd": 5171613,
@@ -3399,13 +4223,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E1-S5.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S5.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S5.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S5.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S5.T2.work": {
           "costMicroUsd": 5171613,
@@ -3435,13 +4267,21 @@
           "costMicroUsd": 382520,
           "timeMin": 23
         },
+        "E2-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S1.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S1.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S1.T2.work": {
           "costMicroUsd": 5171613,
@@ -3455,13 +4295,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E2-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S2.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S2.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S2.T2.work": {
           "costMicroUsd": 5171613,
@@ -3475,13 +4323,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E2-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S3.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S3.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S3.T2.work": {
           "costMicroUsd": 5171613,
@@ -3495,13 +4351,21 @@
           "costMicroUsd": 1767162,
           "timeMin": 60
         },
+        "E2-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S4.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S4.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S4.T2.work": {
           "costMicroUsd": 5171613,
@@ -3551,10 +4415,17 @@
       "timeline": [
         {
           "critical": true,
+          "finish": 526,
+          "id": "E1-S1.T1.checks",
+          "kind": "checks",
+          "start": 516
+        },
+        {
+          "critical": true,
           "finish": 549,
           "id": "E1-S1.T1.review",
           "kind": "agent-review",
-          "start": 516
+          "start": 526
         },
         {
           "critical": true,
@@ -3565,10 +4436,17 @@
         },
         {
           "critical": true,
+          "finish": 821,
+          "id": "E1-S1.T2.checks",
+          "kind": "checks",
+          "start": 811
+        },
+        {
+          "critical": true,
           "finish": 844,
           "id": "E1-S1.T2.review",
           "kind": "agent-review",
-          "start": 811
+          "start": 821
         },
         {
           "critical": true,
@@ -3600,10 +4478,17 @@
         },
         {
           "critical": true,
+          "finish": 526,
+          "id": "E1-S2.T1.checks",
+          "kind": "checks",
+          "start": 516
+        },
+        {
+          "critical": true,
           "finish": 549,
           "id": "E1-S2.T1.review",
           "kind": "agent-review",
-          "start": 516
+          "start": 526
         },
         {
           "critical": true,
@@ -3614,10 +4499,17 @@
         },
         {
           "critical": true,
+          "finish": 821,
+          "id": "E1-S2.T2.checks",
+          "kind": "checks",
+          "start": 811
+        },
+        {
+          "critical": true,
           "finish": 844,
           "id": "E1-S2.T2.review",
           "kind": "agent-review",
-          "start": 811
+          "start": 821
         },
         {
           "critical": true,
@@ -3649,10 +4541,17 @@
         },
         {
           "critical": true,
+          "finish": 526,
+          "id": "E1-S3.T1.checks",
+          "kind": "checks",
+          "start": 516
+        },
+        {
+          "critical": true,
           "finish": 549,
           "id": "E1-S3.T1.review",
           "kind": "agent-review",
-          "start": 516
+          "start": 526
         },
         {
           "critical": true,
@@ -3663,10 +4562,17 @@
         },
         {
           "critical": true,
+          "finish": 821,
+          "id": "E1-S3.T2.checks",
+          "kind": "checks",
+          "start": 811
+        },
+        {
+          "critical": true,
           "finish": 844,
           "id": "E1-S3.T2.review",
           "kind": "agent-review",
-          "start": 811
+          "start": 821
         },
         {
           "critical": true,
@@ -3698,10 +4604,17 @@
         },
         {
           "critical": true,
+          "finish": 586,
+          "id": "E1-S4.T1.checks",
+          "kind": "checks",
+          "start": 576
+        },
+        {
+          "critical": true,
           "finish": 609,
           "id": "E1-S4.T1.review",
           "kind": "agent-review",
-          "start": 576
+          "start": 586
         },
         {
           "critical": true,
@@ -3712,10 +4625,17 @@
         },
         {
           "critical": true,
+          "finish": 996,
+          "id": "E1-S4.T2.checks",
+          "kind": "checks",
+          "start": 986
+        },
+        {
+          "critical": true,
           "finish": 1019,
           "id": "E1-S4.T2.review",
           "kind": "agent-review",
-          "start": 986
+          "start": 996
         },
         {
           "critical": true,
@@ -3747,10 +4667,17 @@
         },
         {
           "critical": true,
+          "finish": 586,
+          "id": "E1-S5.T1.checks",
+          "kind": "checks",
+          "start": 576
+        },
+        {
+          "critical": true,
           "finish": 609,
           "id": "E1-S5.T1.review",
           "kind": "agent-review",
-          "start": 576
+          "start": 586
         },
         {
           "critical": true,
@@ -3761,10 +4688,17 @@
         },
         {
           "critical": true,
+          "finish": 996,
+          "id": "E1-S5.T2.checks",
+          "kind": "checks",
+          "start": 986
+        },
+        {
+          "critical": true,
           "finish": 1019,
           "id": "E1-S5.T2.review",
           "kind": "agent-review",
-          "start": 986
+          "start": 996
         },
         {
           "critical": true,
@@ -3824,10 +4758,17 @@
         },
         {
           "critical": true,
+          "finish": 586,
+          "id": "E2-S1.T1.checks",
+          "kind": "checks",
+          "start": 576
+        },
+        {
+          "critical": true,
           "finish": 609,
           "id": "E2-S1.T1.review",
           "kind": "agent-review",
-          "start": 576
+          "start": 586
         },
         {
           "critical": true,
@@ -3838,10 +4779,17 @@
         },
         {
           "critical": true,
+          "finish": 996,
+          "id": "E2-S1.T2.checks",
+          "kind": "checks",
+          "start": 986
+        },
+        {
+          "critical": true,
           "finish": 1019,
           "id": "E2-S1.T2.review",
           "kind": "agent-review",
-          "start": 986
+          "start": 996
         },
         {
           "critical": true,
@@ -3873,10 +4821,17 @@
         },
         {
           "critical": true,
+          "finish": 646,
+          "id": "E2-S2.T1.checks",
+          "kind": "checks",
+          "start": 636
+        },
+        {
+          "critical": true,
           "finish": 669,
           "id": "E2-S2.T1.review",
           "kind": "agent-review",
-          "start": 636
+          "start": 646
         },
         {
           "critical": true,
@@ -3887,10 +4842,17 @@
         },
         {
           "critical": true,
+          "finish": 1171,
+          "id": "E2-S2.T2.checks",
+          "kind": "checks",
+          "start": 1161
+        },
+        {
+          "critical": true,
           "finish": 1194,
           "id": "E2-S2.T2.review",
           "kind": "agent-review",
-          "start": 1161
+          "start": 1171
         },
         {
           "critical": true,
@@ -3922,10 +4884,17 @@
         },
         {
           "critical": true,
+          "finish": 646,
+          "id": "E2-S3.T1.checks",
+          "kind": "checks",
+          "start": 636
+        },
+        {
+          "critical": true,
           "finish": 669,
           "id": "E2-S3.T1.review",
           "kind": "agent-review",
-          "start": 636
+          "start": 646
         },
         {
           "critical": true,
@@ -3936,10 +4905,17 @@
         },
         {
           "critical": true,
+          "finish": 1171,
+          "id": "E2-S3.T2.checks",
+          "kind": "checks",
+          "start": 1161
+        },
+        {
+          "critical": true,
           "finish": 1194,
           "id": "E2-S3.T2.review",
           "kind": "agent-review",
-          "start": 1161
+          "start": 1171
         },
         {
           "critical": true,
@@ -3971,10 +4947,17 @@
         },
         {
           "critical": true,
+          "finish": 646,
+          "id": "E2-S4.T1.checks",
+          "kind": "checks",
+          "start": 636
+        },
+        {
+          "critical": true,
           "finish": 669,
           "id": "E2-S4.T1.review",
           "kind": "agent-review",
-          "start": 636
+          "start": 646
         },
         {
           "critical": true,
@@ -3985,10 +4968,17 @@
         },
         {
           "critical": true,
+          "finish": 1171,
+          "id": "E2-S4.T2.checks",
+          "kind": "checks",
+          "start": 1161
+        },
+        {
+          "critical": true,
           "finish": 1194,
           "id": "E2-S4.T2.review",
           "kind": "agent-review",
-          "start": 1161
+          "start": 1171
         },
         {
           "critical": true,
@@ -4087,15 +5077,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 10914
+        "timeMin": 10918
       },
       "id": "autopilot-full/P3-lean/k2",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
-      "timeMin": 5457,
-      "timeP90Min": 7916,
+      "timeMin": 5459,
+      "timeP90Min": 7918,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },
@@ -4129,15 +5119,15 @@
       },
       "hardStopAt": {
         "costMicroUsd": 194735704,
-        "timeMin": 9370
+        "timeMin": 9400
       },
       "id": "autopilot-full/P3-lean/k4",
       "limitShare": "not available",
       "ownerActionsPermille": 4600,
       "policy": "P3-lean",
       "riskScore": 1098,
-      "timeMin": 4685,
-      "timeP90Min": 7144,
+      "timeMin": 4700,
+      "timeP90Min": 7159,
       "track": "autopilot-full",
       "unreviewedMerges": 22
     },
@@ -4165,13 +5155,21 @@
     {
       "agents": 6,
       "budgets": {
+        "E1-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S1.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S1.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S1.T2.work": {
           "costMicroUsd": 3978166,
@@ -4185,13 +5183,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E1-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S2.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S2.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S2.T2.work": {
           "costMicroUsd": 3978166,
@@ -4205,13 +5211,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E1-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S3.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S3.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S3.T2.work": {
           "costMicroUsd": 3978166,
@@ -4225,13 +5239,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E1-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S4.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S4.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S4.T2.work": {
           "costMicroUsd": 3978166,
@@ -4245,13 +5267,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E1-S5.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E1-S5.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E1-S5.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E1-S5.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E1-S5.T2.work": {
           "costMicroUsd": 3978166,
@@ -4281,13 +5311,21 @@
           "costMicroUsd": 382520,
           "timeMin": 23
         },
+        "E2-S1.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S1.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S1.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S1.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S1.T2.work": {
           "costMicroUsd": 3978166,
@@ -4301,13 +5339,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E2-S2.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S2.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S2.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S2.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S2.T2.work": {
           "costMicroUsd": 3978166,
@@ -4321,13 +5367,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E2-S3.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S3.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S3.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S3.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S3.T2.work": {
           "costMicroUsd": 3978166,
@@ -4341,13 +5395,21 @@
           "costMicroUsd": 1396547,
           "timeMin": 62
         },
+        "E2-S4.T1.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
+        },
         "E2-S4.T1.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
+        },
+        "E2-S4.T2.checks": {
+          "costMicroUsd": 0,
+          "timeMin": 10
         },
         "E2-S4.T2.review": {
           "costMicroUsd": 382520,
-          "timeMin": 33
+          "timeMin": 23
         },
         "E2-S4.T2.work": {
           "costMicroUsd": 3978166,
@@ -4397,10 +5459,17 @@
       "timeline": [
         {
           "critical": true,
+          "finish": 537,
+          "id": "E1-S1.T1.checks",
+          "kind": "checks",
+          "start": 527
+        },
+        {
+          "critical": true,
           "finish": 560,
           "id": "E1-S1.T1.review",
           "kind": "agent-review",
-          "start": 527
+          "start": 537
         },
         {
           "critical": true,
@@ -4411,10 +5480,17 @@
         },
         {
           "critical": true,
+          "finish": 836,
+          "id": "E1-S1.T2.checks",
+          "kind": "checks",
+          "start": 826
+        },
+        {
+          "critical": true,
           "finish": 859,
           "id": "E1-S1.T2.review",
           "kind": "agent-review",
-          "start": 826
+          "start": 836
         },
         {
           "critical": true,
@@ -4446,10 +5522,17 @@
         },
         {
           "critical": true,
+          "finish": 537,
+          "id": "E1-S2.T1.checks",
+          "kind": "checks",
+          "start": 527
+        },
+        {
+          "critical": true,
           "finish": 560,
           "id": "E1-S2.T1.review",
           "kind": "agent-review",
-          "start": 527
+          "start": 537
         },
         {
           "critical": true,
@@ -4460,10 +5543,17 @@
         },
         {
           "critical": true,
+          "finish": 836,
+          "id": "E1-S2.T2.checks",
+          "kind": "checks",
+          "start": 826
+        },
+        {
+          "critical": true,
           "finish": 859,
           "id": "E1-S2.T2.review",
           "kind": "agent-review",
-          "start": 826
+          "start": 836
         },
         {
           "critical": true,
@@ -4495,10 +5585,17 @@
         },
         {
           "critical": true,
+          "finish": 537,
+          "id": "E1-S3.T1.checks",
+          "kind": "checks",
+          "start": 527
+        },
+        {
+          "critical": true,
           "finish": 560,
           "id": "E1-S3.T1.review",
           "kind": "agent-review",
-          "start": 527
+          "start": 537
         },
         {
           "critical": true,
@@ -4509,10 +5606,17 @@
         },
         {
           "critical": true,
+          "finish": 836,
+          "id": "E1-S3.T2.checks",
+          "kind": "checks",
+          "start": 826
+        },
+        {
+          "critical": true,
           "finish": 859,
           "id": "E1-S3.T2.review",
           "kind": "agent-review",
-          "start": 826
+          "start": 836
         },
         {
           "critical": true,
@@ -4544,10 +5648,17 @@
         },
         {
           "critical": true,
+          "finish": 599,
+          "id": "E1-S4.T1.checks",
+          "kind": "checks",
+          "start": 589
+        },
+        {
+          "critical": true,
           "finish": 622,
           "id": "E1-S4.T1.review",
           "kind": "agent-review",
-          "start": 589
+          "start": 599
         },
         {
           "critical": true,
@@ -4558,10 +5669,17 @@
         },
         {
           "critical": true,
+          "finish": 1011,
+          "id": "E1-S4.T2.checks",
+          "kind": "checks",
+          "start": 1001
+        },
+        {
+          "critical": true,
           "finish": 1034,
           "id": "E1-S4.T2.review",
           "kind": "agent-review",
-          "start": 1001
+          "start": 1011
         },
         {
           "critical": true,
@@ -4593,10 +5711,17 @@
         },
         {
           "critical": true,
+          "finish": 599,
+          "id": "E1-S5.T1.checks",
+          "kind": "checks",
+          "start": 589
+        },
+        {
+          "critical": true,
           "finish": 622,
           "id": "E1-S5.T1.review",
           "kind": "agent-review",
-          "start": 589
+          "start": 599
         },
         {
           "critical": true,
@@ -4607,10 +5732,17 @@
         },
         {
           "critical": true,
+          "finish": 1011,
+          "id": "E1-S5.T2.checks",
+          "kind": "checks",
+          "start": 1001
+        },
+        {
+          "critical": true,
           "finish": 1034,
           "id": "E1-S5.T2.review",
           "kind": "agent-review",
-          "start": 1001
+          "start": 1011
         },
         {
           "critical": true,
@@ -4670,10 +5802,17 @@
         },
         {
           "critical": true,
+          "finish": 599,
+          "id": "E2-S1.T1.checks",
+          "kind": "checks",
+          "start": 589
+        },
+        {
+          "critical": true,
           "finish": 622,
           "id": "E2-S1.T1.review",
           "kind": "agent-review",
-          "start": 589
+          "start": 599
         },
         {
           "critical": true,
@@ -4684,10 +5823,17 @@
         },
         {
           "critical": true,
+          "finish": 1011,
+          "id": "E2-S1.T2.checks",
+          "kind": "checks",
+          "start": 1001
+        },
+        {
+          "critical": true,
           "finish": 1034,
           "id": "E2-S1.T2.review",
           "kind": "agent-review",
-          "start": 1001
+          "start": 1011
         },
         {
           "critical": true,
@@ -4719,10 +5865,17 @@
         },
         {
           "critical": true,
+          "finish": 661,
+          "id": "E2-S2.T1.checks",
+          "kind": "checks",
+          "start": 651
+        },
+        {
+          "critical": true,
           "finish": 684,
           "id": "E2-S2.T1.review",
           "kind": "agent-review",
-          "start": 651
+          "start": 661
         },
         {
           "critical": true,
@@ -4733,10 +5886,17 @@
         },
         {
           "critical": true,
+          "finish": 1186,
+          "id": "E2-S2.T2.checks",
+          "kind": "checks",
+          "start": 1176
+        },
+        {
+          "critical": true,
           "finish": 1209,
           "id": "E2-S2.T2.review",
           "kind": "agent-review",
-          "start": 1176
+          "start": 1186
         },
         {
           "critical": true,
@@ -4768,10 +5928,17 @@
         },
         {
           "critical": true,
+          "finish": 661,
+          "id": "E2-S3.T1.checks",
+          "kind": "checks",
+          "start": 651
+        },
+        {
+          "critical": true,
           "finish": 684,
           "id": "E2-S3.T1.review",
           "kind": "agent-review",
-          "start": 651
+          "start": 661
         },
         {
           "critical": true,
@@ -4782,10 +5949,17 @@
         },
         {
           "critical": true,
+          "finish": 1186,
+          "id": "E2-S3.T2.checks",
+          "kind": "checks",
+          "start": 1176
+        },
+        {
+          "critical": true,
           "finish": 1209,
           "id": "E2-S3.T2.review",
           "kind": "agent-review",
-          "start": 1176
+          "start": 1186
         },
         {
           "critical": true,
@@ -4817,10 +5991,17 @@
         },
         {
           "critical": true,
+          "finish": 661,
+          "id": "E2-S4.T1.checks",
+          "kind": "checks",
+          "start": 651
+        },
+        {
+          "critical": true,
           "finish": 684,
           "id": "E2-S4.T1.review",
           "kind": "agent-review",
-          "start": 651
+          "start": 661
         },
         {
           "critical": true,
@@ -4831,10 +6012,17 @@
         },
         {
           "critical": true,
+          "finish": 1186,
+          "id": "E2-S4.T2.checks",
+          "kind": "checks",
+          "start": 1176
+        },
+        {
+          "critical": true,
           "finish": 1209,
           "id": "E2-S4.T2.review",
           "kind": "agent-review",
-          "start": 1176
+          "start": 1186
         },
         {
           "critical": true,
