@@ -26,7 +26,7 @@ export const mins = (min) => (isNA(min) ? NA : `${int(min)} min`);
 // Agent work time (the minutes the agents work, added up): hours and minutes, never days, the minutes in two digits
 // once there are hours (45 → 45 min, 760 → 12 h 40 min, 7565 → 126 h 05 min). The finish time keeps `span`.
 export function workTime(min) {
-  if (isNA(min)) return NA;
+  if (isNA(min) || min < 0) return NA;
   const h = Math.floor(min / 60), m = min % 60;
   return h ? `${group(h)} h ${String(m).padStart(2, '0')} min` : `${m} min`;
 }
@@ -764,7 +764,7 @@ export function start(doc, win) {
     const current = isCurrentFormula(state.plan);
     const stopCell = !current ? el('span', { class: 'na', text: 'not available: plan again' })
       : isNA(hs.timeMin) && isNA(hs.costMicroUsd) ? num(NA)
-        : [traceBtn(`${isNA(hs.timeMin) ? NA : `${workTime(hs.timeMin)} of agent work`} · ${usd(hs.costMicroUsd)}`, 'stopAt', a.id), el('small', { text: 'agent minutes added up, not the clock' })];
+        : [traceBtn(`${isNA(a.workTimeMin) || isNA(hs.timeMin) ? NA : `${workTime(hs.timeMin)} of agent work`} · ${usd(hs.costMicroUsd)}`, 'stopAt', a.id), el('small', { text: 'agent minutes added up, not the clock' })];
     $('mirror').replaceChildren(
       el('thead', {}, el('tr', {}, el('th', { text: '' }), el('th', { text: `Autopilot · ${a.id.split('/').slice(1).join(' ')}` }), el('th', { text: 'Classic' }), el('th', { text: 'Difference' }))),
       el('tbody', {},

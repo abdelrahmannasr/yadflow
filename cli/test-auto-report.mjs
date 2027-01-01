@@ -1294,7 +1294,7 @@ test('the page uses only the model names the inlined page is given', () => {
 test('TC-105, R20: the agent-work form is hours and minutes, never days, the minutes in two digits once there are hours', () => {
   assert.deepEqual([45, 760, 7565, 0, 59, 60, 61, 1440, 60_000].map(PG.workTime),
     ['45 min', '12 h 40 min', '126 h 05 min', '0 min', '59 min', '1 h 00 min', '1 h 01 min', '24 h 00 min', '1,000 h 00 min']);
-  assert.deepEqual([PG.workTime(M.NA), PG.workTime(undefined), PG.workTime(1.5)], [PG.NA, PG.NA, PG.NA]);
+  assert.deepEqual([PG.workTime(M.NA), PG.workTime(undefined), PG.workTime(1.5), PG.workTime(-5), PG.workTime(-60)], [PG.NA, PG.NA, PG.NA, PG.NA, PG.NA]);
   assert.equal(PG.span(7565), '5 d 6 h', 'the finish time keeps its own form');
 });
 
@@ -1351,6 +1351,15 @@ test('TC-105, R21, R22: with no work time, the row reads "not available · $…"
   const t = openStopTrace(p);
   assert.equal(t.eq[1], '  time = not available');
   assert.equal(t.eq[2], `  cost = ${PG.usd(a.costMicroUsd.total)} × ${PG.int(data.inputs.ceilingPermille.value)}‰ = ${PG.usd(a.hardStopAt.costMicroUsd)}`);
+});
+
+test('TC-105, R21, R22: the cell and the trace both read the work time, so a plan with only the work time unknown shows no number in either', () => {
+  const data = pageData();
+  const a = shownOf(data.plan);
+  a.workTimeMin = M.NA; // the hard stop's own time left as a number: the two fields are read together
+  const p = pageDom(data);
+  assert.equal(stopRow(p).v.querySelector('button').textContent, `not available · ${PG.usd(a.hardStopAt.costMicroUsd)}`);
+  assert.equal(openStopTrace(p).eq[1], '  time = not available');
 });
 
 test('TC-105, R21: a plan of an older formula reads "not available: plan again", with no trace button; the other rows read as before', () => {
