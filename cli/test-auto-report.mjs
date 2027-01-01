@@ -1323,7 +1323,7 @@ test('TC-105, R21, R22: on the worked example, the hard stop reads in agent work
     `  cost = ${PG.usd(a.costMicroUsd.total)} × ${PG.int(ceil)}‰ = ${PG.usd(a.hardStopAt.costMicroUsd)}`,
   ]);
   // The time line adds up: read its numbers back and work the product out again.
-  const [, w, k, h, m] = /^ {2}time = ([\d,]+) min of agent work × ([\d,]+)‰ = (?:(\d+) h )?(\d+) min of agent work$/.exec(t.eq[1]);
+  const [, w, k, h, m] = /^ {2}time = ([\d,]+) min of agent work × ([\d,]+)‰ = (?:([\d,]+) h )?(\d+) min of agent work$/.exec(t.eq[1]);
   const n = (x) => Number(String(x ?? 0).replace(/,/g, ''));
   assert.equal(Math.floor((n(w) * n(k)) / 1000), n(h) * 60 + n(m));
 });
