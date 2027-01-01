@@ -1359,8 +1359,13 @@ test('runChoose (R12): the shape of budgets — each bad entry names budgets; ot
       ['an entry with no costMicroUsd', (x) => { delete x.budgets[first(x)].costMicroUsd; }],
       ['a cost of 1.5', (x) => { x.budgets[first(x)].costMicroUsd = 1.5; }], ['a time of -1', (x) => { x.budgets[first(x)].timeMin = -1; }],
       ['a time as a string', (x) => { x.budgets[first(x)].timeMin = String(x.budgets[first(x)].timeMin); }],
-      // The two mistakes cancel out in the sums: the entry is still refused.
-      ['a negative cost that balances a higher one', (x) => { const [a, b] = Object.keys(x.budgets); x.budgets[a].costMicroUsd = -1; x.budgets[b].costMicroUsd += x.budgets[a].costMicroUsd + 1; }],
+      // Each of these keeps both sums right, so only the entry or shape check can refuse it.
+      ['a negative cost that balances a higher one', (x) => { const [a, b] = Object.keys(x.budgets); const old = x.budgets[a].costMicroUsd; x.budgets[a].costMicroUsd = -1; x.budgets[b].costMicroUsd += old + 1; }],
+      ['a negative time that balances a higher one', (x) => { const [a, b] = Object.keys(x.budgets); const old = x.budgets[a].timeMin; x.budgets[a].timeMin = -1; x.budgets[b].timeMin += old + 1; }],
+      ['two fractional costs that sum to a whole one', (x) => { const [a, b] = Object.keys(x.budgets); x.budgets[a].costMicroUsd += 0.5; x.budgets[b].costMicroUsd -= 0.5; }],
+      ['two fractional times that sum to a whole one', (x) => { const [a, b] = Object.keys(x.budgets); x.budgets[a].timeMin += 0.5; x.budgets[b].timeMin -= 0.5; }],
+      ['an array of the valid entries', (x) => { x.budgets = Object.values(x.budgets); }],
+      ['{} on a scenario of no cost and no work time', (x) => { x.costMicroUsd.total = 0; x.workTimeMin = 0; x.budgets = {}; }],
     ];
     for (const [label, edit] of bad) {
       const r = choose(edit);
