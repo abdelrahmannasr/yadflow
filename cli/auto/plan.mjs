@@ -231,17 +231,39 @@ function planFault(plan, inputsSha) {
   if (typeof plan.inputsSha !== 'string' || inputsSha !== plan.inputsSha) return { fault: 'inputs' };
   return null;
 }
-// scenarioFault: `chosen` is one the run track names, and its time and cost are whole numbers. → null,
-// `{ fault: 'not-named', picks }` or `{ fault: 'numbers', missing }` (the field names, in the order shown).
+// scenarioFault: `chosen` is one the run track names; its time, cost and work time are whole numbers; and its
+// budgets can be read. → null, `{ fault: 'not-named', picks }` or `{ fault: 'numbers', missing }` (the field names,
+// in the order shown). EP-autopilot-run-budgets-S01 (R12): on both tracks (Reading 10).
 function scenarioFault(plan, runTrack, chosen) {
   const picks = trackOf(plan, runTrack) ?? {};
   const named = PICKS.map((k) => picks[k]).filter((x) => typeof x === 'string');
   if (!named.includes(chosen)) return { fault: 'not-named', picks };
   const s = (Array.isArray(plan.scenarios) ? plan.scenarios : []).find((x) => x?.id === chosen);
-  const missing = [['timeMin', s?.timeMin], ['costMicroUsd.total', s?.costMicroUsd?.total]].filter(([, v]) => !(Number.isSafeInteger(v) && v >= 0)).map(([k]) => k);
+  const missing = [['timeMin', s?.timeMin], ['costMicroUsd.total', s?.costMicroUsd?.total], ['workTimeMin', s?.workTimeMin]]
+    .filter(([, v]) => !whole(v)).map(([k]) => k);
+  if (!budgetsOk(s?.budgets, s?.costMicroUsd?.total, s?.workTimeMin)) missing.push('budgets');
   return missing.length ? { fault: 'numbers', missing } : null;
 }
-const notAvailable = (missing) => `${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} "not available"`;
+const whole = (v) => Number.isSafeInteger(v) && v >= 0;
+const plainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+// R12: a plain, non-empty object whose every own entry is a plain object with own whole-number `costMicroUsd` and
+// `timeMin` (other keys of an entry are not read), the costs summing to `cost` and the times to `workTime`. A sum is
+// checked only against a target that is a whole number: a target that is not is named on its own, so one field
+// "not available" is named alone.
+function budgetsOk(budgets, cost, workTime) {
+  if (!plainObject(budgets)) return false;
+  const entries = Object.values(budgets);
+  if (!entries.length) return false;
+  let c = 0, t = 0;
+  for (const e of entries) {
+    if (!plainObject(e) || !Object.hasOwn(e, 'costMicroUsd') || !Object.hasOwn(e, 'timeMin') || !whole(e.costMicroUsd) || !whole(e.timeMin)) return false;
+    c += e.costMicroUsd;
+    t += e.timeMin;
+  }
+  return whole(c) && whole(t) && (!whole(cost) || c === cost) && (!whole(workTime) || t === workTime);
+}
+// "a is", "a and b are", "a, b and c are" (R12 can name four fields).
+const notAvailable = (missing) => `${missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0]} ${missing.length > 1 ? 'are' : 'is'} "not available"`;
 const CALIBRATE_STEP = 'run `yad auto calibrate` and commit it, then plan the goal again';
 
 // EP-autopilot-run-S06 (R6, Owner decision 19) — a recorded choice, checked again before a run: `{ ok: true, scope,
