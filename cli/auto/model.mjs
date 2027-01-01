@@ -486,6 +486,57 @@ function budgetsOf(s, acts, times, costOf) {
   return budgets;
 }
 
+// R10 (EP-autopilot-run-budgets-S01): the budget of one unit `<story-id>/<repo>/<step>` of a named scenario, read from
+// the plan alone: `{ costMicroUsd, timeMin, share }`, or null when it cannot be read. The checks run in this order: the
+// unit, the lane (so `pr` and `merge` of an unknown lane are null), its planned task count n ≥ 2, the scenario and its
+// `budgets` (not readable: null for every step, fail closed). `pr` and `merge` have no activity: {0, 0, null}. The
+// other steps sum their activities' entries; `share` is the implement sum ÷ (n − 1) or the checks sum ÷ n, each field
+// rounded down, else null. Every value is an own property, and every entry a plain object whose own `costMicroUsd` and
+// `timeMin` are whole numbers ≥ 0; anything else is null, never a guess. plan() does not call it. A classic scenario has
+// no `.checks` or agent `.review` entries, so its checks and review units are null: pass an Autopilot scenario.
+// The contract's unit steps, as `unitIdOk` (stops.mjs) and the step record (record.mjs) list them.
+const UNIT_STEPS = Object.freeze(['spec', 'tasks', 'implement', 'checks', 'pr', 'review', 'merge']);
+const UNIT_FORM = /^[^/\s]+\/[^/\s]+\/[a-z]+$/;
+// Plain as `isPlainObject` (lib.mjs) reads it: an object, not an array. A null-prototype object is one.
+const isPlainObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const own = (o, k) => (isPlainObj(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+const ownList = (o, k) => { const v = own(o, k); return Array.isArray(v) ? v : []; };
+const wholeAtLeast0 = (v) => Number.isSafeInteger(v) && v >= 0;
+export function unitBudget(plan, scenarioId, unit) {
+  if (typeof unit !== 'string' || unit.length > 200 || !UNIT_FORM.test(unit)) return null;
+  const [storyId, repo, step] = unit.split('/');
+  if (!UNIT_STEPS.includes(step)) return null;
+  const lanes = ownList(own(plan, 'breakdown'), 'epics').flatMap((e) => ownList(e, 'stories'))
+    .filter((s) => (own(s, 'id') === storyId || own(s, 'id') === `${storyId}@${repo}`) && own(s, 'repo') === repo);
+  if (lanes.length !== 1) return null;
+  const lane = own(lanes[0], 'id'), n = own(lanes[0], 'tasks');
+  if (!Number.isSafeInteger(n) || n < 2) return null;
+  if (typeof scenarioId !== 'string') return null;
+  const found = ownList(plan, 'scenarios').filter((s) => own(s, 'id') === scenarioId);
+  const budgets = found.length === 1 ? own(found[0], 'budgets') : undefined;
+  if (!isPlainObj(budgets)) return null;
+  if (step === 'pr' || step === 'merge') return { costMicroUsd: 0, timeMin: 0, share: null };
+  let costMicroUsd = 0, timeMin = 0;
+  const addUp = (id) => {
+    const entry = own(budgets, id), c = own(entry, 'costMicroUsd'), t = own(entry, 'timeMin');
+    if (!wholeAtLeast0(c) || !wholeAtLeast0(t)) return false;
+    costMicroUsd += c;
+    timeMin += t;
+    return true;
+  };
+  // One id at a time, stopping at the first that cannot be read, so a huge `n` ends at its first missing entry.
+  // An explicit choice, never a lookup in an object literal, whose missing keys would fall through to Object.prototype.
+  if (step === 'spec' || step === 'tasks') {
+    if (!addUp(`${lane}.${step}`)) return null;
+  } else {
+    const suffix = step === 'implement' ? 'work' : step; // checks, review
+    for (let k = step === 'implement' ? 2 : 1; k <= n; k++) if (!addUp(`${lane}.T${k}.${suffix}`)) return null;
+  }
+  if (!wholeAtLeast0(costMicroUsd) || !wholeAtLeast0(timeMin)) return null; // a sum past the safe whole numbers
+  const by = step === 'implement' ? n - 1 : step === 'checks' ? n : 0;
+  return { costMicroUsd, timeMin, share: by ? { costMicroUsd: fdiv(costMicroUsd, by), timeMin: fdiv(timeMin, by) } : null };
+}
+
 // F9. The objectives are time, total cost and risk. The ranked set is the options known on every objective
 // that any option of the track knows, so a "not available" value never wins over a known one. When no option
 // knows them all, only the objectives every option knows are ranked, over all options.

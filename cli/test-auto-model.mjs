@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const MODEL = new URL('./auto/model.mjs', import.meta.url);
 const M = await import(MODEL);
-const { plan, stableStringify, breakdown, sha256, inputsSha, isNotAvailable, NA, FORMULA_VERSION, TRACKS, activitiesOf, attempts } = M;
+const { plan, stableStringify, breakdown, sha256, inputsSha, isNotAvailable, NA, FORMULA_VERSION, TRACKS, activitiesOf, attempts, unitBudget } = M;
 
 const fixture = (name) => JSON.parse(fs.readFileSync(new URL(`./fixtures/autopilot/${name}`, import.meta.url), 'utf8'));
 const inputs = () => fixture('inputs.json');
@@ -1243,4 +1243,306 @@ test('work time: the hard stop reads the ceiling and rounds down: 3241 at 1500�
   // ⌊3241 × 1500 ÷ 1000⌋ = ⌊4861.5⌋ = 4861
   assert.deepEqual([byId(p, 'classic/classic-today/k3').workTimeMin, byId(p, 'classic/classic-today/k3').hardStopAt.timeMin], [3241, 4861]);
   for (const s of p.scenarios) assert.equal(s.hardStopAt.timeMin, Math.floor(s.workTimeMin * 1500 / 1000), s.id);
+});
+
+// ---- EP-autopilot-run-budgets-S01 T13: the unit budget (R10, TC-104) ----
+const { unitIdOk } = await import('./auto/stops.mjs');
+const UB_STEPS = ['spec', 'tasks', 'implement', 'checks', 'pr', 'review', 'merge'];
+const UB_SCN = 'autopilot-build/P2-tiered/k2';
+const ub = (costMicroUsd, timeMin) => ({ costMicroUsd, timeMin });
+const clone = (x) => JSON.parse(JSON.stringify(x));
+// A hand-built plan: a one-repo story of 3 planned tasks, and a two-repo story of 2 planned tasks in each repo (its
+// lanes are `<story-id>@<repo>`), each lane with its own numbers so a wrong lane cannot give the right answer.
+function handPlan() {
+  const one = 'EP-one-S01', eng = 'EP-two-S02@engine', site = 'EP-two-S02@site';
+  const budgets = {
+    [`${one}.spec`]: ub(200000, 40), [`${one}.tasks`]: ub(100000, 20),
+    [`${one}.T1.checks`]: ub(0, 10), [`${one}.T1.review`]: ub(300000, 23),
+    [`${one}.T2.work`]: ub(500001, 175), [`${one}.T2.checks`]: ub(0, 10), [`${one}.T2.review`]: ub(300001, 23),
+    [`${one}.T3.work`]: ub(500000, 176), [`${one}.T3.checks`]: ub(0, 11), [`${one}.T3.review`]: ub(299999, 24),
+    [`${eng}.spec`]: ub(11, 1), [`${eng}.tasks`]: ub(12, 2), [`${eng}.T1.checks`]: ub(0, 3), [`${eng}.T1.review`]: ub(13, 4),
+    [`${eng}.T2.work`]: ub(14, 5), [`${eng}.T2.checks`]: ub(0, 6), [`${eng}.T2.review`]: ub(15, 7),
+    [`${site}.spec`]: ub(21, 11), [`${site}.tasks`]: ub(22, 12), [`${site}.T1.checks`]: ub(0, 13), [`${site}.T1.review`]: ub(23, 14),
+    [`${site}.T2.work`]: ub(24, 15), [`${site}.T2.checks`]: ub(0, 16), [`${site}.T2.review`]: ub(25, 17),
+  };
+  return {
+    formulaVersion: FORMULA_VERSION,
+    breakdown: { epics: [
+      { id: 'EP-one', stories: [{ id: one, ref: one, repo: 'engine', tasks: 3 }] },
+      { id: 'EP-two', stories: [{ id: eng, ref: eng, repo: 'engine', tasks: 2 }, { id: site, ref: site, repo: 'site', tasks: 2 }] },
+    ], route: 'chore', tasksPerStory: 3 },
+    scenarios: [{ id: 'classic/classic-today/k1', budgets: NA }, { id: UB_SCN, budgets }],
+  };
+}
+const ONE = (step) => `EP-one-S01/engine/${step}`;
+const ZERO_UNIT = { costMicroUsd: 0, timeMin: 0, share: null };
+// The one-repo lane's answers, worked out by hand:
+//   spec = .spec; tasks = .tasks; review = 300000 + 300001 + 299999 = 900000 µ$, 23 + 23 + 24 = 70 min;
+//   implement = T2 + T3 = 500001 + 500000 = 1000001 µ$, 175 + 176 = 351 min, share ÷ (3 − 1): ⌊500000.5⌋ = 500000, ⌊175.5⌋ = 175;
+//   checks = T1..T3 = 0 µ$, 10 + 10 + 11 = 31 min, share ÷ 3: 0 and ⌊10.33⌋ = 10.
+const ONE_WANT = {
+  spec: { costMicroUsd: 200000, timeMin: 40, share: null },
+  tasks: { costMicroUsd: 100000, timeMin: 20, share: null },
+  implement: { costMicroUsd: 1000001, timeMin: 351, share: { costMicroUsd: 500000, timeMin: 175 } },
+  checks: { costMicroUsd: 0, timeMin: 31, share: { costMicroUsd: 0, timeMin: 10 } },
+  pr: ZERO_UNIT,
+  review: { costMicroUsd: 900000, timeMin: 70, share: null },
+  merge: ZERO_UNIT,
+};
+const allNull = (p, scn, unitOf, at) => { for (const st of UB_STEPS) assert.equal(unitBudget(p, scn, unitOf(st)), null, `${at}: ${st}`); };
+
+// TC-104
+test('unit budget: a one-repo lane of 3 tasks, every step, the shares rounded down (TC-104)', () => {
+  const p = handPlan();
+  for (const st of UB_STEPS) assert.deepEqual(unitBudget(p, UB_SCN, ONE(st)), ONE_WANT[st], st);
+});
+
+// TC-104
+test('unit budget: a two-repo story is found by story and repo, through its @<repo> lane ids (TC-104)', () => {
+  const p = handPlan();
+  // engine: implement T2 14/5 ÷ 1; checks 3 + 6 = 9 min ÷ 2 = 4; review 13 + 15 = 28 µ$, 4 + 7 = 11 min.
+  // site: implement T2 24/15 ÷ 1; checks 13 + 16 = 29 min ÷ 2 = 14; review 23 + 25 = 48 µ$, 14 + 17 = 31 min.
+  const want = {
+    engine: { spec: [11, 1, null], tasks: [12, 2, null], implement: [14, 5, [14, 5]], checks: [0, 9, [0, 4]], pr: [0, 0, null], review: [28, 11, null], merge: [0, 0, null] },
+    site: { spec: [21, 11, null], tasks: [22, 12, null], implement: [24, 15, [24, 15]], checks: [0, 29, [0, 14]], pr: [0, 0, null], review: [48, 31, null], merge: [0, 0, null] },
+  };
+  for (const [repo, steps] of Object.entries(want)) {
+    for (const [st, [c, t, sh]] of Object.entries(steps)) {
+      const share = sh ? { costMicroUsd: sh[0], timeMin: sh[1] } : null;
+      assert.deepEqual(unitBudget(p, UB_SCN, `EP-two-S02/${repo}/${st}`), { costMicroUsd: c, timeMin: t, share }, `${repo} ${st}`);
+    }
+  }
+  // the right story in a repo it has no lane in, and the one-repo story in another repo: no lane
+  allNull(p, UB_SCN, (st) => `EP-two-S02/other/${st}`, 'two-repo story, other repo');
+  allNull(p, UB_SCN, (st) => `EP-one-S01/site/${st}`, 'one-repo story, wrong repo');
+});
+
+// TC-104: the steps are the contract's, as unitIdOk and the step record list them.
+test('unit budget: a unit is read exactly when unitIdOk accepts it, and the step list is the contract one (TC-104)', () => {
+  const p = handPlan();
+  const long = `EP-long-${'x'.repeat(190)}-S01`; // a real lane whose unit is over 200 characters
+  p.breakdown.epics[0].stories.push({ id: long, ref: long, repo: 'engine', tasks: 2 });
+  p.scenarios[1].budgets[`${long}.spec`] = ub(1, 1);
+  const units = [
+    ...UB_STEPS.map(ONE),
+    ...['constructor', '__proto__', 'toString', 'engineer-review', 'work', 'stop', 'deploy', 'Spec', 'spec2', ''].map(ONE),
+    'EP-one-S01/engine', 'EP-one-S01/engine/spec/x', '/engine/spec', 'EP-one-S01//spec', 'EP-one-S01/en gine/spec',
+    'EP-one-S01/engine/spec ', ' EP-one-S01/engine/spec', 'EP-one-S01/engine/spec\n', `${long}/engine/spec`, `${long}/engine/pr`,
+    undefined, null, 5, ['EP-one-S01', 'engine', 'spec'], { toString: () => ONE('spec') }, new String(ONE('spec')),
+  ];
+  assert.ok(`${long}/engine/spec`.length > 200);
+  for (const u of units) {
+    assert.equal(unitBudget(p, UB_SCN, u) !== null, unitIdOk(u), `${JSON.stringify(String(u))}`);
+  }
+  // the same seven words, in the same order, in the three places the engine lists them
+  const listIn = (file, re) => JSON.parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8').match(re)[1].replaceAll("'", '"'));
+  const model = listIn('./auto/model.mjs', /const UNIT_STEPS = Object\.freeze\((\[[^\]]*\])\)/);
+  assert.deepEqual(model, UB_STEPS);
+  assert.deepEqual(listIn('./auto/stops.mjs', /const UNIT_STEPS = (\[[^\]]*\])/), model);
+  assert.deepEqual(listIn('./auto/record.mjs', /const UNIT_STEP_WORDS = Object\.freeze\((\[[^\]]*\])\)/), model);
+});
+
+// TC-104: the null cases, in R10's order (the lane first, so pr and merge of an unknown lane are null too).
+test('unit budget: an unknown lane, or a lane whose tasks is not a whole number of at least 2, is null for every step (TC-104)', () => {
+  const p = handPlan();
+  allNull(p, UB_SCN, (st) => `EP-nope-S01/engine/${st}`, 'unknown story');
+  allNull(p, UB_SCN, (st) => `EP-two-S02@engine/site/${st}`, 'a lane id with another repo');
+  for (const trick of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    allNull(p, UB_SCN, (st) => `${trick}/engine/${st}`, `story ${trick}`);
+    allNull(p, UB_SCN, (st) => `EP-one-S01/${trick}/${st}`, `repo ${trick}`);
+  }
+  // a whole but huge task count is read, and ends at its first missing entry: no throw, no long loop
+  for (const huge of [2 ** 31, Number.MAX_SAFE_INTEGER]) {
+    const q = handPlan();
+    q.breakdown.epics[0].stories[0].tasks = huge;
+    for (const st of UB_STEPS) {
+      const want = st === 'spec' || st === 'tasks' ? ONE_WANT[st] : ['pr', 'merge'].includes(st) ? ZERO_UNIT : null;
+      assert.deepEqual(unitBudget(q, UB_SCN, ONE(st)), want, `tasks ${huge}: ${st}`);
+    }
+  }
+  for (const [name, set] of [
+    ['1', (s) => { s.tasks = 1; }], ['2.5', (s) => { s.tasks = 2.5; }], ['"x"', (s) => { s.tasks = 'x'; }],
+    ['missing', (s) => { delete s.tasks; }], ['0', (s) => { s.tasks = 0; }], ['-2', (s) => { s.tasks = -2; }],
+    ['null', (s) => { s.tasks = null; }], ['"3"', (s) => { s.tasks = '3'; }], ['NaN', (s) => { s.tasks = NaN; }],
+  ]) {
+    const q = handPlan();
+    set(q.breakdown.epics[0].stories[0]);
+    allNull(q, UB_SCN, ONE, `tasks ${name}`);
+    assert.deepEqual(unitBudget(q, UB_SCN, 'EP-two-S02/site/spec'), { costMicroUsd: 21, timeMin: 11, share: null }, `tasks ${name}: another lane still reads`);
+  }
+  // two lanes that both answer the unit: not one lane, so null
+  const dup = handPlan();
+  dup.breakdown.epics[1].stories.push({ id: 'EP-one-S01@engine', ref: 'x', repo: 'engine', tasks: 3 });
+  allNull(dup, UB_SCN, ONE, 'two lanes match');
+  // a malformed breakdown reads as no lane, and never throws
+  for (const bad of [{}, { breakdown: NA }, { breakdown: { epics: NA } }, { breakdown: { epics: [null, 5, { stories: NA }, { stories: [null, 'x'] }] } }, null, undefined, 'plan', []]) {
+    const q = handPlan();
+    const plan2 = bad && typeof bad === 'object' && !Array.isArray(bad) ? { ...bad, scenarios: q.scenarios } : bad;
+    allNull(plan2, UB_SCN, ONE, `breakdown ${JSON.stringify(bad)}`);
+  }
+});
+
+// TC-104, Reading 6: the scenario or its budgets not readable is null for every step, pr and merge too (fail closed).
+test('unit budget: an unknown scenario, or budgets "not available", an array or not there, is null for every step (TC-104)', () => {
+  const p = handPlan();
+  for (const scn of ['autopilot-build/nope/k1', '__proto__', 'constructor', 'toString', '', undefined, null, 5, [UB_SCN], { toString: () => UB_SCN }]) {
+    allNull(p, scn, ONE, `scenario ${String(scn)}`);
+  }
+  allNull(p, 'classic/classic-today/k1', ONE, 'budgets "not available"');
+  for (const [name, budgets] of [['an array', []], ['an array of entries', [ub(1, 1)]], ['null', null], ['a string', 'x'], ['a number', 5]]) {
+    const q = handPlan();
+    q.scenarios[1].budgets = budgets;
+    allNull(q, UB_SCN, ONE, `budgets ${name}`);
+  }
+  const none = handPlan();
+  delete none.scenarios[1].budgets; // a scenario that is not named has no budgets
+  allNull(none, UB_SCN, ONE, 'no budgets');
+  const twice = handPlan();
+  twice.scenarios.push(clone(twice.scenarios[1]));
+  allNull(twice, UB_SCN, ONE, 'two scenarios of one id');
+  // budgets that are a plain object, but hold none of the lane's entries: pr and merge still {0, 0}, the rest null
+  const empty = handPlan();
+  empty.scenarios[1].budgets = {};
+  for (const st of UB_STEPS) assert.deepEqual(unitBudget(empty, UB_SCN, ONE(st)), ['pr', 'merge'].includes(st) ? ZERO_UNIT : null, `{}: ${st}`);
+});
+
+// TC-104: each activity of each step, missing in turn, makes that step null and leaves the others as they were.
+test('unit budget: a missing activity makes its step null, and only its step (TC-104)', () => {
+  const stepOf = (id) => ({ spec: 'spec', tasks: 'tasks', work: 'implement', checks: 'checks', review: 'review' })[id.split('.').pop()];
+  const ids = Object.keys(handPlan().scenarios[1].budgets).filter((id) => id.startsWith('EP-one-S01.'));
+  assert.equal(ids.length, 10);
+  for (const id of ids) {
+    const p = handPlan();
+    delete p.scenarios[1].budgets[id];
+    for (const st of UB_STEPS) assert.deepEqual(unitBudget(p, UB_SCN, ONE(st)), st === stepOf(id) ? null : ONE_WANT[st], `${id} missing: ${st}`);
+  }
+});
+
+// TC-104: an entry is read only when it is an own property holding a plain object whose own fields are whole numbers ≥ 0.
+test('unit budget: an entry inherited, a string, or with a cost or time of 1.5, -1 or "x" is not read (TC-104)', () => {
+  const ID = 'EP-one-S01.T2.work';
+  const bads = [
+    ['a string', 'x'], ['a number', 5], ['null', null], ['an array', [500001, 175]],
+    ['cost 1.5', ub(1.5, 175)], ['cost -1', ub(-1, 175)], ['cost "x"', ub('x', 175)],
+    ['time 1.5', ub(500001, 1.5)], ['time -1', ub(500001, -1)], ['time "x"', ub(500001, 'x')],
+    ['cost NaN', ub(NaN, 175)], ['time Infinity', ub(500001, Infinity)], ['cost missing', { timeMin: 175 }],
+    ['cost past the safe whole numbers', ub(2 ** 53, 175)],
+    ['fields inherited', Object.create({ costMicroUsd: 500001, timeMin: 175 })],
+  ];
+  for (const [name, entry] of bads) {
+    const p = handPlan();
+    p.scenarios[1].budgets[ID] = entry;
+    assert.equal(unitBudget(p, UB_SCN, ONE('implement')), null, name);
+    assert.deepEqual(unitBudget(p, UB_SCN, ONE('spec')), ONE_WANT.spec, `${name}: spec still reads`);
+  }
+  // inherited from Object.prototype: the entry, then one field of it
+  const p = handPlan();
+  delete p.scenarios[1].budgets[ID];
+  try {
+    Object.prototype[ID] = ub(500001, 175);
+    assert.equal(p.scenarios[1].budgets[ID].timeMin, 175, 'the key is there, inherited');
+    assert.equal(unitBudget(p, UB_SCN, ONE('implement')), null, 'an inherited entry');
+  } finally { delete Object.prototype[ID]; }
+  const q = handPlan();
+  q.scenarios[1].budgets[ID] = { timeMin: 175 };
+  try {
+    Object.prototype.costMicroUsd = 500001;
+    assert.equal(unitBudget(q, UB_SCN, ONE('implement')), null, 'an inherited cost');
+  } finally { delete Object.prototype.costMicroUsd; }
+  // the plan's own fields too: scenarios reached only through Object.prototype are not read
+  const bare = { breakdown: handPlan().breakdown };
+  try {
+    Object.prototype.scenarios = handPlan().scenarios;
+    allNull(bare, UB_SCN, ONE, 'inherited scenarios');
+  } finally { delete Object.prototype.scenarios; }
+  // the sum of two safe whole numbers past the safe range is not a whole number the plan could hold
+  const big = handPlan();
+  big.scenarios[1].budgets['EP-one-S01.T2.work'] = ub(Number.MAX_SAFE_INTEGER, 175);
+  big.scenarios[1].budgets['EP-one-S01.T3.work'] = ub(Number.MAX_SAFE_INTEGER, 176);
+  assert.equal(unitBudget(big, UB_SCN, ONE('implement')), null, 'a sum past the safe whole numbers');
+});
+
+// Null-prototype objects count as plain: they are objects, not arrays (as lib.mjs isPlainObject reads them), and
+// have no inherited keys, so reading own properties from them is sound.
+test('unit budget: budgets and entries with a null prototype read as plain objects; the answer is new each call (TC-104)', () => {
+  const p = handPlan();
+  const nullProto = (o) => Object.assign(Object.create(null), o);
+  p.scenarios[1].budgets = nullProto(Object.fromEntries(Object.entries(p.scenarios[1].budgets).map(([k, v]) => [k, nullProto(v)])));
+  for (const st of UB_STEPS) assert.deepEqual(unitBudget(p, UB_SCN, ONE(st)), ONE_WANT[st], st);
+  // pure: the plan is not changed, and a changed answer does not change the next one
+  const q = handPlan();
+  const before = stableStringify(q);
+  const a = unitBudget(q, UB_SCN, ONE('implement'));
+  a.share.costMicroUsd = 1;
+  a.costMicroUsd = 1;
+  assert.deepEqual(unitBudget(q, UB_SCN, ONE('implement')), ONE_WANT.implement);
+  assert.notEqual(unitBudget(q, UB_SCN, ONE('pr')), unitBudget(q, UB_SCN, ONE('pr')), 'a new object each call');
+  assert.equal(stableStringify(q), before);
+  // plan() does not call it, so the plan does not change (the golden byte test)
+  const src = fs.readFileSync(MODEL, 'utf8');
+  const body = src.slice(src.indexOf('export function plan('), src.indexOf('\n}\n', src.indexOf('export function plan(')));
+  assert.ok(body.length > 0);
+  assert.doesNotMatch(body, /unitBudget/);
+});
+
+// TC-104 on the worked example: on Build balanced, each lane's five steps take each of its budget entries once.
+test('unit budget: only the contract steps are read, the scenario id must be text, and Object.prototype is never read (TC-104)', () => {
+  const p = handPlan();
+  const b = p.scenarios[1].budgets;
+  // entries for steps that are not contract steps: the unit form accepts the word, the step list must refuse it
+  for (const st of ['stop', 'work', 'deploy']) {
+    b[`EP-one-S01.${st}`] = ub(9, 9);
+    if (st !== 'work') for (const k of [1, 2, 3]) b[`EP-one-S01.T${k}.${st}`] = ub(9, 9); // as a task step too (.T<k>.work is implement's)
+    assert.equal(unitBudget(p, UB_SCN, ONE(st)), null, st);
+  }
+  // a scenario with no id, and one whose id is a number: only a text id is matched
+  p.scenarios.push({ budgets: clone(b) }, { id: 5, budgets: clone(b) });
+  for (const id of [undefined, null, 5]) allNull(p, id, ONE, `scenario id ${id}`);
+  for (const st of UB_STEPS) assert.deepEqual(unitBudget(p, UB_SCN, ONE(st)), ONE_WANT[st], `still read: ${st}`);
+  // a key added to Object.prototype must not change which activities a step sums
+  try {
+    for (const st of ['spec', 'tasks']) Object.prototype[st] = 'review';
+    for (const st of UB_STEPS) assert.deepEqual(unitBudget(handPlan(), UB_SCN, ONE(st)), ONE_WANT[st], `polluted: ${st}`);
+  } finally {
+    delete Object.prototype.spec;
+    delete Object.prototype.tasks;
+  }
+});
+
+test('unit budget: on the worked example Build balanced, each lane\'s units sum to that lane\'s budgets (TC-104)', () => {
+  const p = plan(inputs(), { calibrationVersion: 1 });
+  const s = byId(p, p.tracks['autopilot-build'].balanced);
+  assert.equal(s.id, 'autopilot-build/P2-tiered/k6');
+  const lanes = p.breakdown.epics.flatMap((e) => e.stories);
+  assert.equal(lanes.length, 9);
+  const story = (lane) => lane.id.replace(/@[^@]*$/, ''); // the story id the runner passes, not the lane id
+  const keys = Object.keys(s.budgets);
+  const seen = [];
+  let cost = 0, time = 0;
+  for (const lane of lanes) {
+    const n = lane.tasks;
+    const T = (from, suffix) => Array.from({ length: n - from + 1 }, (_, i) => `${lane.id}.T${from + i}.${suffix}`);
+    // written out here, not read back from the function: R10's table
+    const lists = { spec: [`${lane.id}.spec`], tasks: [`${lane.id}.tasks`], implement: T(2, 'work'), checks: T(1, 'checks'), review: T(1, 'review') };
+    const mine = keys.filter((k) => k.startsWith(`${lane.id}.`));
+    assert.deepEqual(Object.values(lists).flat().sort(), mine.slice().sort(), `${lane.id}: the five lists take each entry once`);
+    assert.equal(mine.length, 2 + (n - 1) + 2 * n, lane.id);
+    seen.push(...mine);
+    const sum = (ids, key) => ids.reduce((acc, id) => acc + s.budgets[id][key], 0);
+    let laneCost = 0, laneTime = 0;
+    for (const [st, ids] of Object.entries(lists)) {
+      const u = unitBudget(p, s.id, `${story(lane)}/${lane.repo}/${st}`);
+      assert.deepEqual([u.costMicroUsd, u.timeMin], [sum(ids, 'costMicroUsd'), sum(ids, 'timeMin')], `${lane.id} ${st}`);
+      laneCost += u.costMicroUsd;
+      laneTime += u.timeMin;
+    }
+    assert.deepEqual([laneCost, laneTime], [sum(mine, 'costMicroUsd'), sum(mine, 'timeMin')], `${lane.id}: the lane's budgets`);
+    for (const st of ['pr', 'merge']) assert.deepEqual(unitBudget(p, s.id, `${story(lane)}/${lane.repo}/${st}`), ZERO_UNIT, `${lane.id} ${st}`);
+    cost += laneCost;
+    time += laneTime;
+  }
+  // Build has no Shape, so the lanes hold every entry, and together they are the scenario's cost and work time
+  assert.deepEqual(seen.sort(), keys.slice().sort());
+  assert.deepEqual([cost, time], [101190996, 3789]);
+  assert.deepEqual([s.costMicroUsd.total, s.workTimeMin], [101190996, 3789]);
 });
