@@ -299,7 +299,7 @@ test('tracks: autopilot-build has no Shape activities, its stories start at once
 test('schema: scenarios and timelines have the contract fields and forms', () => {
   const p = plan(inputs(), { calibrationVersion: 1 });
   assert.equal(p.formulaVersion, FORMULA_VERSION);
-  assert.equal(p.formulaVersion, 'autopilot-model/2');
+  assert.equal(p.formulaVersion, 'autopilot-model/3');
   assert.deepEqual(Object.keys(p.tracks).sort(), ['autopilot-build', 'autopilot-full', 'classic']);
   assert.equal(p.calibrationVersion, 1);
   assert.match(p.inputsSha, /^[0-9a-f]{64}$/);
