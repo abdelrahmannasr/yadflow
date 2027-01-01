@@ -492,7 +492,8 @@ function budgetsOf(s, acts, times, costOf) {
 // `budgets` (not readable: null for every step, fail closed). `pr` and `merge` have no activity: {0, 0, null}. The
 // other steps sum their activities' entries; `share` is the implement sum ÷ (n − 1) or the checks sum ÷ n, each field
 // rounded down, else null. Every value is an own property, and every entry a plain object whose own `costMicroUsd` and
-// `timeMin` are whole numbers ≥ 0; anything else is null, never a guess. plan() does not call it.
+// `timeMin` are whole numbers ≥ 0; anything else is null, never a guess. plan() does not call it. A classic scenario has
+// no `.checks` or agent `.review` entries, so its checks and review units are null: pass an Autopilot scenario.
 // The contract's unit steps, as `unitIdOk` (stops.mjs) and the step record (record.mjs) list them.
 const UNIT_STEPS = Object.freeze(['spec', 'tasks', 'implement', 'checks', 'pr', 'review', 'merge']);
 const UNIT_FORM = /^[^/\s]+\/[^/\s]+\/[a-z]+$/;
@@ -524,9 +525,13 @@ export function unitBudget(plan, scenarioId, unit) {
     return true;
   };
   // One id at a time, stopping at the first that cannot be read, so a huge `n` ends at its first missing entry.
-  const suffix = { implement: 'work', checks: 'checks', review: 'review' }[step];
-  if (!suffix) { if (!addUp(`${lane}.${step}`)) return null; } // spec, tasks
-  else for (let k = step === 'implement' ? 2 : 1; k <= n; k++) if (!addUp(`${lane}.T${k}.${suffix}`)) return null;
+  // An explicit choice, never a lookup in an object literal, whose missing keys would fall through to Object.prototype.
+  if (step === 'spec' || step === 'tasks') {
+    if (!addUp(`${lane}.${step}`)) return null;
+  } else {
+    const suffix = step === 'implement' ? 'work' : step; // checks, review
+    for (let k = step === 'implement' ? 2 : 1; k <= n; k++) if (!addUp(`${lane}.T${k}.${suffix}`)) return null;
+  }
   if (!wholeAtLeast0(costMicroUsd) || !wholeAtLeast0(timeMin)) return null; // a sum past the safe whole numbers
   const by = step === 'implement' ? n - 1 : step === 'checks' ? n : 0;
   return { costMicroUsd, timeMin, share: by ? { costMicroUsd: fdiv(costMicroUsd, by), timeMin: fdiv(timeMin, by) } : null };

@@ -1486,12 +1486,36 @@ test('unit budget: budgets and entries with a null prototype read as plain objec
 });
 
 // TC-104 on the worked example: on Build balanced, each lane's five steps take each of its budget entries once.
+test('unit budget: only the contract steps are read, the scenario id must be text, and Object.prototype is never read (TC-104)', () => {
+  const p = handPlan();
+  const b = p.scenarios[1].budgets;
+  // entries for steps that are not contract steps: the unit form accepts the word, the step list must refuse it
+  for (const st of ['stop', 'work', 'deploy']) {
+    b[`EP-one-S01.${st}`] = ub(9, 9);
+    if (st !== 'work') for (const k of [1, 2, 3]) b[`EP-one-S01.T${k}.${st}`] = ub(9, 9); // as a task step too (.T<k>.work is implement's)
+    assert.equal(unitBudget(p, UB_SCN, ONE(st)), null, st);
+  }
+  // a scenario with no id, and one whose id is a number: only a text id is matched
+  p.scenarios.push({ budgets: clone(b) }, { id: 5, budgets: clone(b) });
+  for (const id of [undefined, null, 5]) allNull(p, id, ONE, `scenario id ${id}`);
+  for (const st of UB_STEPS) assert.deepEqual(unitBudget(p, UB_SCN, ONE(st)), ONE_WANT[st], `still read: ${st}`);
+  // a key added to Object.prototype must not change which activities a step sums
+  try {
+    for (const st of ['spec', 'tasks']) Object.prototype[st] = 'review';
+    for (const st of UB_STEPS) assert.deepEqual(unitBudget(handPlan(), UB_SCN, ONE(st)), ONE_WANT[st], `polluted: ${st}`);
+  } finally {
+    delete Object.prototype.spec;
+    delete Object.prototype.tasks;
+  }
+});
+
 test('unit budget: on the worked example Build balanced, each lane\'s units sum to that lane\'s budgets (TC-104)', () => {
   const p = plan(inputs(), { calibrationVersion: 1 });
   const s = byId(p, p.tracks['autopilot-build'].balanced);
   assert.equal(s.id, 'autopilot-build/P2-tiered/k6');
   const lanes = p.breakdown.epics.flatMap((e) => e.stories);
   assert.equal(lanes.length, 9);
+  const story = (lane) => lane.id.replace(/@[^@]*$/, ''); // the story id the runner passes, not the lane id
   const keys = Object.keys(s.budgets);
   const seen = [];
   let cost = 0, time = 0;
@@ -1507,13 +1531,13 @@ test('unit budget: on the worked example Build balanced, each lane\'s units sum 
     const sum = (ids, key) => ids.reduce((acc, id) => acc + s.budgets[id][key], 0);
     let laneCost = 0, laneTime = 0;
     for (const [st, ids] of Object.entries(lists)) {
-      const u = unitBudget(p, s.id, `${lane.id}/${lane.repo}/${st}`);
+      const u = unitBudget(p, s.id, `${story(lane)}/${lane.repo}/${st}`);
       assert.deepEqual([u.costMicroUsd, u.timeMin], [sum(ids, 'costMicroUsd'), sum(ids, 'timeMin')], `${lane.id} ${st}`);
       laneCost += u.costMicroUsd;
       laneTime += u.timeMin;
     }
     assert.deepEqual([laneCost, laneTime], [sum(mine, 'costMicroUsd'), sum(mine, 'timeMin')], `${lane.id}: the lane's budgets`);
-    for (const st of ['pr', 'merge']) assert.deepEqual(unitBudget(p, s.id, `${lane.id}/${lane.repo}/${st}`), ZERO_UNIT, `${lane.id} ${st}`);
+    for (const st of ['pr', 'merge']) assert.deepEqual(unitBudget(p, s.id, `${story(lane)}/${lane.repo}/${st}`), ZERO_UNIT, `${lane.id} ${st}`);
     cost += laneCost;
     time += laneTime;
   }
