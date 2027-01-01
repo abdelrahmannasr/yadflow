@@ -407,6 +407,8 @@ export function plan(inputs, calibration = null) {
       const hasTime = !na.has('time');
       const pools = { claude: !na.has('claude'), openai: !na.has('openai') };
       const total = pools.claude && pools.openai ? cost.claude + cost.openai : NA;
+      // R7: the work time is the sum of the agent activities' durations, so it is the same for every k.
+      const workTimeMin = hasTime ? acts.filter((a) => AGENT_KINDS.includes(a.kind)).reduce((n, a) => n + a.d, 0) : NA;
       for (let k = 1; k <= kMax; k++) {
         const sch = schedule(acts, k, lanes, c.lf);
         const timeMin = hasTime ? sch.makespan : NA;
@@ -416,6 +418,7 @@ export function plan(inputs, calibration = null) {
           // R11: the Build track is an estimate when it is computed from guessed stories, that is, when no epic is ready.
           ...(track === 'autopilot-build' && !ready.size ? { estimate: true } : {}),
           timeMin,
+          workTimeMin,
           timeP90Min: hasTime && !na.has('p90') ? sch.makespan + fdiv(z.p90 * sigma6, 6000) : NA,
           costMicroUsd: { claude: pools.claude ? cost.claude : NA, openai: pools.openai ? cost.openai : NA, total },
           limitShare: limitOk
@@ -425,7 +428,8 @@ export function plan(inputs, calibration = null) {
           unreviewedMerges: isAutopilot(track) ? merges : 0,
           riskScore: na.has('risk') ? NA : extraAttempts + (sameVendor ? merges * penalty : 0),
           hardStopAt: {
-            timeMin: hasTime && !na.has('ceiling') ? fdiv(sch.makespan * ceil, 1000) : NA,
+            // R8: the hard stop's time is the work time × the ceiling; `timeMin` stays the finish time.
+            timeMin: workTimeMin !== NA && !na.has('ceiling') ? fdiv(workTimeMin * ceil, 1000) : NA,
             costMicroUsd: total !== NA && !na.has('ceiling') ? fdiv(total * ceil, 1000) : NA,
           },
           _times: sch.times, _crit: c.critical, _acts: acts, _hasTime: hasTime, _costOf: costOf,
@@ -459,7 +463,8 @@ export function plan(inputs, calibration = null) {
 
 // R12: a named scenario's per-activity budgets, one per agent activity, sorted by id (the activities already are).
 // "not available" when its time or total cost is not known. The guard checks the sums against the scenario's total
-// cost and its work time (finish − start over the agents' timeline kinds); on valid inputs it cannot fire.
+// cost and its work time (finish − start over the agents' timeline kinds, and the scenario's `workTimeMin`); on valid
+// inputs it cannot fire.
 const AGENT_KINDS = ['author', 'spec', 'tasks', 'work', 'checks', 'agent-gate', 'agent-review'];
 function budgetsOf(s, acts, times, costOf) {
   if (!Number.isSafeInteger(s.timeMin) || !Number.isSafeInteger(s.costMicroUsd.total)) return NA;
@@ -472,7 +477,7 @@ function budgetsOf(s, acts, times, costOf) {
     time += a.d;
   }
   const work = acts.filter((a) => AGENT_KINDS.includes(a.kind)).reduce((n, a) => n + times[a.id].f - times[a.id].s, 0);
-  if (cost !== s.costMicroUsd.total || time !== work) {
+  if (cost !== s.costMicroUsd.total || time !== work || work !== s.workTimeMin) {
     throw new Error(`model: the budgets of ${s.id} do not sum to its cost and work time`);
   }
   return budgets;

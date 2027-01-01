@@ -176,13 +176,19 @@ test('not available: an unknown review token count makes the Codex pool and what
 test('not available: each input group feeds only its own fields, as "not available", never a number', () => {
   const cases = [
     ['durations.taskWork', (i) => { i.durations.taskWork = { value: NA, status: NA }; },
-      (s) => [s.timeMin, s.timeP90Min, s.hardStopAt.timeMin], (s) => [s.costMicroUsd.total]],
+      (s) => [s.timeMin, s.timeP90Min, s.workTimeMin, s.hardStopAt.timeMin], (s) => [s.costMicroUsd.total]],
     ['rates.stopPerTask', (i) => { i.rates.stopPerTask.status = 'not-available'; },
-      (s) => (isAuto(s) ? [s.timeMin, s.ownerActionsPermille] : []), (s) => (s.track === 'classic' ? [s.timeMin, s.ownerActionsPermille] : [s.costMicroUsd.total])],
+      (s) => (isAuto(s) ? [s.timeMin, s.workTimeMin, s.hardStopAt.timeMin, s.ownerActionsPermille] : []),
+      (s) => (s.track === 'classic' ? [s.timeMin, s.workTimeMin, s.ownerActionsPermille] : [s.costMicroUsd.total])],
+    // The owner's answer time is not agent work, but an unknown time makes the work time unknown too (R7), so the
+    // hard stop fails closed. Classic has no critical stops, so it keeps its numbers.
+    ['durations.ownerStopResponse', (i) => { i.durations.ownerStopResponse.status = 'not-available'; },
+      (s) => (isAuto(s) ? [s.timeMin, s.timeP90Min, s.workTimeMin, s.hardStopAt.timeMin] : []),
+      (s) => (s.track === 'classic' ? [s.timeMin, s.workTimeMin, s.hardStopAt.timeMin] : [s.costMicroUsd.total])],
     ['rates.sameVendorReviewPenaltyPermille', (i) => { delete i.rates.sameVendorReviewPenaltyPermille; },
       (s) => (s.policy === 'P1-frontier' ? [s.riskScore] : []), (s) => (s.policy === 'P1-frontier' ? [s.timeMin] : [s.riskScore])],
     ['zTable', (i) => { i.zTable.status = 'not-available'; }, (s) => [s.timeP90Min], (s) => [s.timeMin]],
-    ['ceilingPermille', (i) => { i.ceilingPermille.value = NA; }, (s) => [s.hardStopAt.timeMin, s.hardStopAt.costMicroUsd], (s) => [s.timeMin]],
+    ['ceilingPermille', (i) => { i.ceilingPermille.value = NA; }, (s) => [s.hardStopAt.timeMin, s.hardStopAt.costMicroUsd], (s) => [s.timeMin, s.workTimeMin]],
     ['prices.sonnet', (i) => { i.prices.sonnet.status = 'not-available'; },
       (s) => (s.policy === 'P1-frontier' || s.track === 'classic' ? [] : [s.costMicroUsd.claude, s.costMicroUsd.total]), (s) => [s.timeMin]],
     ['rates.rework.implement', (i) => { i.rates.rework.implement.status = 'not-available'; },
@@ -298,7 +304,7 @@ test('schema: scenarios and timelines have the contract fields and forms', () =>
   assert.equal(p.calibrationVersion, 1);
   assert.match(p.inputsSha, /^[0-9a-f]{64}$/);
   assert.deepEqual(p.scenarios.map((s) => s.id), p.scenarios.map((s) => s.id).slice().sort());
-  const fields = ['agents', 'costMicroUsd', 'hardStopAt', 'id', 'limitShare', 'ownerActionsPermille', 'policy', 'riskScore', 'timeMin', 'timeP90Min', 'track', 'unreviewedMerges'];
+  const fields = ['agents', 'costMicroUsd', 'hardStopAt', 'id', 'limitShare', 'ownerActionsPermille', 'policy', 'riskScore', 'timeMin', 'timeP90Min', 'track', 'unreviewedMerges', 'workTimeMin'];
   const kinds = ['author', 'spec', 'tasks', 'work', 'checks', 'agent-gate', 'agent-review', 'human-gate', 'human-review', 'owner-stop', 'owner-deploy'];
   for (const s of p.scenarios) {
     assert.match(s.id, /^(autopilot-build|autopilot-full|classic)\/[^/]+\/k\d+$/);
@@ -311,6 +317,7 @@ test('schema: scenarios and timelines have the contract fields and forms', () =>
     assert.deepEqual(Object.keys(s.costMicroUsd).sort(), ['claude', 'openai', 'total']);
     assert.equal(s.costMicroUsd.total, s.costMicroUsd.claude + s.costMicroUsd.openai);
     assert.deepEqual(Object.keys(s.hardStopAt).sort(), ['costMicroUsd', 'timeMin']);
+    assert.ok(Number.isSafeInteger(s.workTimeMin) && s.workTimeMin > 0, `${s.id}: workTimeMin is a whole number of minutes`);
     assert.ok(s.limitShare === NA || Object.keys(s.limitShare).sort().join() === 'fiveHourPermille,weekPermille');
   }
   for (const track of TRACKS) {
@@ -700,6 +707,7 @@ test('budgets: each named scenario has whole-number budgets, sorted by id, summi
   // and the work time do not move. Only the classic fastest's finish moves, 4660 → 4688 (the worked-example test above).
   // T09: on the Autopilot tracks every task gains a `.checks` entry, 2 per lane (worked example 9 lanes: 45 → 63,
   // 53 → 71; two ready epics 3 lanes: 15 → 21). Its minutes come out of the review, so the work time does not move.
+  // T10: the work time column is now also the scenario's own `workTimeMin` (R7), so it is read both ways below.
   const goals = [
     ['worked example', inputs(), [
       ['autopilot-build', 'fastest', 'autopilot-build/P1-frontier/k6', 4515, 156430305, 63, 3735],
@@ -724,7 +732,7 @@ test('budgets: each named scenario has whole-number budgets, sorted by id, summi
       const at = `${goal} ${track} ${pick}`;
       assert.equal(p.tracks[track][pick], id, at);
       const s = byId(p, id);
-      assert.deepEqual([s.timeMin, s.costMicroUsd.total, Object.keys(s.budgets).length, workTime(s)], [timeMin, cost, entries, work], at);
+      assert.deepEqual([s.timeMin, s.costMicroUsd.total, Object.keys(s.budgets).length, workTime(s), s.workTimeMin], [timeMin, cost, entries, work, work], at);
     }
     for (const track of TRACKS) {
       for (const s of named(p, track)) {
@@ -739,6 +747,7 @@ test('budgets: each named scenario has whole-number budgets, sorted by id, summi
         const all = Object.values(s.budgets);
         assert.equal(all.reduce((n, b) => n + b.costMicroUsd, 0), s.costMicroUsd.total, `${at}: the costs sum to the cost`);
         assert.equal(all.reduce((n, b) => n + b.timeMin, 0), workTime(s), `${at}: the times sum to the work time`);
+        assert.equal(all.reduce((n, b) => n + b.timeMin, 0), s.workTimeMin, `${at}: the times sum to workTimeMin`);
       }
       for (const s of p.scenarios.filter((x) => x.track === track && !x.timeline)) assert.equal(s.budgets, undefined, `${goal} ${s.id}: not named, no budgets`);
     }
@@ -814,8 +823,12 @@ test('planning task: .spec then .tasks in place of T1.work, and cost, risk and w
   }
   // Every scenario's cost (each pool) and risk, against /2.
   assert.deepEqual(p.scenarios.map((s) => s.id), v2.scenarios.map((s) => s.id));
+  // T10: /2 has no `workTimeMin`; its work time is its named scenario's budget minutes (R14a), the same for every k
+  // of one track and policy. Every /3 scenario's `workTimeMin` must equal it.
+  assert.ok(v2.scenarios.every((o) => !('workTimeMin' in o)), 'the frozen /2 golden has no workTimeMin');
   for (const s of p.scenarios) {
     const o = v2.scenarios.find((x) => x.id === s.id);
+    assert.equal(s.workTimeMin, budgetTime(namedOf(v2, s.track, s.policy)), `${s.id}: workTimeMin is the /2 work time`);
     assert.deepEqual(s.costMicroUsd, o.costMicroUsd, `${s.id}: cost`);
     assert.equal(s.riskScore, o.riskScore, `${s.id}: risk (the attempts are counted once, on .tasks)`);
     assert.equal(s.ownerActionsPermille, o.ownerActionsPermille, `${s.id}: owner actions`);
@@ -833,6 +846,7 @@ test('planning task: .spec then .tasks in place of T1.work, and cost, risk and w
       assert.ok(now && then, `${track}/${policy} has a named scenario`);
       groups++;
       assert.equal(budgetTime(now), budgetTime(then), `${track}/${policy}: work time`);
+      assert.equal(now.workTimeMin, budgetTime(then), `${track}/${policy}: workTimeMin`);
       for (const { id } of lanesOf(p)) {
         for (const key of ['costMicroUsd', 'timeMin']) {
           assert.equal(sumOf(now.budgets, `${id}.`, key), sumOf(then.budgets, `${id}.`, key), `${now.id}: ${id} ${key}`);
@@ -983,7 +997,7 @@ test('the share input: the fixture holds 667, provisional; 0 and 1000 throw; mis
     const p = plan(inp, { calibrationVersion: 1 });
     for (const s of p.scenarios) {
       const at = `${name}: ${s.id}`;
-      for (const v of [s.timeMin, s.timeP90Min, s.hardStopAt.timeMin, s.hardStopAt.costMicroUsd,
+      for (const v of [s.timeMin, s.timeP90Min, s.workTimeMin, s.hardStopAt.timeMin, s.hardStopAt.costMicroUsd,
         s.costMicroUsd.claude, s.costMicroUsd.openai, s.costMicroUsd.total]) assert.equal(v, NA, at);
       assert.equal(typeof s.riskScore, 'number', `${at}: risk does not read the share`);
       if (s.timeline) assert.equal(s.budgets, NA, `${at}: budgets`);
@@ -1132,4 +1146,101 @@ test('checks: a story id that sorts between a .checks and its review does not sp
     'autopilot-build/P1-frontier/k2': 4265, 'autopilot-build/P2-tiered/k2': 4277, 'autopilot-build/P3-lean/k2': 4287,
     'autopilot-full/P1-frontier/k2': 4265, 'autopilot-full/P2-tiered/k2': 4277, 'autopilot-full/P3-lean/k2': 4287,
   });
+});
+
+// ---- EP-autopilot-run-budgets-S01 T10: work time and the hard stop (R7, R8) ----
+const AGENT_KIND_SET = new Set(AGENT_KINDS);
+const agentMinutes = (inp, track, policy) => activitiesOf(inp, track, policy).filter((a) => AGENT_KIND_SET.has(a.kind)).reduce((n, a) => n + a.d, 0);
+
+// TC-99
+test('work time: workTimeMin is the agent kinds\' minutes, the same for every k; the hard stop is it × the ceiling (TC-99)', () => {
+  const inp = inputs();
+  const p = plan(inp, { calibrationVersion: 1 });
+  assert.equal(inp.ceilingPermille.value, 2000);
+  let groups = 0;
+  for (const track of TRACKS) {
+    for (const pol of policiesOf(inp, track)) {
+      const all = p.scenarios.filter((s) => s.track === track && s.policy === pol.id);
+      const work = agentMinutes(inp, track, pol.id);
+      assert.ok(all.length > 1, `${track}/${pol.id}: more than one k`);
+      groups++;
+      for (const s of all) {
+        assert.equal(s.workTimeMin, work, `${s.id}: the sum of its agent activities' minutes, whatever k`);
+        assert.equal(s.hardStopAt.timeMin, Math.floor(s.workTimeMin * 2000 / 1000), `${s.id}: hard stop = work time × 2000‰`);
+        assert.equal(s.hardStopAt.costMicroUsd, Math.floor(s.costMicroUsd.total * 2000 / 1000), `${s.id}: the cost stop is unchanged`);
+        assert.ok(s.timeMin > s.workTimeMin, `${s.id}: on the worked example timeMin stays above the work time, since its deploy wait alone is 3407 min (not a rule: many agents and a short deploy can finish below it)`);
+      }
+      // On the named scenario the budgets sum to it (and budgetsOf's own sum check did not throw building the plan).
+      const n = namedOf(p, track, pol.id);
+      assert.equal(budgetTime(n), n.workTimeMin, `${n.id}: the budgets' minutes sum to workTimeMin`);
+    }
+  }
+  assert.equal(groups, 7);
+  // The worked example, pinned. Was finish × 2 (classic k3 4688 → 9376; autopilot-full P1 k6 4611 → 9222).
+  assert.deepEqual([byId(p, 'classic/classic-today/k3').workTimeMin, byId(p, 'classic/classic-today/k3').hardStopAt.timeMin], [3241, 6482]);
+  assert.deepEqual([byId(p, 'autopilot-full/P1-frontier/k6').workTimeMin, byId(p, 'autopilot-full/P1-frontier/k6').hardStopAt.timeMin], [3927, 7854]);
+});
+
+// TC-99, by hand: the one-issue, two-task input of TC-11, on classic and on Full Autopilot.
+test('work time: one issue, two tasks, worked out by hand on classic and on Full Autopilot (TC-99)', () => {
+  const inp = inputs();
+  inp.goal.items = inp.goal.items.slice(0, 1);
+  inp.sizing.tasksPerStory.value = { a: 1, m: 1, b: 1 };
+  const p = plan(inp, { calibrationVersion: 1 });
+  // Classic (no `checks`, the gates and the PR waits are human): the agent kinds are the epic 25 and stories 25
+  // (author, ⌊(10 + 4 × 20 + 60) ÷ 6⌋), `.spec` 118, `.tasks` 59 and `.T2.work` 172 (as TC-11 works them out).
+  // 25 + 25 + 118 + 59 + 172 = 399; the hard stop ⌊399 × 2000 ÷ 1000⌋ = 798, not the finish 4108 × 2 = 8216.
+  const c = byId(p, 'classic/classic-today/k1');
+  assert.deepEqual([c.timeMin, c.workTimeMin, c.hardStopAt.timeMin], [4108, 399, 798]);
+  // Full Autopilot, P2 (build on Sonnet, plan on Opus): each agent gate ⌊(5 + 5 + 4 × (10 + 10) + 30 + 20) ÷ 6⌋ = 23;
+  // task 1: E = attempts(16 × 2 + 25) = ⌊1,000,000 ÷ 943⌋ = 1060‰, d = ⌊1020 × 1060 ÷ 6000⌋ = 180, so `.spec`
+  // ⌊180 × 667 ÷ 1000⌋ = 120 and `.tasks` 60; task 2: E = attempts(32) = ⌊1,000,000 ÷ 968⌋ = 1033‰,
+  // d = ⌊1020 × 1033 ÷ 6000⌋ = 175; each task's `.checks` ⌊(5 + 4 × 10 + 20) ÷ 6⌋ = 10 and its review
+  // ⌊(15 + 4 × 30 + 65) ÷ 6⌋ − 10 = 23. The owner's stops (28 each) and the deploy (3407) are not agent kinds.
+  // 25 + 23 + 25 + 23 + 120 + 60 + 10 + 23 + 175 + 10 + 23 = 517; the hard stop 1034.
+  const a = byId(p, 'autopilot-full/P2-tiered/k1');
+  assert.deepEqual([a.timeMin, a.workTimeMin, a.hardStopAt.timeMin], [3980, 517, 1034]);
+  const len = Object.fromEntries(a.timeline.map((x) => [x.id, x.finish - x.start]));
+  assert.deepEqual(Object.fromEntries(Object.entries(len).filter(([id]) => AGENT_KIND_SET.has(a.timeline.find((x) => x.id === id).kind))),
+    { 'E1.epic': 25, 'E1.epic-review': 23, 'E1.stories': 25, 'E1.stories-review': 23, 'E1-S1.spec': 120, 'E1-S1.tasks': 60,
+      'E1-S1.T1.checks': 10, 'E1-S1.T1.review': 23, 'E1-S1.T2.work': 175, 'E1-S1.T2.checks': 10, 'E1-S1.T2.review': 23 });
+});
+
+// TC-99, not available: a duration not known gives no work time and no hard-stop time; the ceiling only the latter.
+test('work time: a duration or the share not available gives workTimeMin and hardStopAt.timeMin "not available" (TC-99)', () => {
+  // The CI time is read on the Autopilot tracks only (classic has no `checks` and its PR wait is measured whole), so
+  // classic keeps its work time then; the task work and the share (R1, fail closed) are read on every track.
+  const cases = [
+    ['durations.ci', (i) => { i.durations.ci.status = 'not-available'; }, isAuto],
+    ['durations.taskWork', (i) => { i.durations.taskWork.value = NA; }, () => true],
+    ['rates.specSharePermille', (i) => { i.rates.specSharePermille.status = 'not-available'; }, () => true],
+    // not an agent duration, but the scenario's time is not known, so neither is its work time (R7)
+    ['durations.deployWait', (i) => { i.durations.deployWait.status = 'not-available'; }, () => true],
+  ];
+  for (const [name, change, reads] of cases) {
+    const inp = inputs();
+    change(inp);
+    for (const s of plan(inp, { calibrationVersion: 1 }).scenarios) {
+      if (!reads(s)) { assert.equal(s.workTimeMin, 3241, `${name}: ${s.id} does not read it`); continue; }
+      assert.equal(s.workTimeMin, NA, `${name}: ${s.id}`);
+      assert.equal(s.hardStopAt.timeMin, NA, `${name}: ${s.id}`);
+    }
+  }
+  const inp = inputs();
+  inp.ceilingPermille.status = 'not-available';
+  const want = plan(inputs(), { calibrationVersion: 1 });
+  for (const s of plan(inp, { calibrationVersion: 1 }).scenarios) {
+    assert.equal(s.workTimeMin, byId(want, s.id).workTimeMin, `ceiling: ${s.id} keeps its work time`);
+    assert.equal(s.hardStopAt.timeMin, NA, `ceiling: ${s.id}`);
+  }
+});
+
+// TC-99, R8 read through another ceiling: 1500‰ is not a plain doubling, and it rounds down.
+test('work time: the hard stop reads the ceiling and rounds down: 3241 at 1500‰ is 4861 (TC-99)', () => {
+  const inp = inputs();
+  inp.ceilingPermille.value = 1500;
+  const p = plan(inp, { calibrationVersion: 1 });
+  // ⌊3241 × 1500 ÷ 1000⌋ = ⌊4861.5⌋ = 4861
+  assert.deepEqual([byId(p, 'classic/classic-today/k3').workTimeMin, byId(p, 'classic/classic-today/k3').hardStopAt.timeMin], [3241, 4861]);
+  for (const s of p.scenarios) assert.equal(s.hardStopAt.timeMin, Math.floor(s.workTimeMin * 1500 / 1000), s.id);
 });
