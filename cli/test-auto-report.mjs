@@ -1253,6 +1253,15 @@ test('TC-38: the saved report is found the way `yad reports open` finds it, and 
   } finally { s.done(); }
 });
 
+test('R21: the small line under the hard stop sits under the value, in the body font, and may wrap', () => {
+  const css = readView('page.css');
+  const rule = /\.mirror td\.v small \{([^}]*)\}/.exec(css)?.[1] || '';
+  assert.match(rule, /display: block;/, 'its own line, not run into the amount');
+  assert.match(rule, /var\(--sans\)/, 'the body font, not the value cell\'s mono');
+  assert.match(rule, /white-space: normal;/, 'the value cell does not wrap; this line may');
+  assert.match(rule, /color: var\(--muted\);/);
+});
+
 test('TC-41: the page styles use only the 7 roles, the 3 stacks and the two marks, and no colour of their own', () => {
   const css = readView('page.css');
   const allowed = new Set([...B.ROLES.flatMap((r) => [`--brand-${r}`, `--brand-dark-${r}`]), ...B.FONT_SLOTS.map((x) => `--brand-font-${x}`), '--brand-mark', '--brand-mark-night']);

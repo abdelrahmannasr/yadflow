@@ -220,6 +220,7 @@ section > h2 { margin-bottom: 16px; }
 .mirror td.v button { all: unset; cursor: pointer; border-bottom: 2px dotted var(--muted); }
 .mirror td.v button:hover { color: var(--primary); border-bottom-color: var(--primary); }
 .mirror td.v button:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; border-radius: 4px; }
+.mirror td.v small { display: block; margin-top: 2px; font: 400 0.82rem/1.4 var(--sans); letter-spacing: 0; color: var(--muted); white-space: normal; }
 .mirror td.d { color: var(--text); font-weight: 700; }
 .mirror td.d small { display: block; color: var(--muted); font-weight: 400; }
 @media (max-width: 640px) {
