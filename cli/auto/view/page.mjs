@@ -6,7 +6,7 @@
 // clock and draws through the DOM and the CSSOM only (no `style=""`, which the page's CSP blocks).
 //
 // How it is inlined (cli/auto/report.mjs): the page's one module script is model.mjs as it is, then the line
-// `const __yadModel = Object.freeze({ plan, stableStringify, NA, isNotAvailable });`, then this file inside a function,
+// `const __yadModel = Object.freeze({ plan, stableStringify, NA, isNotAvailable, FORMULA_VERSION });`, then this file inside a function,
 // with its one import line made `const Model = __yadModel;` and its `export ` words dropped. In Node (the tests) it is
 // imported as it is: the pure helpers are exported, and `start(doc, win)` draws into the document it is given.
 import * as Model from '../model.mjs';
@@ -23,6 +23,15 @@ export function span(min) {
   return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
 }
 export const mins = (min) => (isNA(min) ? NA : `${int(min)} min`);
+// Agent work time (the minutes the agents work, added up): hours and minutes, never days, the minutes in two digits
+// once there are hours (45 → 45 min, 760 → 12 h 40 min, 7565 → 126 h 05 min). The finish time keeps `span`.
+export function workTime(min) {
+  if (isNA(min) || min < 0) return NA;
+  const h = Math.floor(min / 60), m = min % 60;
+  return h ? `${group(h)} h ${String(m).padStart(2, '0')} min` : `${m} min`;
+}
+// Whether a plan was worked out by this page's formula (a plan of an older formula has no work time to show).
+export const isCurrentFormula = (plan) => plan?.formulaVersion === Model.FORMULA_VERSION;
 export function usd(micro) {
   if (isNA(micro)) return NA;
   const cents = Math.floor((micro + 5000) / 10000);
@@ -430,8 +439,11 @@ export function traceFor(kind, sc, { inputs, plan, edited = new Set() } = {}) {
     const ceil = raw(fieldAt(inputs, 'ceilingPermille'));
     const hs = sc.hardStopAt || {};
     out.title = `Hard stop · ${name}`;
-    out.what = 'A run that passes the plan warns you; one that reaches this line stops.';
-    out.eq = `hard stop = plan × ceiling\n  time = ${int(sc.timeMin)} × ${isNA(ceil) ? NA : `${int(ceil)}‰`} = ${mins(hs.timeMin)}\n  cost = ${usd(cost.total)} × ${isNA(ceil) ? NA : `${int(ceil)}‰`} = ${usd(hs.costMicroUsd)}`;
+    const times = isNA(ceil) ? NA : `${int(ceil)}‰`;
+    out.what = 'A run adds up the minutes its agents work; it does not watch the clock. A run that passes the plan warns you; one that reaches this line stops.';
+    const time = isNA(sc.workTimeMin) ? '  time = not available'
+      : `  time = ${int(sc.workTimeMin)} min of agent work × ${times} = ${isNA(hs.timeMin) ? NA : `${workTime(hs.timeMin)} of agent work`}`;
+    out.eq = `hard stop = the plan × ceiling\n${time}\n  cost = ${usd(cost.total)} × ${times} = ${usd(hs.costMicroUsd)}`;
     out.inputs = ['ceilingPermille'].map(IN);
   } else {
     const L = sc.limitShare && typeof sc.limitShare === 'object' ? sc.limitShare : null;
@@ -748,6 +760,11 @@ export function start(doc, win) {
       el('td', { class: 'v', 'data-col': 'Autopilot' }, va), el('td', { class: 'v', 'data-col': 'Classic' }, vc), el('td', { class: 'd' }, diff));
     const ha = a.ownerActionsPermille, hc = c.ownerActionsPermille;
     const hs = a.hardStopAt || {};
+    // The hard stop: agent work (minutes added up, not the clock) and cost. A plan of an older formula has none to show.
+    const current = isCurrentFormula(state.plan);
+    const stopCell = !current ? el('span', { class: 'na', text: 'not available: plan again' })
+      : isNA(hs.timeMin) && isNA(hs.costMicroUsd) ? num(NA)
+        : [traceBtn(`${isNA(a.workTimeMin) || isNA(hs.timeMin) ? NA : `${workTime(hs.timeMin)} of agent work`} · ${usd(hs.costMicroUsd)}`, 'stopAt', a.id), el('small', { text: 'agent minutes added up, not the clock' })];
     $('mirror').replaceChildren(
       el('thead', {}, el('tr', {}, el('th', { text: '' }), el('th', { text: `Autopilot · ${a.id.split('/').slice(1).join(' ')}` }), el('th', { text: 'Classic' }), el('th', { text: 'Difference' }))),
       el('tbody', {},
@@ -759,8 +776,8 @@ export function start(doc, win) {
         row('Merges no person reviews', traceBtn(int(a.unreviewedMerges), 'merges', a.id), traceBtn(int(c.unreviewedMerges), 'merges', c.id),
           el('span', {}, isNA(a.unreviewedMerges) ? num(NA) : `${a.unreviewedMerges - (isNA(c.unreviewedMerges) ? 0 : c.unreviewedMerges)} more`, el('small', { text: 'each checked by CI and an agent reviewer' }))),
         row('Risk score', traceBtn(int(a.riskScore), 'risk', a.id), traceBtn(int(c.riskScore), 'risk', c.id), d(a.riskScore, c.riskScore, 'risk')),
-        row('Hard stop at', isNA(hs.timeMin) && isNA(hs.costMicroUsd) ? num(NA) : traceBtn(`${span(hs.timeMin)} · ${usd(hs.costMicroUsd)}`, 'stopAt', a.id),
-          el('span', { text: 'no run, no stop' }), el('span', { text: 'Autopilot warns at 1× the plan, stops at this line' })),
+        row('Hard stop at', stopCell, el('span', { text: 'no run, no stop' }),
+          el('span', { text: current && !isNA(a.workTimeMin) ? `warns at ${workTime(a.workTimeMin)} of agent work (1× the plan), stops at this line` : 'warns at 1× the plan, stops at this line' })),
       ),
     );
   }

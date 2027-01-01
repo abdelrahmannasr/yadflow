@@ -14,7 +14,7 @@ import { saveReport } from '../reports-dir.mjs';
 
 export const REPORT_KIND = 'autopilot-plan';
 export const DATA_ID = 'autopilot-data';
-export const MODEL_LINE = 'const __yadModel = Object.freeze({ plan, stableStringify, NA, isNotAvailable });';
+export const MODEL_LINE = 'const __yadModel = Object.freeze({ plan, stableStringify, NA, isNotAvailable, FORMULA_VERSION });';
 export const PAGE_IMPORT = "import * as Model from '../model.mjs';";
 const MODEL_FILE = new URL('./model.mjs', import.meta.url);
 const VIEW = new URL('./view/', import.meta.url);

@@ -1253,6 +1253,15 @@ test('TC-38: the saved report is found the way `yad reports open` finds it, and 
   } finally { s.done(); }
 });
 
+test('R21: the small line under the hard stop sits under the value, in the body font, and may wrap', () => {
+  const css = readView('page.css');
+  const rule = /\.mirror td\.v small \{([^}]*)\}/.exec(css)?.[1] || '';
+  assert.match(rule, /display: block;/, 'its own line, not run into the amount');
+  assert.match(rule, /var\(--sans\)/, 'the body font, not the value cell\'s mono');
+  assert.match(rule, /white-space: normal;/, 'the value cell does not wrap; this line may');
+  assert.match(rule, /color: var\(--muted\);/);
+});
+
 test('TC-41: the page styles use only the 7 roles, the 3 stacks and the two marks, and no colour of their own', () => {
   const css = readView('page.css');
   const allowed = new Set([...B.ROLES.flatMap((r) => [`--brand-${r}`, `--brand-dark-${r}`]), ...B.FONT_SLOTS.map((x) => `--brand-font-${x}`), '--brand-mark', '--brand-mark-night']);
@@ -1276,4 +1285,94 @@ test('the page uses only the model names the inlined page is given', () => {
   const names = new Set([...readView('page.mjs').matchAll(/\bModel\.([A-Za-z_]+)/g)].map((m) => m[1]));
   const given = new Set(/Object\.freeze\(\{ ([^}]+) \}\)/.exec(RP.MODEL_LINE)[1].split(', '));
   assert.deepEqual([...names].filter((n) => !given.has(n)), []);
+  // R21: the page reads the formula version from the model, never writes it a second time.
+  assert.ok(names.has('FORMULA_VERSION') && given.has('FORMULA_VERSION'));
+  assert.equal(/autopilot-model\/\d/.test(readView('page.mjs')), false);
+});
+
+// ---- EP-autopilot-run-budgets-S01 R20 to R23 (T15): the hard stop in agent work (TC-105) ---------------------------
+test('TC-105, R20: the agent-work form is hours and minutes, never days, the minutes in two digits once there are hours', () => {
+  assert.deepEqual([45, 760, 7565, 0, 59, 60, 61, 1440, 60_000].map(PG.workTime),
+    ['45 min', '12 h 40 min', '126 h 05 min', '0 min', '59 min', '1 h 00 min', '1 h 01 min', '24 h 00 min', '1,000 h 00 min']);
+  assert.deepEqual([PG.workTime(M.NA), PG.workTime(undefined), PG.workTime(1.5), PG.workTime(-5), PG.workTime(-60)], [PG.NA, PG.NA, PG.NA, PG.NA, PG.NA]);
+  assert.equal(PG.span(7565), '5 d 6 h', 'the finish time keeps its own form');
+});
+
+// The "Hard stop at" row's three cells, and the scenario the Autopilot column shows.
+const stopRow = (p) => {
+  const tr = p.doc.querySelectorAll('#mirror tbody tr').find((r) => r.querySelector('th').textContent === 'Hard stop at');
+  const [v, c, d] = tr.querySelectorAll('td');
+  return { v, c, d };
+};
+const mirrorRows = (p) => p.doc.querySelectorAll('#mirror tbody tr').map((r) => r.textContent);
+const openStopTrace = (p) => { p.doc.querySelector('#mirror button[data-trace="stopAt"]').click(); return { what: p.doc.querySelector('#trace-body .what').textContent, eq: p.doc.querySelector('#trace-body .eq').textContent.split('\n') }; };
+
+test('TC-105, R21, R22: on the worked example, the hard stop reads in agent work, and the trace\'s sums add up', () => {
+  const data = pageData();
+  const p = pageDom(data);
+  const a = shownOf(data.plan);
+  const ceil = data.inputs.ceilingPermille.value;
+  assert.equal(data.plan.formulaVersion, M.FORMULA_VERSION);
+  assert.ok(Number.isSafeInteger(a.workTimeMin) && a.workTimeMin > 0 && Number.isSafeInteger(ceil));
+  // The model's own numbers: the stop is ⌊work × ceiling ÷ 1000⌋, never the finish time × the ceiling.
+  assert.equal(a.hardStopAt.timeMin, Math.floor((a.workTimeMin * ceil) / 1000));
+  assert.equal(a.hardStopAt.costMicroUsd, Math.floor((a.costMicroUsd.total * ceil) / 1000));
+  const work = PG.workTime(a.hardStopAt.timeMin);
+  const { v, c, d } = stopRow(p);
+  assert.equal(v.querySelector('button').textContent, `${work} of agent work · ${PG.usd(a.hardStopAt.costMicroUsd)}`);
+  assert.equal(v.querySelector('small').textContent, 'agent minutes added up, not the clock');
+  assert.equal(c.textContent, 'no run, no stop');
+  assert.equal(d.textContent, `warns at ${PG.workTime(a.workTimeMin)} of agent work (1× the plan), stops at this line`);
+  const t = openStopTrace(p);
+  assert.equal(p.text('trace-h'), 'Hard stop · Balanced Autopilot');
+  assert.equal(t.what, 'A run adds up the minutes its agents work; it does not watch the clock. A run that passes the plan warns you; one that reaches this line stops.');
+  assert.deepEqual(t.eq, [
+    'hard stop = the plan × ceiling',
+    `  time = ${PG.int(a.workTimeMin)} min of agent work × ${PG.int(ceil)}‰ = ${work} of agent work`,
+    `  cost = ${PG.usd(a.costMicroUsd.total)} × ${PG.int(ceil)}‰ = ${PG.usd(a.hardStopAt.costMicroUsd)}`,
+  ]);
+  // The time line adds up: read its numbers back and work the product out again.
+  const [, w, k, h, m] = /^ {2}time = ([\d,]+) min of agent work × ([\d,]+)‰ = (?:([\d,]+) h )?(\d+) min of agent work$/.exec(t.eq[1]);
+  const n = (x) => Number(String(x ?? 0).replace(/,/g, ''));
+  assert.equal(Math.floor((n(w) * n(k)) / 1000), n(h) * 60 + n(m));
+});
+
+test('TC-105, R21, R22: with no work time, the row reads "not available · $…", the trace says so, and the Difference is short', () => {
+  const data = pageData();
+  const a = shownOf(data.plan);
+  a.workTimeMin = M.NA;
+  a.hardStopAt.timeMin = M.NA;
+  const p = pageDom(data);
+  const { v, c, d } = stopRow(p);
+  assert.equal(v.querySelector('button').textContent, `not available · ${PG.usd(a.hardStopAt.costMicroUsd)}`);
+  assert.match(v.querySelector('button').textContent, /^not available · \$[\d,]+\.\d\d$/);
+  assert.equal(c.textContent, 'no run, no stop');
+  assert.equal(d.textContent, 'warns at 1× the plan, stops at this line');
+  const t = openStopTrace(p);
+  assert.equal(t.eq[1], '  time = not available');
+  assert.equal(t.eq[2], `  cost = ${PG.usd(a.costMicroUsd.total)} × ${PG.int(data.inputs.ceilingPermille.value)}‰ = ${PG.usd(a.hardStopAt.costMicroUsd)}`);
+});
+
+test('TC-105, R21, R22: the cell and the trace both read the work time, so a plan with only the work time unknown shows no number in either', () => {
+  const data = pageData();
+  const a = shownOf(data.plan);
+  a.workTimeMin = M.NA; // the hard stop's own time left as a number: the two fields are read together
+  const p = pageDom(data);
+  assert.equal(stopRow(p).v.querySelector('button').textContent, `not available · ${PG.usd(a.hardStopAt.costMicroUsd)}`);
+  assert.equal(openStopTrace(p).eq[1], '  time = not available');
+});
+
+test('TC-105, R21: a plan of an older formula reads "not available: plan again", with no trace button; the other rows read as before', () => {
+  const now = pageDom(pageData());
+  const data = pageData();
+  data.plan.formulaVersion = 'autopilot-model/1';
+  const p = pageDom(data);
+  const { v, c, d } = stopRow(p);
+  assert.equal(v.textContent, 'not available: plan again');
+  assert.equal(v.querySelector('button'), null);
+  assert.equal(p.doc.querySelector('#mirror button[data-trace="stopAt"]'), null);
+  assert.equal(c.textContent, 'no run, no stop');
+  assert.equal(d.textContent, 'warns at 1× the plan, stops at this line');
+  assert.deepEqual(mirrorRows(p).slice(0, -1), mirrorRows(now).slice(0, -1));
+  assert.equal(mirrorRows(p).length, 7);
 });
