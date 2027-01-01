@@ -1122,19 +1122,23 @@ test('shellRef: a ref that is not plainly safe is quoted for the shell', () => {
   assert.deepEqual(['#12', 'a;rm -rf x#1', 'x$(id)#2', "it's#4", 'a#0', ''].map(P.shellRef), ["'#12'", "'a;rm -rf x#1'", "'x$(id)#2'", "'it'\\''s#4'", "'a#0'", "''"]);
 });
 
-// TC-29
+// TC-29; EP-autopilot-run-budgets-S01 TC-100 (R12): with no calibration the work time and the budgets are
+// "not available" too (model.mjs: workTimeMin with no time, budgetsOf with no time or cost), and are named.
+const NO_NUMBERS = 'timeMin, costMicroUsd.total, workTimeMin and budgets are "not available"';
 test('CLI: a scenario whose time or cost is "not available" is YAD-AUTO-NO-PLAN, on both tracks (TC-29, R8)', unix, () => {
   const s = cliProduct({ calibration: false });
   try {
     const plan = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine', '--json']).json();
+    const bal = plan.scenarios.find((x) => x.id === plan.tracks.classic.balanced);
+    assert.deepEqual([bal.timeMin, bal.costMicroUsd.total, bal.workTimeMin, bal.budgets], Array(4).fill('not available'));
     let r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic', '--json']);
     assert.equal(r.status, 1);
     assert.deepEqual([r.json().code, r.json().error, r.json().fields],
-      ['YAD-AUTO-NO-PLAN', `${plan.tracks.classic.balanced} cannot be chosen: its timeMin and costMicroUsd.total are "not available"`, ['timeMin', 'costMicroUsd.total']]);
+      ['YAD-AUTO-NO-PLAN', `${plan.tracks.classic.balanced} cannot be chosen: its ${NO_NUMBERS}`, ['timeMin', 'costMicroUsd.total', 'workTimeMin', 'budgets']]);
     const fastest = plan.tracks['autopilot-build'].fastest;
     r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'autopilot', '--scope', 'build', '--scenario', fastest, ...confirmAll(), '--json']);
     assert.deepEqual([r.json().code, r.json().scenario], ['YAD-AUTO-NO-PLAN', fastest]);
-    assert.match(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']).out, /^✗ \S+ cannot be chosen: its timeMin and costMicroUsd\.total are "not available"$/m);
+    assert.match(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic']).out, /^✗ \S+ cannot be chosen: its timeMin, costMicroUsd\.total, workTimeMin and budgets are "not available"$/m);
     noDecision(s);
   } finally { s.done(); }
 });
@@ -1153,7 +1157,8 @@ test('runChoose: one field "not available" is named alone; the R6 order holds wh
     assert.deepEqual([r.code, r.error], ['YAD-AUTO-NO-PLAN', `${bal} cannot be chosen: its costMicroUsd.total is "not available"`]);
     // A negative number is not a whole number of minutes or micro-dollars (a tampered plan).
     const neg = JSON.parse(fs.readFileSync(f, 'utf8'));
-    neg.scenarios.find((x) => x.id === bal).costMicroUsd.total = 100;
+    // The plan's own total, so the budgets still sum to it (R12) and timeMin is named alone.
+    neg.scenarios.find((x) => x.id === bal).costMicroUsd.total = plan.scenarios.find((x) => x.id === bal).costMicroUsd.total;
     neg.scenarios.find((x) => x.id === bal).timeMin = -5;
     fs.writeFileSync(f, JSON.stringify(neg));
     assert.deepEqual([choose({ track: 'classic' }).code, choose({ track: 'classic' }).fields], ['YAD-AUTO-NO-PLAN', ['timeMin']]);
@@ -1279,11 +1284,120 @@ test('CLI: a plan made by an older planner is YAD-AUTO-DECISION on both tracks, 
     assert.equal(JSON.parse(readRec(s, 'plan.json')).formulaVersion, 'autopilot-model/1', 'the plan is left as it is');
     // v2's keys with another version, and a plan with no version.
     fs.writeFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json'), kept);
+    // EP-autopilot-run-budgets-S01 TC-100 (R11): a /2 plan, made before work time and budgets, is old too.
+    editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/2'; });
+    refused('autopilot-model/2');
     editPlan(s, (p) => { p.formulaVersion = 'autopilot-model/9'; });
     refused('autopilot-model/9');
     editPlan(s, (p) => { delete p.formulaVersion; });
     refused('no formula version');
     assert.equal(s.yad(['auto', 'choose', 'G-engine-nine', '--track', 'classic', '--json']).json().formulaVersion, null);
+  } finally { s.done(); }
+});
+
+// EP-autopilot-run-budgets-S01 TC-100 (R12): a /3 plan whose chosen scenario has no whole work time, or budgets that
+// cannot be read or do not sum to its cost and work time, is YAD-AUTO-NO-PLAN naming the field; nothing is written.
+const firstBudget = (x) => x.budgets[Object.keys(x.budgets)[0]];
+const CALIBRATE_HINT = 'run `yad auto calibrate` and commit it, then plan the goal again';
+const R12_CASES = [
+  ['workTimeMin 4.5', (x) => { x.workTimeMin = 4.5; }, ['workTimeMin']],
+  ['workTimeMin "not available"', (x) => { x.workTimeMin = 'not available'; }, ['workTimeMin']],
+  ['budgets "not available"', (x) => { x.budgets = 'not available'; }, ['budgets']],
+  ['budgets {}', (x) => { x.budgets = {}; }, ['budgets']],
+  ['budgets []', (x) => { x.budgets = []; }, ['budgets']],
+  ['budgets whose costs do not sum', (x) => { firstBudget(x).costMicroUsd += 1; }, ['budgets']],
+  ['budgets whose times do not sum', (x) => { firstBudget(x).timeMin += 1; }, ['budgets']],
+];
+test('CLI: a /3 scenario with workTimeMin or budgets that cannot be read is YAD-AUTO-NO-PLAN naming it, on both tracks (TC-100, R12)', unix, () => {
+  const s = cliProduct();
+  try {
+    const plan = s.yad(['auto', 'plan', NINE, '--id', 'G-engine-nine', '--json']).json();
+    assert.equal(plan.formulaVersion, M.FORMULA_VERSION);
+    const kept = readRec(s, 'plan.json');
+    const bal = plan.tracks['autopilot-build'].balanced;
+    const refused = (track, id, fields, label) => {
+      const r = s.yad(['auto', 'choose', 'G-engine-nine', '--track', ...track, '--json']);
+      assert.equal(r.status, 1, label);
+      const a = r.json();
+      assert.deepEqual([a.code, a.scenario, a.fields, a.hint], ['YAD-AUTO-NO-PLAN', id, fields, CALIBRATE_HINT], label);
+      assert.equal(a.error, `${id} cannot be chosen: its ${fields[0]} is "not available"`, label);
+      noDecision(s);
+    };
+    for (const [label, edit, fields] of R12_CASES) {
+      fs.writeFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json'), kept);
+      editPlan(s, (p) => edit(p.scenarios.find((x) => x.id === bal)));
+      refused(CHOOSE_BOTH[0], bal, fields, label);
+    }
+    assert.deepEqual(s.yad(['auto', 'choose', 'G-engine-nine', '--track', ...CHOOSE_BOTH[0]]).out.split('\n').slice(0, 2),
+      [`✗ ${bal} cannot be chosen: its budgets is "not available"`, `  → ${CALIBRATE_HINT}`]);
+    // Reading 10: the check is shared, so a classic scenario with budgets "not available" is refused the same way.
+    fs.writeFileSync(path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json'), kept);
+    const classic = plan.tracks.classic.balanced;
+    editPlan(s, (p) => { p.scenarios.find((x) => x.id === classic).budgets = 'not available'; });
+    refused(CHOOSE_BOTH[1], classic, ['budgets'], 'classic');
+  } finally { s.done(); }
+});
+
+test('runChoose (R12): the shape of budgets — each bad entry names budgets; other keys of an entry are not read; workTimeMin 0 summed to passes', () => {
+  const s = product();
+  try {
+    const plan = planIt(s);
+    const f = path.join(s.root, 'autopilot', 'G-engine-nine', 'plan.json');
+    const kept = fs.readFileSync(f, 'utf8');
+    const bal = plan.tracks.classic.balanced;
+    const choose = (edit) => {
+      const p = JSON.parse(kept);
+      edit(p.scenarios.find((x) => x.id === bal));
+      fs.writeFileSync(f, JSON.stringify(p));
+      return answer(() => P.runChoose(s.root, 'G-engine-nine', { track: 'classic', json: true, env: s.env, now: NOW, runner: fakeRunner(s).runner }));
+    };
+    const first = (x) => Object.keys(x.budgets)[0];
+    const bad = [
+      ['null', (x) => { x.budgets = null; }], ['a number', (x) => { x.budgets = 5; }], ['missing', (x) => { delete x.budgets; }],
+      ['an entry null', (x) => { x.budgets[first(x)] = null; }], ['an entry an array', (x) => { x.budgets[first(x)] = [1, 2]; }],
+      ['an entry with no timeMin', (x) => { delete x.budgets[first(x)].timeMin; }],
+      ['an entry with no costMicroUsd', (x) => { delete x.budgets[first(x)].costMicroUsd; }],
+      ['a cost of 1.5', (x) => { x.budgets[first(x)].costMicroUsd = 1.5; }], ['a time of -1', (x) => { x.budgets[first(x)].timeMin = -1; }],
+      ['a time as a string', (x) => { x.budgets[first(x)].timeMin = String(x.budgets[first(x)].timeMin); }],
+      // Each of these keeps both sums right, so only the entry or shape check can refuse it.
+      ['a negative cost that balances a higher one', (x) => { const [a, b] = Object.keys(x.budgets); const old = x.budgets[a].costMicroUsd; x.budgets[a].costMicroUsd = -1; x.budgets[b].costMicroUsd += old + 1; }],
+      ['a negative time that balances a higher one', (x) => { const [a, b] = Object.keys(x.budgets); const old = x.budgets[a].timeMin; x.budgets[a].timeMin = -1; x.budgets[b].timeMin += old + 1; }],
+      ['two fractional costs that sum to a whole one', (x) => { const [a, b] = Object.keys(x.budgets); x.budgets[a].costMicroUsd += 0.5; x.budgets[b].costMicroUsd -= 0.5; }],
+      ['two fractional times that sum to a whole one', (x) => { const [a, b] = Object.keys(x.budgets); x.budgets[a].timeMin += 0.5; x.budgets[b].timeMin -= 0.5; }],
+      ['an array of the valid entries', (x) => { x.budgets = Object.values(x.budgets); }],
+      ['{} on a scenario of no cost and no work time', (x) => { x.costMicroUsd.total = 0; x.workTimeMin = 0; x.budgets = {}; }],
+    ];
+    for (const [label, edit] of bad) {
+      const r = choose(edit);
+      assert.deepEqual([r.ok, r.code, r.fields], [false, 'YAD-AUTO-NO-PLAN', ['budgets']], label);
+    }
+    // A target that is not a whole number is named alone: its budgets are not named for failing to sum to it.
+    assert.deepEqual(choose((x) => { x.costMicroUsd.total = 'not available'; }).fields, ['costMicroUsd.total']);
+    assert.deepEqual(choose((x) => { x.workTimeMin = -3; }).fields, ['workTimeMin']);
+    // Chosen: an entry's other keys are not read, as the contract's `{costMicroUsd, timeMin}` names only these two.
+    assert.equal(choose((x) => { x.budgets[first(x)].note = 'x'; }).ok, true, 'an extra key');
+    // A work time of 0 is a whole number: with budgets summing to it (and to the cost), choose accepts it (R12).
+    const zero = choose((x) => { x.workTimeMin = 0; for (const b of Object.values(x.budgets)) b.timeMin = 0; });
+    assert.equal(zero.ok, true, JSON.stringify(zero));
+  } finally { s.done(); }
+});
+
+test('runChoose (R12): the golden /3 plan is accepted for every named scenario of every track', () => {
+  const s = product();
+  try {
+    const plan = planIt(s);
+    assert.equal(plan.formulaVersion, M.FORMULA_VERSION);
+    const runs = { 'autopilot-build': { track: 'autopilot', scope: 'build', confirm: NINE_REFS }, 'autopilot-full': { track: 'autopilot', scope: 'full', confirm: NINE_REFS }, classic: { track: 'classic' } };
+    let n = 0;
+    for (const [runTrack, o] of Object.entries(runs)) {
+      for (const pick of ['fastest', 'cheapest', 'balanced']) {
+        const id = plan.tracks[runTrack][pick];
+        const r = answer(() => P.runChoose(s.root, 'G-engine-nine', { ...o, scenario: id, json: true, env: s.env, now: NOW, runner: fakeRunner(s).runner }));
+        assert.deepEqual([r.ok, r.scenario], [true, id], `${runTrack} ${pick}: ${JSON.stringify(r)}`);
+        n++;
+      }
+    }
+    assert.equal(n, 9);
   } finally { s.done(); }
 });
 

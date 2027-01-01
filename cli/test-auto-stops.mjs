@@ -1489,7 +1489,8 @@ const integrityFailing = (byRepo) => (root, repos) => repos.map((repo) => ({ rep
 
 // A plan record for GOAL written by hand in the shapes `yad auto plan` and `choose` write: the real buildInputs,
 // a plan at the model's formula version that hashes it, and the person's Autopilot choice of its balanced build scenario.
-function recordPlan(root, { formulaVersion = FORMULA_VERSION, epics = [{ id: 'EP-a', repos: ['engine'] }] } = {}) {
+// `edit` changes the scenario before the plan is written, so the choice's planSha still matches the plan.
+function recordPlan(root, { formulaVersion = FORMULA_VERSION, epics = [{ id: 'EP-a', repos: ['engine'] }], edit = () => {} } = {}) {
   const dir = path.join(root, 'autopilot', GOAL);
   fs.mkdirSync(dir, { recursive: true });
   const goal = {
@@ -1498,9 +1499,11 @@ function recordPlan(root, { formulaVersion = FORMULA_VERSION, epics = [{ id: 'EP
     covered: ['engine#1'],
   };
   const inputs = stableStringify(buildInputs({ goal }));
+  const scenario = { id: 'S-b', timeMin: 90, workTimeMin: 90, costMicroUsd: { total: 1_500_000 },
+    budgets: { 'EP-a-S01.T1.review': { costMicroUsd: 500_000, timeMin: 30 }, 'EP-a-S01.T2.work': { costMicroUsd: 1_000_000, timeMin: 60 } } };
+  edit(scenario);
   const plan = stableStringify({ formulaVersion, inputsSha: sha(inputs), tracks: { 'autopilot-build': { fastest: 'S-b', cheapest: 'S-b', balanced: 'S-b' } },
-    scenarios: [{ id: 'S-b', timeMin: 90, workTimeMin: 90, costMicroUsd: { total: 1_500_000 },
-      budgets: { 'EP-a-S01.T1.review': { costMicroUsd: 500_000, timeMin: 30 }, 'EP-a-S01.T2.work': { costMicroUsd: 1_000_000, timeMin: 60 } } }] });
+    scenarios: [scenario] });
   fs.writeFileSync(path.join(dir, 'inputs.json'), inputs);
   fs.writeFileSync(path.join(dir, 'plan.json'), plan);
   fs.writeFileSync(path.join(dir, 'decision.json'), JSON.stringify({ track: 'autopilot', scope: 'build', scenario: 'S-b', planSha: sha(plan) }));
@@ -1559,6 +1562,60 @@ test('TC-37: each new row failing alone refuses YAD-AUTO-PREFLIGHT, naming only 
       assert.ok(lines.includes('  ✓ 10 other checks passed (13 with --merge)'), label);
     } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
   }
+});
+
+// EP-autopilot-run-budgets-S01 TC-100 (R11, R12): the real decision reader on plans whose choice matches them
+// (planSha), each failing the `decision` row alone, naming the version or the field.
+const CALIBRATE_STEPS = ['run `yad auto calibrate` and commit it, then plan the goal again'];
+const cannotRun = (field) => `S-b cannot be run: its ${field} is "not available"`;
+const TC100_PLANS = [
+  ['a /2 plan', { formulaVersion: 'autopilot-model/2' }, `the plan of ${GOAL} was made by an older planner (autopilot-model/2)`, AGAIN],
+  ['a /9 plan', { formulaVersion: 'autopilot-model/9' }, `the plan of ${GOAL} was made by an older planner (autopilot-model/9)`, AGAIN],
+  ['workTimeMin 4.5', { edit: (x) => { x.workTimeMin = 4.5; } }, cannotRun('workTimeMin'), CALIBRATE_STEPS],
+  ['workTimeMin "not available"', { edit: (x) => { x.workTimeMin = 'not available'; } }, cannotRun('workTimeMin'), CALIBRATE_STEPS],
+  ['budgets "not available"', { edit: (x) => { x.budgets = 'not available'; } }, cannotRun('budgets'), CALIBRATE_STEPS],
+  ['budgets {}', { edit: (x) => { x.budgets = {}; } }, cannotRun('budgets'), CALIBRATE_STEPS],
+  ['budgets []', { edit: (x) => { x.budgets = []; } }, cannotRun('budgets'), CALIBRATE_STEPS],
+  ['costs that do not sum', { edit: (x) => { x.budgets['EP-a-S01.T2.work'].costMicroUsd = 999_999; } }, cannotRun('budgets'), CALIBRATE_STEPS],
+  ['times that do not sum', { edit: (x) => { x.budgets['EP-a-S01.T2.work'].timeMin = 61; } }, cannotRun('budgets'), CALIBRATE_STEPS],
+];
+test('TC-100: the decision row fails on a /2 or /9 plan, and on a /3 scenario whose workTimeMin or budgets cannot be read, naming it', () => {
+  for (const [label, opts, message, steps] of TC100_PLANS) {
+    const s = soloProduct();
+    try {
+      recordPlan(s.T, opts);
+      const d = JSON.parse(fs.readFileSync(path.join(s.T, 'autopilot', GOAL, 'decision.json'), 'utf8'));
+      assert.equal(d.planSha, sha(fs.readFileSync(path.join(s.T, 'autopilot', GOAL, 'plan.json'), 'utf8')), `${label}: the choice matches its plan`);
+      const r = preflightOf(s.T, s, { decision: undefined });
+      assert.deepEqual(r.failed.map((f) => [f.condition, f.message, f.steps]), [['decision', message, steps]], label);
+      countedOnce(r);
+    } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+  }
+  // The plan as recordPlan writes it passes the row.
+  const s = soloProduct();
+  try {
+    recordPlan(s.T);
+    assert.ok(preflightOf(s.T, s, { decision: undefined }).passed.includes('decision'));
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
+});
+
+test('TC-100: workTimeMin 0 with budgets that sum to it passes the decision row; the first usage check then fires W2 and S6 at once (fails closed)', () => {
+  const s = soloProduct();
+  try {
+    recordPlan(s.T, { edit: (x) => { x.workTimeMin = 0; for (const b of Object.values(x.budgets)) b.timeMin = 0; } });
+    const r = preflightOf(s.T, s, { decision: undefined });
+    assert.ok(r.passed.includes('decision'), JSON.stringify(r.failed));
+    assert.deepEqual(r.failed, []);
+    // The first usage: one step, well under the plan's cost.
+    R.writeAutopilotFile(s.T, `autopilot/${GOAL}/run-log.jsonl`, `${JSON.stringify({ type: 'step', usage: { costMicroUsd: 10 }, elapsedMin: 1 })}\n`);
+    const f = fakes();
+    const u = N.checkUsage(s.T, GOAL, { readings: [], now: NOW, run: 'r1', ...f.send });
+    assert.deepEqual([u.fired, u.stopped], [['S6', 'W2'], true]);
+    const log = logOf(s.T, GOAL).filter((x) => x.type === 'warning' || x.type === 'stop');
+    assert.deepEqual(log.map((x) => [x.type, x.rule]), [['stop', 'S6'], ['warning', 'W2']]);
+    assert.match(log[0].trigger, /planned time cannot be read/);
+    assert.deepEqual([log[1].measured, log[1].planned], [1, 0], 'the warning records the planned 0 as it is');
+  } finally { fs.rmSync(s.T, { recursive: true, force: true }); }
 });
 
 test('preflight: a reader that throws, or answers null or a shape it cannot use, fails its row (R3)', () => {
