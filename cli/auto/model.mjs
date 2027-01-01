@@ -1,7 +1,10 @@
-// The Autopilot planning model (formulaVersion autopilot-model/2), for three tracks: classic, autopilot-build
-// and autopilot-full. autopilot-full is model v1's autopilot network, unchanged; autopilot-build is the same
+// The Autopilot planning model (formulaVersion autopilot-model/3), for three tracks: classic, autopilot-build
+// and autopilot-full. autopilot-full is model v1's autopilot network, with the /3 changes below; autopilot-build is the same
 // network with no Shape activities (EP-autopilot-run-S05 R9, R10). The ready epics the goal takes
 // (`goal.epics`) bring their real stories, with no Shape, on every track; autopilot-build then holds only them.
+// /3 adds to /2: the planning task split into spec and tasks by rates.specSharePermille (its time and cost), at
+// least 2 tasks a story, the checks activity, each scenario's work time and the hard stop set from it
+// (EP-autopilot-run-budgets-S01).
 //
 // Pure: it imports nothing, does no input or output, reads no clock, no locale and no random source,
 // and uses whole numbers only (minutes, tokens, per mille, micro-dollars), with every division rounded
@@ -14,7 +17,7 @@
 // k agents and per-repo lanes, F5 every k from 1 to kMax, F8 risk measures, F9 the Pareto set and the
 // fastest, cheapest and balanced scenarios.
 
-export const FORMULA_VERSION = 'autopilot-model/2';
+export const FORMULA_VERSION = 'autopilot-model/3';
 // The tracks, in the order they are computed. Scenario ids are <track>/<policy>/k<agents>.
 export const TRACKS = Object.freeze(['autopilot-build', 'autopilot-full', 'classic']);
 const isAutopilot = (track) => track !== 'classic';

@@ -299,7 +299,7 @@ test('tracks: autopilot-build has no Shape activities, its stories start at once
 test('schema: scenarios and timelines have the contract fields and forms', () => {
   const p = plan(inputs(), { calibrationVersion: 1 });
   assert.equal(p.formulaVersion, FORMULA_VERSION);
-  assert.equal(p.formulaVersion, 'autopilot-model/2');
+  assert.equal(p.formulaVersion, 'autopilot-model/3');
   assert.deepEqual(Object.keys(p.tracks).sort(), ['autopilot-build', 'autopilot-full', 'classic']);
   assert.equal(p.calibrationVersion, 1);
   assert.match(p.inputsSha, /^[0-9a-f]{64}$/);
@@ -408,7 +408,7 @@ test('golden: the worked example gives its plan.json, field by field, but for th
 });
 
 // The fixture inputs.json is the worked example's frozen input: it keeps formulaVersion autopilot-model/1 while the
-// golden plan.json says /2. The model does not read that field.
+// golden plan.json says the model's FORMULA_VERSION. The model does not read that field.
 test('golden: the plan, in stable form, is the engine fixture plan.json to the byte', () => {
   const file = fs.readFileSync(new URL('./fixtures/autopilot/plan.json', import.meta.url), 'utf8');
   const out = stableStringify(plan(inputs(), { calibrationVersion: 1 }));
