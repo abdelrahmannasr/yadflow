@@ -1898,7 +1898,7 @@ test('TC-49: inside a run, each command rule refuses its command, names its rule
     const v = inRunGuard(ctx, () => G.agentGuardDecision(line));
     assert.equal(v.allow, false, line);
     assert.equal(v.stop?.rule, rule, line);
-    assert.match(v.message, new RegExp(`Autopilot stop ${rule} \\(${S.ruleById(rule).name.replace(/[,]/g, ',')}\\)`), line);
+    assert.match(v.message, new RegExp(`Autopilot stop ${rule} \\(${S.ruleById(rule).name}\\)`), line);
     assert.equal(typeof v.stop.trigger, 'string');
     assert.ok(v.stop.trigger.length > 0 && v.stop.trigger.length <= 200);
     // Plain data only: the verdict crosses the worker boundary.
