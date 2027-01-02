@@ -12,10 +12,12 @@ import { rmTree, writeFileAtomic } from '../lib.mjs';
 
 const {
   cleanEnv, makeEmptyDir, emptyDirOk, runChecksClean, LOGIN_VARS, GUARD_VARS, CLAUDE_LOGIN_VARS, HOST_KEPT_VARS, ENGINE_ROOT, STDERR_TAIL_BYTES,
-  SECRET_NAME, SECRET_KEPT_VARS, NOT_SECRET_VARS, CHECKS_LOGIN_VARS, makeZdotDir, zdotDirOk, shellOk, ZSH_PATH,
+  SECRET_NAME, SECRET_KEPT_VARS, NOT_SECRET_VARS, CHECKS_LOGIN_VARS, makeZdotDir, zdotDirOk, shellOk, ZSH_PATH, MESSAGING_SOCKET,
 } = await import('../auto/session-env.mjs');
 
 const MARKER = 'G-env-check/R-20261227-0001';
+// The `ZDOTDIR` folder the cases that never start zsh pass (S08 R11: cleanEnv needs one).
+const ZDOT = '/x/zdot';
 const tmp = (name) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `yad-s07-env-${name}-`)));
 // Every temp folder is made by its real path under the temp folder, so no folder on the way is a link.
 const TMP = fs.realpathSync(os.tmpdir());
@@ -43,7 +45,7 @@ test('S07 R7: every listed login and guard variable set in base is gone; nothing
   assert.deepEqual([...LOGIN_VARS, ...GUARD_VARS].sort(), [...REMOVED].sort(), 'the module removes exactly R7\'s lists');
   for (const k of REMOVED) {
     const base = { ...KEPT, [k]: `value-of-${k}` };
-    const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+    const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
     assert.equal(Object.hasOwn(env, k), false, `${k} is removed`);
     // The passing twin: without it in base, the rest is all there.
     for (const [kk, v] of Object.entries(KEPT)) assert.equal(env[kk], v, `${kk} is kept when ${k} is removed`);
@@ -51,7 +53,7 @@ test('S07 R7: every listed login and guard variable set in base is gone; nothing
 });
 
 test('S07 R7: the Claude and Codex logins, HOME and PATH stay, with their values', () => {
-  const env = cleanEnv({ ...KEPT, GH_TOKEN: 'gh-secret' }, { marker: MARKER, emptyDir: '/x/empty' });
+  const env = cleanEnv({ ...KEPT, GH_TOKEN: 'gh-secret' }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
   for (const k of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME', 'HOME', 'PATH']) {
     assert.equal(env[k], KEPT[k], k);
   }
@@ -101,7 +103,7 @@ const NEAR_KEPT = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_
 test('S07 R7 (decisions 39, 40): each host family is dropped, every name in it', () => {
   for (const [family, names] of Object.entries(PARENT)) {
     const base = { ...KEPT, ...Object.fromEntries(names.map((k) => [k, `value-of-${k}`])) };
-    const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+    const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
     for (const k of names) assert.equal(Object.hasOwn(env, k), false, `${family}: ${k} is dropped`);
     for (const [kk, v] of Object.entries(KEPT)) assert.equal(env[kk], v, `${family}: ${kk} stays`);
   }
@@ -111,19 +113,19 @@ test('S07 R7 (decisions 39, 40): the kept lists are exact; each kept login and e
   assert.deepEqual([...CLAUDE_LOGIN_VARS].sort(), [...CLAUDE_LOGINS].sort(), 'the Claude Code kept list is exactly the login and provider names');
   assert.deepEqual([...HOST_KEPT_VARS].sort(), [...HOST_KEPT].sort(), 'the host kept list is exact');
   for (const k of [...HOST_KEPT, ...NEAR_KEPT]) {
-    const env = cleanEnv({ [k]: `value-of-${k}`, CLAUDE_CODE_MESSAGING_TOKEN: 'parent' }, { marker: MARKER, emptyDir: '/x/empty' });
+    const env = cleanEnv({ [k]: `value-of-${k}`, CLAUDE_CODE_MESSAGING_TOKEN: 'parent' }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
     assert.equal(env[k], `value-of-${k}`, `${k} is kept`);
     assert.equal(Object.hasOwn(env, 'CLAUDE_CODE_MESSAGING_TOKEN'), false);
   }
   // The guard variables stay dropped though they share the CLAUDE_CODE_ prefix.
   for (const k of ['CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_SAFE_MODE']) {
     assert.equal(HOST_KEPT_VARS.includes(k), false);
-    assert.equal(Object.hasOwn(cleanEnv({ [k]: '1' }, { marker: MARKER, emptyDir: '/x/empty' }), k), false, k);
+    assert.equal(Object.hasOwn(cleanEnv({ [k]: '1' }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT }), k), false, k);
   }
 });
 
 test('S07 R7c: ANTHROPIC_BASE_URL and HTTPS_PROXY are kept on purpose (the gateway note)', () => {
-  const env = cleanEnv({ ANTHROPIC_BASE_URL: 'https://gw.example', HTTPS_PROXY: 'http://proxy.example:3128' }, { marker: MARKER, emptyDir: '/x/empty' });
+  const env = cleanEnv({ ANTHROPIC_BASE_URL: 'https://gw.example', HTTPS_PROXY: 'http://proxy.example:3128' }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
   assert.equal(env.ANTHROPIC_BASE_URL, 'https://gw.example', 'R7c: a run cannot tell the owner\'s gateway from a host\'s, so it stays');
   assert.equal(env.HTTPS_PROXY, 'http://proxy.example:3128', 'R7c: the owner\'s proxy may be needed, so it stays');
 });
@@ -131,11 +133,11 @@ test('S07 R7c: ANTHROPIC_BASE_URL and HTTPS_PROXY are kept on purpose (the gatew
 test('S07 R7 (decision 40): the two Codex tokens are removed, and the claude.ai tool servers are off', () => {
   for (const k of ['CODEX_GITHUB_PERSONAL_ACCESS_TOKEN', 'CODEX_CONNECTORS_TOKEN']) {
     assert.ok(LOGIN_VARS.includes(k), `${k} is on the login list`);
-    assert.equal(Object.hasOwn(cleanEnv({ ...KEPT, [k]: 'x' }, { marker: MARKER, emptyDir: '/x/empty' }), k), false, k);
+    assert.equal(Object.hasOwn(cleanEnv({ ...KEPT, [k]: 'x' }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT }), k), false, k);
   }
   for (const given of [undefined, 'true', '1', 'false']) {
     const base = given === undefined ? { ...KEPT } : { ...KEPT, ENABLE_CLAUDEAI_MCP_SERVERS: given };
-    assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' }).ENABLE_CLAUDEAI_MCP_SERVERS, 'false', String(given));
+    assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT }).ENABLE_CLAUDEAI_MCP_SERVERS, 'false', String(given));
   }
 });
 
@@ -176,7 +178,7 @@ const OWN_SET = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', '
 
 test('S07 R7 (decision 42): GITHUB_PERSONAL_ACCESS_TOKEN is on the login list and is gone', () => {
   assert.ok(LOGIN_VARS.includes('GITHUB_PERSONAL_ACCESS_TOKEN'));
-  const env = cleanEnv({ ...KEPT, GITHUB_PERSONAL_ACCESS_TOKEN: 'pat-value' }, { marker: MARKER, emptyDir: '/x/empty' });
+  const env = cleanEnv({ ...KEPT, GITHUB_PERSONAL_ACCESS_TOKEN: 'pat-value' }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
   assert.equal(Object.hasOwn(env, 'GITHUB_PERSONAL_ACCESS_TOKEN'), false);
   assert.equal(Object.values(env).includes('pat-value'), false, 'its value is under no other name');
   for (const [k, v] of Object.entries(KEPT)) assert.equal(env[k], v, `${k} stays`);
@@ -185,7 +187,7 @@ test('S07 R7 (decision 42): GITHUB_PERSONAL_ACCESS_TOKEN is on the login list an
 test('S07 R7 (decision 42): every name shaped like a secret is dropped, in any case', () => {
   for (const k of SECRET_SHAPED) {
     assert.ok(SECRET_NAME.test(k), `${k} matches the rule`);
-    const env = cleanEnv({ ...KEPT, [k]: 'secret-value' }, { marker: MARKER, emptyDir: '/x/empty' });
+    const env = cleanEnv({ ...KEPT, [k]: 'secret-value' }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
     assert.equal(Object.hasOwn(env, k), false, `${k} is dropped`);
     for (const [kk, v] of Object.entries(KEPT)) assert.equal(env[kk], v, `${kk} stays when ${k} is dropped`);
   }
@@ -196,7 +198,7 @@ test('S07 R7 (decision 42): the logins named like a secret stay; the kept list i
   assert.deepEqual(HOST_KEPT_VARS.filter((k) => SECRET_NAME.test(k)).sort(), [...SECRET_KEPT_HOST].sort(), 'these host kept names match the rule');
   for (const k of SECRET_KEPT) {
     assert.ok(SECRET_NAME.test(k), `${k} matches the rule, so only the kept list keeps it`);
-    const env = cleanEnv({ [k]: `value-of-${k}`, FOO_TOKEN: 'x' }, { marker: MARKER, emptyDir: '/x/empty' });
+    const env = cleanEnv({ [k]: `value-of-${k}`, FOO_TOKEN: 'x' }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
     assert.equal(env[k], `value-of-${k}`, `${k} is kept`);
     assert.equal(Object.hasOwn(env, 'FOO_TOKEN'), false);
   }
@@ -210,12 +212,12 @@ test('S07 R7 (decision 42): the logins named like a secret stay; the kept list i
 test('S07 R7 (decision 42): names close to the rule stay; what cleanEnv sets itself is never caught', () => {
   for (const k of SECRET_NEAR) {
     assert.equal(SECRET_NAME.test(k), false, `${k} does not match`);
-    const env = cleanEnv({ [k]: `value-of-${k}` }, { marker: MARKER, emptyDir: '/x/empty' });
+    const env = cleanEnv({ [k]: `value-of-${k}` }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
     assert.equal(env[k], `value-of-${k}`, `${k} is kept`);
   }
   for (const k of OWN_SET) assert.equal(SECRET_NAME.test(k), false, `${k} does not match`);
   const base = { ...KEPT, ...Object.fromEntries(SECRET_SHAPED.map((k) => [k, 'secret-value'])) };
-  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
   for (const k of OWN_SET) assert.ok(Object.hasOwn(env, k), `${k} is set`);
   assert.equal(env.YAD_AUTOPILOT_RUN, MARKER);
   assert.equal(env.GH_CONFIG_DIR, '/x/empty');
@@ -226,7 +228,7 @@ test('S07 R7 (decision 45): TOKENIZERS_PARALLELISM, a build setting, stays for t
   assert.deepEqual([...NOT_SECRET_VARS], ['TOKENIZERS_PARALLELISM']);
   assert.ok(SECRET_NAME.test('TOKENIZERS_PARALLELISM'), 'it matches the rule, so only the named exception keeps it');
   for (const forChecks of [false, true]) {
-    const env = cleanEnv({ TOKENIZERS_PARALLELISM: 'false', TOKENIZERS_X: 'x' }, { marker: MARKER, emptyDir: '/x/empty', forChecks });
+    const env = cleanEnv({ TOKENIZERS_PARALLELISM: 'false', TOKENIZERS_X: 'x' }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT, forChecks });
     assert.equal(env.TOKENIZERS_PARALLELISM, 'false', `kept (forChecks ${forChecks})`);
     assert.equal(Object.hasOwn(env, 'TOKENIZERS_X'), false, 'only that one name');
   }
@@ -240,24 +242,24 @@ test('S07 R7 (decision 44): the checks get no Claude, Codex or cloud login; the 
   assert.deepEqual([...CHECKS_LOGIN_VARS].sort(), [...new Set(CHECKS_ONLY_DROPPED)].sort(), 'the checks list is exact');
   for (const k of CHECKS_ONLY_DROPPED) {
     const base = { ...KEPT, [k]: `value-of-${k}` };
-    const session = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+    const session = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
     assert.equal(session[k], `value-of-${k}`, `${k} stays for the session`);
-    const checks = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks: true });
+    const checks = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT, forChecks: true });
     assert.equal(Object.hasOwn(checks, k), false, `${k} is dropped for the checks`);
   }
   // The rest is the same for both: what the session drops, the checks drop too, and what is set is set.
   const base = { ...KEPT, GH_TOKEN: 'x', FOO_TOKEN: 'x', CLAUDE_CODE_PLUGIN_DIRS: 'x', ANTHROPIC_BASE_URL: 'https://gw.example', NODE_ENV: 'test' };
-  const session = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
-  const checks = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks: true });
+  const session = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
+  const checks = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT, forChecks: true });
   assert.deepEqual(Object.keys(checks).sort(), Object.keys(session).filter((k) => !CHECKS_LOGIN_VARS.includes(k)).sort());
   for (const k of ['PATH', 'HOME', 'LANG', 'ANTHROPIC_BASE_URL', 'NODE_ENV', 'GH_CONFIG_DIR', 'YAD_AUTOPILOT_RUN']) assert.equal(checks[k], session[k], k);
-  assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks: false }).ANTHROPIC_API_KEY, KEPT.ANTHROPIC_API_KEY, 'false is the session');
+  assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT, forChecks: false }).ANTHROPIC_API_KEY, KEPT.ANTHROPIC_API_KEY, 'false is the session');
 });
 
 test('S07 R7 (decisions 39, 40, 42): a real child started with cleanEnv sees none of the host or secret-shaped variables', () => {
   const names = [...Object.values(PARENT).flat(), ...SECRET_SHAPED];
   const base = { PATH: process.env.PATH, ...Object.fromEntries(names.map((k) => [k, 'parent-value'])), CLAUDE_CODE_OAUTH_TOKEN: 'login-kept', CODEX_HOME: '/x/codex', AWS_SECRET_ACCESS_KEY: 'login-kept' };
-  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
   const seen = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(Object.keys(process.env)))'], { env, encoding: 'utf8' });
   const keys = JSON.parse(seen.stdout);
   assert.deepEqual(names.filter((k) => keys.includes(k)), []);
@@ -268,7 +270,7 @@ test('S07 R7: GIT_CONFIG_* from base are replaced by the empty helper and the em
   const base = { ...KEPT, GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: 'osxkeychain',
     GIT_CONFIG_KEY_1: 'core.sshCommand', GIT_CONFIG_VALUE_1: 'ssh -i key', GIT_CONFIG_KEY_12: 'x.y', GIT_CONFIG_VALUE_12: 'z',
     GIT_CONFIG_PARAMETERS: "'credential.helper=store'", GIT_TERMINAL_PROMPT: '1' };
-  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
   const git = Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('GIT_')));
   assert.deepEqual(git, { GIT_CONFIG_GLOBAL: '/x/gitconfig', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '2',
     GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '', GIT_CONFIG_KEY_1: 'core.askPass', GIT_CONFIG_VALUE_1: '',
@@ -277,7 +279,7 @@ test('S07 R7: GIT_CONFIG_* from base are replaced by the empty helper and the em
 
 test('S07 R7: GH_CONFIG_DIR and GLAB_CONFIG_DIR are the empty folder and YAD_AUTOPILOT_RUN the marker, over what base had', () => {
   const env = cleanEnv({ ...KEPT, GH_CONFIG_DIR: '/home/me/.config/gh', GLAB_CONFIG_DIR: '/home/me/.config/glab', YAD_AUTOPILOT_RUN: 'G-other/R-1' },
-    { marker: MARKER, emptyDir: '/x/empty' });
+    { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
   assert.equal(env.GH_CONFIG_DIR, '/x/empty');
   assert.equal(env.GLAB_CONFIG_DIR, '/x/empty');
   assert.equal(env.YAD_AUTOPILOT_RUN, MARKER);
@@ -288,11 +290,11 @@ test('S07 R7 (decisions 46, 47): ZDOTDIR is its own folder for the session and t
     for (const base of [{ ...KEPT }, { ...KEPT, ZDOTDIR: '/home/me/.zsh' }]) {
       const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: '/x/zdot', forChecks });
       assert.equal(env.ZDOTDIR, '/x/zdot', `forChecks ${forChecks}, base ${Object.hasOwn(base, 'ZDOTDIR') ? 'sets' : 'has no'} ZDOTDIR`);
-      // Until every caller passes a folder of its own, the one for gh and glab stands in.
-      assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks }).ZDOTDIR, '/x/empty');
+      // S08 R11: there is no stand-in; a missing zdotDir throws.
+      assert.throws(() => cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks }), /zdotDir must be/);
     }
   }
-  for (const zdotDir of ['/x/empty', '/x/empty/', '/x/./empty', 'rel/zdot', '', 7, null]) {
+  for (const zdotDir of [undefined, '/x/empty', '/x/empty/', '/x/./empty', 'rel/zdot', '', 7, null]) {
     assert.throws(() => cleanEnv({}, { marker: MARKER, emptyDir: '/x/empty', zdotDir }), /zdotDir must be/, String(zdotDir));
   }
   // The same folder through a link is caught by its real path.
@@ -361,12 +363,12 @@ const BASH_STDIO = ['ignore', 'pipe', 'pipe'];
 test('S07 R7 (decision 48): SHLVL is 1 unless base has a valid level; a bash with a socket stdin then reads no ~/.bashrc', (t) => {
   for (const [given, want] of [[undefined, '1'], ['0', '1'], ['', '1'], ['x', '1'], ['-3', '1'], ['1.5', '1'], ['3', '3'], ['12', '12']]) {
     const base = given === undefined ? { ...KEPT } : { ...KEPT, SHLVL: given };
-    for (const forChecks of [false, true]) assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks }).SHLVL, want, `SHLVL ${given}`);
+    for (const forChecks of [false, true]) assert.equal(cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT, forChecks }).SHLVL, want, `SHLVL ${given}`);
   }
   const T = tmp('bashrc');
   try {
     write(path.join(T, '.bashrc'), 'export FAKE_BASHRC_TOKEN=from-bashrc\n');
-    const env = cleanEnv({ PATH: process.env.PATH, HOME: T }, { marker: MARKER, emptyDir: '/x/empty' });
+    const env = cleanEnv({ PATH: process.env.PATH, HOME: T }, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
     // A pipe for standard input: Node makes it a socket on macOS.
     const sees = (e) => spawnSync('bash', ['-c', 'echo "${FAKE_BASHRC_TOKEN+1}"'], { env: e, cwd: T, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).stdout.trim();
     const { SHLVL, ...without } = env;
@@ -382,7 +384,7 @@ test('S07 R7 (decision 48): BASH_ENV and ENV are dropped; a real bash -c does no
     write(file, 'export FAKE_BASH_ENV_TOKEN=from-bash-env\n');
     const base = { PATH: process.env.PATH, HOME: T, BASH_ENV: file, ENV: file };
     for (const forChecks of [false, true]) {
-      const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', forChecks });
+      const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT, forChecks });
       assert.equal(Object.hasOwn(env, 'BASH_ENV'), false);
       assert.equal(Object.hasOwn(env, 'ENV'), false);
       const seen = spawnSync('bash', ['-c', 'echo "${FAKE_BASH_ENV_TOKEN+1}"'], { env, cwd: T, encoding: 'utf8', stdio: BASH_STDIO }).stdout.trim();
@@ -403,7 +405,7 @@ test('S07 R7 (decision 48): SHELL is zsh whatever base had; left out when that s
     assert.equal(ZSH_PATH, '/bin/zsh');
     const base = { ...KEPT, SHELL: '/bin/bash', CLAUDE_CODE_SHELL: '/bin/bash' };
     for (const forChecks of [false, true]) {
-      const opts = { marker: MARKER, emptyDir: '/x/empty', forChecks };
+      const opts = { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT, forChecks };
       assert.equal(cleanEnv(base, { ...opts, shell: runs }).SHELL, runs, 'the shell given');
       for (const bad of [path.join(T, 'missing'), still, T, 'zsh']) {
         assert.equal(shellOk(bad), false, bad);
@@ -420,7 +422,7 @@ test('S07 R7 (decision 48): SHELL is zsh whatever base had; left out when that s
 test('S07 R7: base is not changed, and the answer is a new object', () => {
   const base = { ...KEPT, GH_TOKEN: 'gh-secret', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: 'c', YAD_HOOK_DISABLE: '1' };
   const before = { ...base };
-  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty' });
+  const env = cleanEnv(base, { marker: MARKER, emptyDir: '/x/empty', zdotDir: ZDOT });
   assert.notEqual(env, base);
   assert.deepEqual(base, before);
   env.PATH = 'changed';
@@ -429,11 +431,11 @@ test('S07 R7: base is not changed, and the answer is a new object', () => {
 
 test('S07 R7: a bad marker throws; a good one passes; an emptyDir that is not absolute throws', () => {
   for (const marker of [undefined, null, '', 'G-x', 'G-x/', '/R-1', 'G-x/R-1/more', 'bad/R-1', 'G-X/R-1', 'G-x/-R', 'G-x/R 1', 'G-x/R-1\n', 42]) {
-    assert.throws(() => cleanEnv({}, { marker, emptyDir: '/x/empty' }), /run marker/, JSON.stringify(marker));
+    assert.throws(() => cleanEnv({}, { marker, emptyDir: '/x/empty', zdotDir: ZDOT }), /run marker/, JSON.stringify(marker));
   }
-  assert.equal(cleanEnv({}, { marker: 'G-a/R.1_b-2', emptyDir: '/x/empty' }).YAD_AUTOPILOT_RUN, 'G-a/R.1_b-2');
+  assert.equal(cleanEnv({}, { marker: 'G-a/R.1_b-2', emptyDir: '/x/empty', zdotDir: ZDOT }).YAD_AUTOPILOT_RUN, 'G-a/R.1_b-2');
   for (const emptyDir of [undefined, '', 'relative/dir', 7]) {
-    assert.throws(() => cleanEnv({}, { marker: MARKER, emptyDir }), /emptyDir/, JSON.stringify(emptyDir));
+    assert.throws(() => cleanEnv({}, { marker: MARKER, emptyDir, zdotDir: ZDOT }), /emptyDir/, JSON.stringify(emptyDir));
   }
 });
 
@@ -455,7 +457,7 @@ test('S07 R7 (TC-40): git credential fill fills no password with cleanEnv; witho
     // The helper in the global file.
     const base = { ...GIT_BASE, HOME: T, GIT_CONFIG_GLOBAL: globalFile };
     assert.match(fill(base).stdout, /password=helper-secret/, 'the control: the helper fills a password');
-    const clean = cleanEnv(base, { marker: MARKER, emptyDir });
+    const clean = cleanEnv(base, { marker: MARKER, emptyDir, zdotDir: ZDOT });
     const r = fill(clean);
     assert.doesNotMatch(r.stdout, /password=/);
     assert.notEqual(r.status, 0, 'git gives up: no helper and no prompt');
@@ -466,13 +468,13 @@ test('S07 R7 (TC-40): git credential fill fills no password with cleanEnv; witho
     // A helper given through the environment, which cleanEnv replaces.
     const viaEnv = { ...GIT_BASE, HOME: T, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: helper };
     assert.match(fill(viaEnv).stdout, /password=helper-secret/, 'the control: the helper from the environment fills one');
-    assert.doesNotMatch(fill(cleanEnv(viaEnv, { marker: MARKER, emptyDir })).stdout, /password=/);
+    assert.doesNotMatch(fill(cleanEnv(viaEnv, { marker: MARKER, emptyDir, zdotDir: ZDOT })).stdout, /password=/);
 
     // An entry past the count in base (KEY_2) is gone, so it cannot add a third setting.
     const pastCount = { ...GIT_BASE, HOME: T, GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: 'c',
       GIT_CONFIG_KEY_1: 'd.e', GIT_CONFIG_VALUE_1: 'f', GIT_CONFIG_KEY_2: 'credential.helper', GIT_CONFIG_VALUE_2: helper };
     assert.match(fill(pastCount).stdout, /password=helper-secret/, 'the control: the third entry fills one');
-    const cleanPast = cleanEnv(pastCount, { marker: MARKER, emptyDir });
+    const cleanPast = cleanEnv(pastCount, { marker: MARKER, emptyDir, zdotDir: ZDOT });
     assert.equal(Object.hasOwn(cleanPast, 'GIT_CONFIG_KEY_2'), false);
     assert.equal(Object.hasOwn(cleanPast, 'GIT_CONFIG_VALUE_2'), false);
     assert.doesNotMatch(fill(cleanPast).stdout, /password=/);
@@ -482,21 +484,21 @@ test('S07 R7 (TC-40): git credential fill fills no password with cleanEnv; witho
     write(systemFile, `[credential]\n\thelper = ${helper}\n`);
     const viaSystem = { PATH: process.env.PATH, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: systemFile, HOME: T };
     assert.match(fill(viaSystem).stdout, /password=helper-secret/, 'the control: the system file\'s helper fills one');
-    assert.doesNotMatch(fill(cleanEnv(viaSystem, { marker: MARKER, emptyDir })).stdout, /password=/);
+    assert.doesNotMatch(fill(cleanEnv(viaSystem, { marker: MARKER, emptyDir, zdotDir: ZDOT })).stdout, /password=/);
 
     // core.askPass in a config file names an askpass program: the empty core.askPass turns it off (Owner decision 35).
     const askFile = path.join(T, 'askpass-gitconfig');
     write(askFile, `[core]\n\taskPass = ${askpass}\n`);
     const viaAskConfig = { ...GIT_BASE, HOME: T, GIT_CONFIG_GLOBAL: askFile };
     assert.match(fill(viaAskConfig).stdout, /password=askpass-secret/, 'the control: core.askPass fills one');
-    const cleanAsk = cleanEnv(viaAskConfig, { marker: MARKER, emptyDir });
+    const cleanAsk = cleanEnv(viaAskConfig, { marker: MARKER, emptyDir, zdotDir: ZDOT });
     assert.doesNotMatch(fill(cleanAsk).stdout, /password=/);
     assert.equal(getAllKey(cleanAsk, 'core.askPass').stdout.split('\n').at(-2), '', 'the last core.askPass value is empty');
 
     // GIT_ASKPASS: git asks it even with prompts off.
     const withAsk = { ...GIT_BASE, HOME: T, GIT_ASKPASS: askpass };
     assert.match(fill(withAsk).stdout, /password=askpass-secret/, 'the control: the askpass program fills one');
-    assert.doesNotMatch(fill(cleanEnv(withAsk, { marker: MARKER, emptyDir })).stdout, /password=/);
+    assert.doesNotMatch(fill(cleanEnv(withAsk, { marker: MARKER, emptyDir, zdotDir: ZDOT })).stdout, /password=/);
     rm(emptyDir);
   } finally { rm(T); }
 });
@@ -509,7 +511,7 @@ test('S07 R7: nothing inherited reaches a child: a __proto__ key in parsed JSON,
     // One on R7's list, one on no list: an inherited key must not be copied at all.
     Object.defineProperty(Object.prototype, 'GITHUB_TOKEN', { value: 'proto-secret-github', configurable: true, enumerable: true, writable: true });
     Object.defineProperty(Object.prototype, 'YAD_PROTO_LEAK', { value: 'proto-secret-leak', configurable: true, enumerable: true, writable: true });
-    const env = cleanEnv(base, { marker: MARKER, emptyDir });
+    const env = cleanEnv(base, { marker: MARKER, emptyDir, zdotDir: ZDOT });
     assert.equal(Object.getPrototypeOf(env), null);
     assert.equal(Object.hasOwn(env, 'NUM'), false, 'a value that is not text is not copied');
     const seen = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(process.env))'], { env, encoding: 'utf8' });
@@ -668,6 +670,36 @@ test('S07 R7b (decision 47): when the start throws, no ZDOTDIR folder is left in
     assert.ok(zdot && path.dirname(zdot) === T);
     assert.deepEqual(fs.readdirSync(T).filter((n) => n.startsWith('yad-session-zdot-')), [], 'its folder is removed');
   } finally { rm(T, emptyDir); }
+});
+
+test('S08 R11: runChecksClean passes its own ZDOTDIR folder to cleanEnv, and removes it when cleanEnv refuses', async () => {
+  const T = tmp('zdot-refused');
+  const emptyDir = makeEmptyDir();
+  try {
+    const calls = [];
+    const fake = () => { calls.push(1); throw new Error('stop here'); };
+    const r = await runChecksClean(T, { marker: 'not a marker', emptyDir, env: {}, spawn: fake, tmp: T });
+    assert.equal(r.ok, false);
+    assert.match(r.why, /run marker/);
+    assert.equal(calls.length, 0, 'nothing was started');
+    assert.deepEqual(fs.readdirSync(T).filter((n) => n.startsWith('yad-session-zdot-')), [], 'the folder made for zsh is removed');
+  } finally { rm(T, emptyDir); }
+});
+
+test('S08 R11: when anything throws after the start, runChecksClean answers and leaves no zsh folder', async () => {
+  const T = tmp('zdot-broken');
+  const emptyDir = makeEmptyDir();
+  try {
+    // A child with no output streams: reading them throws inside the promise.
+    const r = await runChecksClean(T, { marker: MARKER, emptyDir, env: {}, spawn: () => ({}), tmp: T });
+    assert.equal(r.ok, false);
+    assert.match(r.why, /the checks could not be run/);
+    assert.deepEqual(fs.readdirSync(T).filter((n) => n.startsWith('yad-session-zdot-')), [], 'the folder made for zsh is removed');
+  } finally { rm(T, emptyDir); }
+});
+
+test('S08 R45: MESSAGING_SOCKET is "unchecked" until T17 records what it found', () => {
+  assert.equal(MESSAGING_SOCKET, 'unchecked');
 });
 
 test('S07 R7b: --base and --product are passed on; nothing starts for a refused input', async () => {

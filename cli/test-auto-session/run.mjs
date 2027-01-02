@@ -1016,10 +1016,10 @@ test('T18: a zsh folder that can be written or holds a file starts neither sessi
   for (const makeZdot of [writable, holds]) {
     const w = await s.writer({ makeZdot });
     assert.equal(w.ok, false);
-    assert.match(w.why, /the folder for zsh is not empty and read-only, so the session was not started/);
+    assert.match(w.why, /the folder for zsh is missing, not empty, or not read-only, so the session was not started/);
     const r = await s.reviewer({ makeZdot });
     assert.equal(r.ok, false);
-    assert.match(r.why, /the folder for zsh is not empty and read-only, so the reviewer was not started/);
+    assert.match(r.why, /the folder for zsh is missing, not empty, or not read-only, so the reviewer was not started/);
   }
   assert.equal(s.record('claude-record.json'), null, 'no claude started');
   assert.equal(s.record('codex-record.json'), null, 'no codex started');

@@ -31,11 +31,15 @@
 // PATH (`programPath`), and the one absolute file found is what runs; a program whose real path lies inside a
 // forbidden folder (an absolute name, or a link) is refused. Not covered: a PATH a program builds for itself (a
 // shell profile, `PATH=. …` inside a command), which the guard judges; T10 checks whether Claude Code's Bash tool
-// rebuilds PATH from the owner's shell profile. An entry is judged when the session starts, by its real path then.
+// rebuilds PATH from the owner's shell profile. An entry is judged by its real path when the writer is prepared
+// (prepareWriter, or startWriter preparing itself) and again right before the start, where the writer refuses if
+// the PATH or the program found is judged differently, or the program file changed (device, inode, size, change
+// time); the reviewer's entries are judged when it starts.
 //
-// Known choices: the real path of a link is what runs, not the link; the version check's SIGKILL at its time
-// limit reaches only the direct child, so a hung wrapper script may leave its own child running. A stop that is
-// already set starts nothing, and runs no `codex --version` either.
+// Known choices: the real path of a link is what runs, not the link; the version checks (`codex --version`, and
+// prepareWriter's `claude --version`) are read synchronously, and their SIGKILL at the time limit reaches only the
+// direct child, so a hung wrapper script may leave its own child running. A stop that is already set starts
+// nothing, and runs no `codex --version` or `claude --version` either.
 //
 // The shell (Owner decisions 47 and 48; T18). Each start runs zsh (`SHELL`), with `ZDOTDIR` a read-only folder
 // of its own (makeZdotDir), never the folder for gh and glab, checked empty before the session starts and removed
@@ -55,6 +59,7 @@ import { stopFilePath, stopState } from './lock.mjs';
 import { unitIdOk } from './stops.mjs';
 import { runnerGuard, sessionSettings, sessionLimits, writerArgs } from './session-args.mjs';
 import { allowList } from './session-allow.mjs';
+import { readClaudeVersion } from './integrity.mjs';
 import { cleanEnv, emptyDirOk, makeEmptyDir, makeZdotDir, shellOk, zdotDirOk, ZSH_PATH } from './session-env.mjs';
 import { claudeStreamParser, stepResult } from './session-stream.mjs';
 import { startGroup } from './session-proc.mjs';
@@ -199,7 +204,9 @@ export function programPath(name, env, forbidden = []) {
 // lib.mjs's `run` shape, for `codex --version`, with a time limit: a version check that hangs must not hold the
 // runner for good. SIGKILL at the limit; a time-out is no answer.
 const versionRunner = (timeout) => (cmd, args, opts = {}) => {
-  const r = spawnSync(cmd, args, { env: opts.env, timeout, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+  // A copy: Node adds NODE_V8_COVERAGE to the env object it is given when coverage is on, and the caller's object
+  // becomes the prepared session's env.
+  const r = spawnSync(cmd, args, { env: { ...opts.env }, ...(opts.cwd ? { cwd: opts.cwd } : {}), timeout, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
   return { ok: !r.error && r.status === 0, code: r.status, stdout: (r.stdout || '').trim(), stderr: (r.stderr || '').trim() };
 };
 
@@ -258,8 +265,137 @@ export function addOnsOf(init) {
   return { plugins, mcpServers, refused };
 }
 
+// R14 (S08) — preparing a writer before its start. `prepareWriter(opts)` takes startWriter's own inputs and builds
+// what the session will get: the hook settings and the guard's path, the clean environment (with its checked
+// PATH), the folder `ZDOTDIR` names (and the one for gh and glab), and the Claude Code version text
+// (`readClaudeVersion`, asked of the one `claude` file the session will run, with the session's own environment
+// and a time limit, as the reviewer asks Codex; null when it gave no answer). So S10's first check reads exactly
+// what the session gets.
+//   → { ok: true, settings, guardPath, env, version, zdotDir, cleanup } or { ok: false, why } (nothing is left).
+// `settings` and `env` are frozen. `cleanup()` removes the two folders; it may be called more than once.
+// A prepared session is for ONE start: startWriter({ ...opts, prepared }) uses its settings, environment, folders
+// and program unchanged, and calls `cleanup` when the session is over, or when it refuses after taking it. It takes
+// only an object prepareWriter made (a hand-made one could carry a login the clean environment dropped), only once,
+// and only with the same preparing inputs (the worktree, the Product, the repos in order, the marker, the program,
+// the same `env` object, and the test-only ones; `versionTimeoutMs` is prepareWriter's alone): a session for
+// another worktree would get a PATH checked against the wrong folders.
+// After any `ok: false` from startWriter, and when it never starts the session (S10 said no), the caller calls
+// `cleanup()` (safe twice; it does nothing once startWriter has taken the object, as the folders are then the live
+// session's and startWriter removes them).
+const PREPARED = new WeakMap();
+const PREP_KEYS = ['worktree', 'productRoot', 'marker', 'claudeBin', 'engineRoot', 'node', 'env', 'tmp', 'zsh', 'makeZdot'];
+// The caller's options, read ONCE into a plain copy (a getter or a Proxy is read here only), with the defaults
+// filled in and `repoDirs` copied too, so a value cannot change between the check and its use.
+function copyOpts(opts) {
+  const o = {};
+  if (isPlainObject(opts)) for (const k of Object.keys(opts)) o[k] = opts[k];
+  const { claudeBin = 'claude', env = process.env, tmp = os.tmpdir(), repoDirs = [], zsh = ZSH_PATH, makeZdot = makeZdotDir } = o;
+  return { ...o, claudeBin, env, tmp, zsh, makeZdot, repoDirs: Array.isArray(repoDirs) ? Array.from(repoDirs) : repoDirs };
+}
+const sameList = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+const sameInputs = (a, b) => PREP_KEYS.every((k) => Object.is(a[k], b[k])) && sameList(a.repoDirs, b.repoDirs);
+function deepFreeze(v) {
+  if (v && typeof v === 'object' && !Object.isFrozen(v)) { Object.freeze(v); for (const k of Object.keys(v)) deepFreeze(v[k]); }
+  return v;
+}
+// The identity of a file on disk, to see at the start that the program judged at prepare is still the same file.
+const fileId = (p) => { try { const st = fs.statSync(p); return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`; } catch { return null; } };
+// The longest version text kept: `claude --version` prints one short line.
+const VERSION_TEXT_MAX = 200;
+
+function prepare(inputs, { readVersion }) {
+  const { worktree, marker, productRoot, claudeBin, engineRoot, node, env, tmp, repoDirs, zsh, makeZdot, versionTimeoutMs } = inputs;
+  if (!Array.isArray(repoDirs)) return no('repoDirs must be a list of the registered repos\' folders');
+  if (typeof worktree !== 'string' || !path.isAbsolute(worktree) || !isDir(worktree)) return no('the worktree must be the absolute path of a folder');
+  if (typeof claudeBin !== 'string' || !claudeBin) return no('claudeBin must name a program');
+  const versionMs = shorterOf(VERSION_TIMEOUT_MS, versionTimeoutMs);
+  if (versionMs === null) return no('versionTimeoutMs must be a whole number of ms ≥ 1');
+  // R1–R3: the runner's own guard, by its absolute path.
+  const guard = runnerGuard({ ...(node === undefined ? {} : { node }), ...(engineRoot === undefined ? {} : { engineRoot }) });
+  if (!guard.ok) return no(guard.why);
+  let settings;
+  try { settings = sessionSettings(guard); } catch (e) { return no(errText(e)); }
+  const s = stopOf(productRoot);
+  if (!s.stop) return no(s.why);
+
+  const shellWhy = noZsh(zsh);
+  if (shellWhy) return no(shellWhy);
+
+  let emptyDir = null;
+  let zdotDir = null;
+  const removeBoth = () => { removeMade(zdotDir); removeMade(emptyDir); };
+  let kept = false;
+  try {
+    try { emptyDir = makeEmptyDir({ tmp }); } catch (e) { return no(`the empty folder could not be made: ${errText(e)}`); }
+    try { zdotDir = makeZdot({ tmp }); } catch (e) { return no(`the folder for zsh could not be made: ${errText(e)}`); }
+    let childEnv;
+    try { childEnv = cleanEnv(env, { marker, emptyDir, zdotDir, shell: zsh }); } catch (e) { return no(errText(e)); }
+    // Owner decision 36: usable absolute entries only, in the one environment used from here on.
+    const forbidden = [worktree, productRoot, ...repoDirs];
+    const cleanPath = childEnv.PATH;
+    if (cleanPath !== undefined) {
+      childEnv.PATH = sessionPath(cleanPath, forbidden);
+      if (!childEnv.PATH) return no(NO_PATH);
+    }
+    // Checked before `claude --version` runs with them, and again right before the start.
+    const folderWhy = foldersWhy(emptyDir, zdotDir, 'session');
+    if (folderWhy) return no(folderWhy);
+    const prog = programPath(claudeBin, childEnv, forbidden);
+    if (!prog.bin) return no(prog.why);
+    const binId = fileId(prog.bin);
+    if (!binId) return no(`${claudeBin} (${prog.bin}) could not be read`);
+    let version = null;
+    if (readVersion) {
+      // A stop already set runs no `claude --version` either.
+      const stopped = stoppedNow(s.stop);
+      if (stopped) return no(stopped);
+      // The one file found, with the session's environment, in the empty folder, with a time limit.
+      const runVersion = versionRunner(versionMs);
+      const text = readClaudeVersion((cmd, args) => runVersion(prog.bin, args, { env: childEnv, cwd: emptyDir }));
+      version = typeof text === 'string' ? forTerminal(text).slice(0, VERSION_TEXT_MAX) : null;
+    }
+    const meta = { bin: prog.bin, binId, cleanPath, emptyDir, inputs, used: false, cleanup: removeBoth };
+    // The caller's cleanup does nothing once startWriter has taken the object: the folders are the live
+    // session's then, and startWriter removes them when it is over.
+    const cleanup = () => { if (!meta.used) removeBoth(); };
+    const prepared = Object.freeze({
+      ok: true, settings: deepFreeze(settings), guardPath: guard.guardPath, env: Object.freeze(childEnv), version, zdotDir, cleanup,
+    });
+    PREPARED.set(prepared, meta);
+    kept = true;
+    return prepared;
+  } finally {
+    if (!kept) removeBoth();
+  }
+}
+
+// Why the two folders cannot be used (null when they can): the one for gh and glab must be a real, empty folder,
+// and the one for zsh that too, and read-only.
+function foldersWhy(emptyDir, zdotDir, who) {
+  if (!emptyDirOk(emptyDir)) return `the folder for gh and glab is missing or not empty, so the ${who} was not started`;
+  if (!zdotDirOk(zdotDir)) return `the folder for zsh is missing, not empty, or not read-only, so the ${who} was not started`;
+  return null;
+}
+
+// At the start, the PATH and the program judged at prepare must still be judged the same, and the program must
+// still be the same file (device, inode, size, change time). Null, or why not.
+function programWhy(meta, env) {
+  const { worktree, productRoot, repoDirs, claudeBin } = meta.inputs;
+  const forbidden = [worktree, productRoot, ...repoDirs];
+  if (meta.cleanPath !== undefined && sessionPath(meta.cleanPath, forbidden) !== env.PATH) return 'the PATH judged at prepare is judged differently now, so the session was not started';
+  const prog = programPath(claudeBin, env, forbidden);
+  if (prog.bin !== meta.bin) return `${claudeBin} is not the file found at prepare (${prog.bin ?? prog.why}), so the session was not started`;
+  if (fileId(prog.bin) !== meta.binId) return `${claudeBin} (${prog.bin}) changed since prepare, so the session was not started`;
+  return null;
+}
+
+export function prepareWriter(opts = {}) {
+  return prepare(copyOpts(opts), { readVersion: true });
+}
+
 // R16 — one writer session (`claude -p`) for one unit, in its worktree. `repoDirs` (optional) are the registered
-// repos' folders: like the worktree and the Product, no program inside them is run.
+// repos' folders: like the worktree and the Product, no program inside them is run. `prepared` (R14, optional) is
+// prepareWriter's answer for these same inputs; without it the writer prepares itself, and reads no version.
 // → { ok: false, why } before anything starts, or once done:
 //   { ok: true, pgid, result, usage: { costMicroUsd, tokens, read }, denied, elapsedMin, init, exitCode, stderrTail,
 //     settings, guardPath, env, stopBy, startError, addOns: { plugins, mcpServers }, addOnWhy }.
@@ -270,13 +406,12 @@ export function addOnsOf(init) {
 // no group was made and `onSpawn` was never called. An `onSpawn` that throws answers ok: true, `result: 'error'`
 // and its `startError`: the group existed, and was killed before it got the prompt.
 export async function startWriter(opts = {}) {
-  const {
-    unit, worktree, marker, budget, multiplePermille, prompt, productRoot, onSpawn, onLine, onHandle, model, effort,
-    claudeBin = 'claude', engineRoot, node, env = process.env, wallMs, tmp = os.tmpdir(), repoDirs = [], zsh = ZSH_PATH, makeZdot = makeZdotDir,
-  } = isPlainObject(opts) ? opts : {};
-  if (!Array.isArray(repoDirs)) return no('repoDirs must be a list of the registered repos\' folders');
+  // Read once: every value below comes from this copy.
+  const o = copyOpts(opts);
+  const { unit, budget, multiplePermille, prompt, onSpawn, onLine, onHandle, model, effort, claudeBin, wallMs, prepared: given } = o;
+  if (!Array.isArray(o.repoDirs)) return no('repoDirs must be a list of the registered repos\' folders');
   if (!unitIdOk(unit)) return no(`the unit is not a unit id (${unit})`);
-  if (typeof worktree !== 'string' || !path.isAbsolute(worktree) || !isDir(worktree)) return no('the worktree must be the absolute path of a folder');
+  if (typeof o.worktree !== 'string' || !path.isAbsolute(o.worktree) || !isDir(o.worktree)) return no('the worktree must be the absolute path of a folder');
   if (typeof prompt !== 'string' || !prompt.trim()) return no('the prompt must be text');
   if (typeof claudeBin !== 'string' || !claudeBin) return no('claudeBin must name a program');
   // R5: a budget of "not available", 0 or not whole starts no session (Owner decision 14).
@@ -284,39 +419,37 @@ export async function startWriter(opts = {}) {
   if (!limits.ok) return no(limits.why);
   const wall = wallOf(limits, wallMs);
   if (wall === null) return no('wallMs must be a whole number of ms ≥ 1');
-  // R1–R3: the runner's own guard, by its absolute path.
-  const guard = runnerGuard({ ...(node === undefined ? {} : { node }), ...(engineRoot === undefined ? {} : { engineRoot }) });
-  if (!guard.ok) return no(guard.why);
-  let settings, allow, args;
-  try {
-    settings = sessionSettings(guard);
-    allow = allowList(worktree);
-    // Only after runnerGuard and sessionLimits said yes: writerArgs throws on anything else.
-    args = writerArgs({ settings, allowList: allow, limits, model, effort });
-  } catch (e) { return no(errText(e)); }
-  const s = stopOf(productRoot);
-  if (!s.stop) return no(s.why);
 
-  const shellWhy = noZsh(zsh);
-  if (shellWhy) return no(shellWhy);
-
-  let emptyDir = null;
-  let zdotDir = null;
+  let prep;
+  if (given !== undefined) {
+    const meta = (given !== null && typeof given === 'object') ? PREPARED.get(given) : undefined;
+    if (!meta) return no('prepared must be what prepareWriter answered, so the session was not started');
+    if (meta.used) return no('a prepared session starts once, so the session was not started');
+    if (!sameInputs(meta.inputs, o)) return no('prepared was made for other inputs (the worktree, the Product, the repos, the marker, the program or the environment), so the session was not started');
+    meta.used = true;
+    prep = given;
+  } else {
+    prep = prepare(o, { readVersion: false });
+    if (!prep.ok) return prep;
+  }
+  const meta = PREPARED.get(prep);
+  meta.used = true;
+  // The folders, the program and the places are the prepared ones.
+  const { bin, emptyDir } = meta;
+  const { worktree, productRoot } = meta.inputs;
+  const { settings, zdotDir, env: childEnv } = prep;
   try {
-    try { emptyDir = makeEmptyDir({ tmp }); } catch (e) { return no(`the empty folder could not be made: ${errText(e)}`); }
-    try { zdotDir = makeZdot({ tmp }); } catch (e) { return no(`the folder for zsh could not be made: ${errText(e)}`); }
-    let childEnv;
-    try { childEnv = cleanEnv(env, { marker, emptyDir, zdotDir, shell: zsh }); } catch (e) { return no(errText(e)); }
-    // Owner decision 36: usable absolute entries only, in the one environment used from here on.
-    const forbidden = [worktree, productRoot, ...repoDirs];
-    if (childEnv.PATH !== undefined) {
-      childEnv.PATH = sessionPath(childEnv.PATH, forbidden);
-      if (!childEnv.PATH) return no(NO_PATH);
-    }
-    if (!emptyDirOk(emptyDir)) return no('the folder for gh and glab is not empty, so the session was not started');
-    if (!zdotDirOk(zdotDir)) return no('the folder for zsh is not empty and read-only, so the session was not started');
-    const prog = programPath(claudeBin, childEnv, forbidden);
-    if (!prog.bin) return no(prog.why);
+    let args;
+    try {
+      // Only after runnerGuard and sessionLimits said yes: writerArgs throws on anything else.
+      args = writerArgs({ settings, allowList: allowList(worktree), limits, model, effort });
+    } catch (e) { return no(errText(e)); }
+    const s = stopOf(productRoot);
+    if (!s.stop) return no(s.why);
+    const folderWhy = foldersWhy(emptyDir, zdotDir, 'session');
+    if (folderWhy) return no(folderWhy);
+    const progWhy = programWhy(meta, childEnv);
+    if (progWhy) return no(progWhy);
     const stopped = stoppedNow(s.stop);
     if (stopped) return no(stopped);
 
@@ -373,8 +506,10 @@ export async function startWriter(opts = {}) {
       }
       if (!addOns && ev.type !== 'system') refuse(`an event of type ${shownName(ev.type)} came before the init event, so the add-ons could not be read first`);
     };
-    h = startGroup(prog.bin, args, {
-      cwd: worktree, env: childEnv, input: prompt, onSpawn, onHandle,
+    h = startGroup(bin, args, {
+      // A copy: the prepared env is frozen, and Node's spawn adds NODE_V8_COVERAGE to the object it is
+      // given when coverage is on. The answer still gives the prepared object itself.
+      cwd: worktree, env: { ...childEnv }, input: prompt, onSpawn, onHandle,
       // The parser first: a caller's onLine that throws must not cost it the line.
       onLine: (line) => {
         if (addOnWhy) return;
@@ -383,7 +518,7 @@ export async function startWriter(opts = {}) {
         parser.push(line);
         if (onLine) { try { onLine(line); } catch { /* the caller's own */ } }
       },
-      limits: { wallMs: wall }, stop: s.stop, ...waitsOf(opts),
+      limits: { wallMs: wall }, stop: s.stop, ...waitsOf(o),
     });
     if (!h.ok) return no(h.why);
     const d = await h.done;
@@ -421,7 +556,7 @@ export async function startWriter(opts = {}) {
       exitCode: d.exitCode,
       stderrTail: d.stderrTail,
       settings,
-      guardPath: guard.guardPath,
+      guardPath: prep.guardPath,
       env: childEnv,
       stopBy,
       startError: d.startError,
@@ -429,8 +564,7 @@ export async function startWriter(opts = {}) {
       addOnWhy,
     };
   } finally {
-    removeMade(zdotDir);
-    removeMade(emptyDir);
+    meta.cleanup();
   }
 }
 
@@ -486,12 +620,15 @@ export async function startReviewer(opts = {}) {
     const prog = programPath(codexBin, childEnv, forbidden);
     if (!prog.bin) return no(prog.why);
     // R15: the same file and environment the reviewer starts with, so the version read is the one that runs.
+    // Checked before `codex --version` runs with them, and again right before the start.
+    const earlyWhy = foldersWhy(emptyDir, zdotDir, 'reviewer');
+    if (earlyWhy) return no(earlyWhy);
     const v = codexVersionOk({ bin: prog.bin, env: childEnv, runner: versionRunner(versionMs), ...(testedVersionsPath ? { testedVersionsPath } : {}) });
     if (!v.ok) return no(v.why ?? 'the Codex version is not a tested one');
     try { scratch = reviewScratch({ tmp }); } catch (e) { return no(`the scratch folder could not be made: ${errText(e)}`); }
     if (!scratchOk(scratch.dir, [productRoot, ...repoDirs])) return no(`the scratch folder ${scratch.dir} is inside a repo, so the reviewer was not started`);
-    if (!emptyDirOk(emptyDir)) return no('the folder for gh and glab is not empty, so the reviewer was not started');
-    if (!zdotDirOk(zdotDir)) return no('the folder for zsh is not empty and read-only, so the reviewer was not started');
+    const folderWhy = foldersWhy(emptyDir, zdotDir, 'reviewer');
+    if (folderWhy) return no(folderWhy);
     let args;
     try { args = reviewerArgs(scratch); } catch (e) { return no(errText(e)); }
     const stopped = stoppedNow(s.stop);
