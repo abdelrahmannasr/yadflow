@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { ok, info, hand, warn, run, readJSON, readJSONStrict, writeJSON, writeFileAtomic, removeFile, refuseLinkedWrite, isPlainObject, exists, forTerminal } from './lib.mjs';
+import { ok, info, hand, warn, run, quietly, readJSON, readJSONStrict, writeJSON, writeFileAtomic, removeFile, refuseLinkedWrite, isPlainObject, exists, forTerminal } from './lib.mjs';
 import { epicIds, epicRoot, epicRel, epicStories, loadLedger, stepStatus, laneStarted, retiredRecord, storyRetired, isPassed, readFrontmatter, parseFrontmatter, nextAction, loadAutomation, effectiveAdvance, effectiveAction } from './epic-state.mjs';
 import { DEFAULT_LIFECYCLE, laneOrder, laneAuthorSteps } from './lifecycle.mjs';
 import { epicFiles, PROJECT_FILES } from './manifest.mjs';
@@ -410,7 +410,14 @@ function storyContext(root, story) {
 const rel = (root, p) => path.relative(root, p);
 const repoArg = (repo, usage) => { if (!repo || repo === true) throw err(CODE, '--repo <name> is required', usage); return repo; };
 
-export async function buildStart(root, { story, repo, today } = {}) {
+// `quiet` (EP-autopilot-run-S08, R35): the runner writes these records in process, so nothing is printed. Every
+// check still runs, and a refusal still throws its error, which is the reason. Without it, nothing changes.
+const maybeQuiet = (quiet, fn) => (quiet ? quietly(fn) : fn());
+
+export async function buildStart(root, { story, repo, today, quiet = false } = {}) {
+  return maybeQuiet(quiet, () => startLane(root, { story, repo, today }));
+}
+function startLane(root, { story, repo, today }) {
   repoArg(repo, `yad build start ${story || '<story>'} --repo <name>`);
   const ctx = storyContext(root, story);
   const { buildState, already } = planStart(ctx.buildState, { story, repo, declared: ctx.entry.repos, storiesPassed: ctx.storiesPassed });
@@ -427,7 +434,11 @@ export async function buildStart(root, { story, repo, today } = {}) {
 // With `json`, a halt also carries the `inbox` block: the halt shaped as one message for the person's
 // Plannotator Inbox, when the Product chose it and it is found where yad ran (`cwd`). yad never posts it:
 // the agent does. Nothing else changes, so with the Inbox not ready the JSON is what it was.
-export async function buildStep(root, { story, repo, step, to, reason, via = 'human', run: runUid = null, task = null, today, json = false, cwd = null, ready = inboxReady, actor = null } = {}) {
+// `pin: false` (R35): inside a run, the story worktree's Spec Kit folder is not pinned, and no `specKit` is answered.
+export async function buildStep(root, { quiet = false, ...o } = {}) {
+  return maybeQuiet(quiet, () => moveStep(root, o));
+}
+function moveStep(root, { story, repo, step, to, reason, via = 'human', run: runUid = null, task = null, today, json = false, cwd = null, ready = inboxReady, actor = null, pin = true }) {
   repoArg(repo, `yad build step ${story || '<story>'} --repo <name> <step> ${STEP_MOVES.join('|')}`);
   if (!step || !to) throw err(CODE, 'a step and the state to move it to are required', `yad build step ${story} --repo ${repo} <step> ${STEP_MOVES.join('|')}`);
   const ctx = storyContext(root, story);
@@ -469,7 +480,7 @@ export async function buildStep(root, { story, repo, step, to, reason, via = 'hu
   ok(`${story} / ${repo}: ${step} is ${to}${reopened ? ` again, for ${reopened}` : ''}${to === 'blocked' ? ` — ${String(reason).trim()}` : ''}`);
   if (to === 'done') info(`next: ${lane.currentStep}`);
   hand('commit with `yad checkpoint --push`');
-  const specKit = SPEC_KIT_STEPS.has(step) && to === 'in_progress' ? pinSpecKit(root, repo, story, step) : null;
+  const specKit = pin && SPEC_KIT_STEPS.has(step) && to === 'in_progress' ? pinSpecKit(root, repo, story, step) : null;
   // The halt's key names the task for a step walked once per task (contract `key` patterns): the --task given,
   // else the task the lane's step holds (a reopen stores it). Any other step names none, even with --task.
   const held = Array.isArray(lane?.steps) ? lane.steps.find((x) => x?.id === step)?.task : null;
@@ -550,7 +561,10 @@ export function pinSpecKit(root, repo, story, step = 'spec') {
   return { file: `${where}/.specify/feature.json`, featureDirectory, changed };
 }
 
-export async function buildTrust(root, { story, repo, step, verdict, signals = {}, ranBy = 'human', note = null, uid = null, task = null, today, actor = null } = {}) {
+export async function buildTrust(root, { quiet = false, ...o } = {}) {
+  return maybeQuiet(quiet, () => recordTrust(root, o));
+}
+function recordTrust(root, { story, repo, step, verdict, signals = {}, ranBy = 'human', note = null, uid = null, task = null, today, actor = null }) {
   repoArg(repo, `yad build trust ${story || '<story>'} --repo <name> <step> --verdict <${VERDICTS.join('|')}>`);
   if (!step) throw err(CODE, 'a step is required', `yad build trust ${story} --repo ${repo} <step> --verdict <v>`);
   if (!verdict || verdict === true) throw err(CODE, '--verdict is required', `one of: ${VERDICTS.join(', ')}`);

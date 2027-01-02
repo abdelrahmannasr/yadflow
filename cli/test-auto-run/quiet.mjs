@@ -276,3 +276,68 @@ test('S08 T12: runCommit without quiet answers and sets the exit code as before'
     assert.ok(r.lines.some((l) => /nothing staged/.test(l)));
   } finally { fs.rmSync(W, { recursive: true, force: true }); }
 });
+
+test('S08 T12: buildStart, buildStep and buildTrust quiet print nothing and set no exit code; a refusal still throws', async () => {
+  const { buildStart, buildStep, buildTrust } = await import('../build.mjs');
+  const { W, P, lane, feature } = workspace();
+  try {
+    const quiet = async (fn, o) => {
+      const r = await silent(() => fn(P, { story: 'EP-l-S01', repo: 'api', today: '2027-01-02', quiet: true, ...o }));
+      assert.deepEqual(r.lines, [], 'nothing printed');
+      assert.equal(r.exitCode, undefined, 'no exit code');
+      return r;
+    };
+    const same = async (fn, o, why) => {
+      const before = fs.existsSync(lane) ? fs.readFileSync(lane, 'utf8') : null;
+      const r = await quiet(fn, o);
+      assert.ok(r.error, 'it refuses');
+      assert.match(r.error.message, why);
+      assert.equal(fs.existsSync(lane) ? fs.readFileSync(lane, 'utf8') : null, before, 'nothing written');
+    };
+    await same(buildStart, { repo: 'web' }, /does not declare web/);
+    await same(buildStep, { step: 'spec', to: 'in_progress' }, /no Build lane|not started|no lane/i);
+    const started = await quiet(buildStart, {});
+    assert.equal(started.result.changed, true);
+    assert.equal((await quiet(buildStart, {})).result.changed, false);
+    // pin: false leaves Spec Kit's folder alone, and answers no specKit.
+    const moved = await quiet(buildStep, { step: 'spec', to: 'in_progress', via: 'agent', pin: false });
+    assert.equal(moved.result.changed, true);
+    assert.ok(!('specKit' in moved.result));
+    assert.deepEqual(JSON.parse(fs.readFileSync(feature, 'utf8')), { feature_directory: 'specs/other' });
+    // The guards hold: --via auto needs a run, and the run must be one of this step.
+    await same(buildStep, { step: 'spec', to: 'done', via: 'auto' }, /--via auto needs --run/);
+    await same(buildStep, { step: 'spec', to: 'done', via: 'auto', run: 'deadbeef' }, /no trust run deadbeef/);
+    await same(buildTrust, { step: 'spec' }, /--verdict is required/);
+    const trust = await quiet(buildTrust, { step: 'spec', verdict: 'approved-unchanged', ranBy: 'machine' });
+    assert.match(trust.result.uid, /^[0-9a-f]{8}$/);
+    // The dial is not auto here, so an auto close is refused, quiet or not.
+    await same(buildStep, { step: 'spec', to: 'done', via: 'auto', run: trust.result.uid }, /not advancing on its own/);
+    const done = await quiet(buildStep, { step: 'spec', to: 'done', via: 'agent', run: trust.result.uid, pin: false });
+    assert.equal(done.error, undefined, done.error?.message);
+    assert.equal(done.result.status, 'done');
+    const rec = JSON.parse(fs.readFileSync(lane, 'utf8')).repos.api.steps.find((x) => x.id === 'spec');
+    assert.equal(rec.closed.run, trust.result.uid);
+    assert.equal(rec.closed.via, 'agent');
+    assert.equal((await quiet(buildStep, { step: 'spec', to: 'done', via: 'agent', run: trust.result.uid })).result.changed, false);
+    // Quiet alone still pins (pin is its own choice), silently.
+    const tasks = await quiet(buildStep, { step: 'tasks', to: 'in_progress', via: 'agent' });
+    assert.deepEqual(tasks.result.specKit, { file: 'api/.specify/feature.json', featureDirectory: 'specs/EP-l-S01', changed: true });
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
+
+test('S08 T12: buildStep without quiet prints as before, and pin: false still skips the pin', async () => {
+  const { buildStart, buildStep } = await import('../build.mjs');
+  const { W, P, feature } = workspace();
+  try {
+    const o = { story: 'EP-l-S01', repo: 'api', today: '2027-01-02' };
+    await silent(() => buildStart(P, o));
+    const loud = await silent(() => buildStep(P, { ...o, step: 'spec', to: 'in_progress', pin: false }));
+    assert.equal(loud.error, undefined);
+    assert.deepEqual(loud.lines, ['  ✓ EP-l-S01 / api: spec is in_progress', '  → commit with `yad checkpoint --push`']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(feature, 'utf8')), { feature_directory: 'specs/other' });
+    const refused = await silent(() => buildStep(P, { ...o, step: 'spec', to: 'done', via: 'auto' }));
+    assert.match(refused.error.message, /--via auto needs --run/);
+    assert.deepEqual(refused.lines, []);
+    assert.equal(refused.exitCode, undefined, 'a refusal is a throw, as before: the CLI sets the exit code');
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
