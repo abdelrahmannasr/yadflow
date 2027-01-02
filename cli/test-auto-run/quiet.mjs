@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPlainFile, rmTree, writeFileAtomic } from '../lib.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const YAD = path.join(ROOT, 'bin/yad.mjs');
@@ -29,13 +30,12 @@ function yad(cwd, W, ...args) {
   return { status: r.status, stdout: norm(r.stdout), stderr: norm(r.stderr) };
 }
 
-function write(dir, files) {
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content);
-  }
+// Through the cli/lib.mjs helpers only: cli/test.mjs scans every .mjs under cli/ not named test* for plain fs
+// reads, writes and deletes.
+function write(dir, files, mode) {
+  for (const [rel, content] of Object.entries(files)) writeFileAtomic(path.join(dir, rel), content, { within: dir, ...(mode ? { mode } : {}) });
 }
+const rm = (W) => rmTree(W, { within: path.dirname(W) });
 function initRepo(dir) {
   fs.mkdirSync(dir, { recursive: true });
   git(dir, 'init', '-q', '-b', 'main');
@@ -43,6 +43,7 @@ function initRepo(dir) {
   git(dir, 'config', 'user.email', 'alice@corp.io');
   git(dir, 'config', 'commit.gpgsign', 'false');
 }
+const readJson = (p) => JSON.parse(readPlainFile(p));
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'yad-quiet-')));
 
 // A code repo with one commit, for `yad commit`.
@@ -60,7 +61,7 @@ function codeRepo() {
 // Spec Kit folder (so the spec step pins `.specify/feature.json`).
 function workspace() {
   const W = tmp();
-  fs.writeFileSync(path.join(W, '.yad-workspace.json'), JSON.stringify({ version: 1, product: 'product' }));
+  write(W, { '.yad-workspace.json': JSON.stringify({ version: 1, product: 'product' }) });
   const P = path.join(W, 'product');
   const dir = path.join(P, 'epics/EP-l');
   const st = (id, type, status) => ({ id, type, artifact: id.startsWith('stories') ? 'stories/' : 'epic.md', status, risk_tags: [] });
@@ -120,8 +121,7 @@ test('S08 T12: yad commit prints and exits as before on its main paths', () => {
     assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'four', '--manual', '--reason', 'why'),
       { status: 1, stdout: '\nyad commit\n  ✗ --manual: nothing staged here is a file the ledger hook refuses (it guards the CI-owned ledger on a verified Product) — commit without --manual and --reason\n', stderr: '' });
     // A failing pre-commit hook.
-    write(R, { '.git/hooks/pre-commit': '#!/bin/sh\necho "hook says no" >&2\nexit 1\n' });
-    fs.chmodSync(path.join(R, '.git/hooks/pre-commit'), 0o755);
+    write(R, { '.git/hooks/pre-commit': '#!/bin/sh\necho "hook says no" >&2\nexit 1\n' }, 0o755);
     assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'four', '--task', 'EP-x-S01-T01', '--force'),
       { status: 1, stdout: '\nyad commit\n  ✗ git commit failed — hook says no\n', stderr: '' });
     // The --json answer of a refusal and of a dry run.
@@ -134,13 +134,13 @@ test('S08 T12: yad commit prints and exits as before on its main paths', () => {
     assert.deepEqual(JSON.parse(dry.stdout), { jsonVersion: 2, version: '<v>', command: 'commit', ok: true,
       message: 'feat: four\n\nTask: EP-x-S01-T01', task: 'EP-x-S01-T01', files: ['c1.txt', 'c2.txt', 'c3.txt', 'c4.txt'],
       contractChange: false, manual: false, reason: null, committed: false, dryRun: true, warnings: [] });
-    fs.rmSync(path.join(R, '.git/hooks/pre-commit'));
+    rmTree(path.join(R, '.git/hooks/pre-commit'), { within: R });
     const done = yad(R, W, 'commit', '--type', 'feat', '-m', 'four', '--task', 'EP-x-S01-T01', '--force', '--json');
     assert.equal(done.status, 0);
     assert.deepEqual(JSON.parse(done.stdout), { jsonVersion: 2, version: '<v>', command: 'commit', ok: true,
       message: 'feat: four\n\nTask: EP-x-S01-T01', task: 'EP-x-S01-T01', files: ['c1.txt', 'c2.txt', 'c3.txt', 'c4.txt'],
       contractChange: false, manual: false, reason: null, committed: true, dryRun: false, commit: '<sha>', warnings: [] });
-  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+  } finally { rm(W); }
 });
 
 test('S08 T12: yad build start, step and trust print and exit as before on their main paths', () => {
@@ -158,7 +158,7 @@ test('S08 T12: yad build start, step and trust print and exit as before on their
     // The spec step pins Spec Kit's folder.
     assert.deepEqual(at('build', 'step', 'EP-l-S01', '--repo', 'api', 'spec', 'in_progress'),
       { status: 0, stdout: `  ✓ EP-l-S01 / api: spec is in_progress\n${CHECKPOINT}  ✓ Spec Kit's feature folder in api is now specs/EP-l-S01\n  → when /speckit.specify runs, give it \`SPECIFY_FEATURE_DIRECTORY=specs/EP-l-S01\` — it makes a numbered folder of its own without it\n`, stderr: '' });
-    assert.deepEqual(JSON.parse(fs.readFileSync(feature, 'utf8')), { feature_directory: 'specs/EP-l-S01' });
+    assert.deepEqual(readJson(feature), { feature_directory: 'specs/EP-l-S01' });
     assert.deepEqual(at('build', 'step', 'EP-l-S01', '--repo', 'api', 'spec', 'done', '--via', 'auto'),
       failed('--via auto needs --run <uid>, the trust run that advanced the step', 'yad build trust EP-l-S01 --repo api spec --verdict … prints it'));
     assert.deepEqual(at('build', 'trust', 'EP-l-S01', '--repo', 'api', 'spec', '--verdict', 'approved-unchanged', '--ran-by', 'machine'),
@@ -176,7 +176,7 @@ test('S08 T12: yad build start, step and trust print and exit as before on their
     assert.deepEqual(JSON.parse(j.stdout), { jsonVersion: 2, version: '<v>', command: 'build step', ok: true, story: 'EP-l-S01', repo: 'api',
       step: 'tasks', status: 'in_progress', currentStep: 'tasks', changed: true,
       specKit: { file: 'api/.specify/feature.json', featureDirectory: 'specs/EP-l-S01', changed: false }, warnings: [] });
-  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+  } finally { rm(W); }
 });
 
 // In process, as the runner calls them: every line any of them writes, and the exit code, around `fn`. A raw
@@ -252,18 +252,17 @@ test('S08 T12: runCommit quiet prints nothing, sets no exit code, and answers {c
     assert.deepEqual(await refused({}, /^4 files staged \(atomic guard: ≤3\)\. Split the change, or pass --force\.$/),
       { committed: false, commit: null, reason: '4 files staged (atomic guard: ≤3). Split the change, or pass --force.' });
     // A hook that refuses the commit still refuses it, and its words are the reason (nothing of it is printed).
-    write(R, { '.git/hooks/pre-commit': '#!/bin/sh\necho "hook says no" >&2\nexit 1\n' });
-    fs.chmodSync(path.join(R, '.git/hooks/pre-commit'), 0o755);
+    write(R, { '.git/hooks/pre-commit': '#!/bin/sh\necho "hook says no" >&2\nexit 1\n' }, 0o755);
     const hooked = await refused({ force: true }, /^git commit failed — hook says no$/);
     assert.equal(hooked.dryRun, false);
-    fs.rmSync(path.join(R, '.git/hooks/pre-commit'));
+    rmTree(path.join(R, '.git/hooks/pre-commit'), { within: R });
     const run = '20270102T000000Z-abcd';
     const forced = await quiet({ force: true, autopilotRun: run, body: 'the runner' });
     assert.equal(forced.result.committed, true, forced.result.reason);
     assert.deepEqual(forced.lines, []);
     assert.equal(forced.result.commit, head());
     assert.equal(git(R, 'log', '-1', '--format=%B'), `feat: add b\n\nthe runner\n\nTask: EP-x-S01-T01\nAutopilot-Run: ${run}\n`.trim());
-  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+  } finally { rm(W); }
 });
 
 test('S08 T12: runCommit without quiet answers and sets the exit code as before', async () => {
@@ -274,7 +273,7 @@ test('S08 T12: runCommit without quiet answers and sets the exit code as before'
     assert.equal(r.result, undefined, 'a refusal answers nothing');
     assert.equal(r.exitCode, 1);
     assert.ok(r.lines.some((l) => /nothing staged/.test(l)));
-  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+  } finally { rm(W); }
 });
 
 test('S08 T12: buildStart, buildStep and buildTrust quiet print nothing and set no exit code; a refusal still throws', async () => {
@@ -288,11 +287,11 @@ test('S08 T12: buildStart, buildStep and buildTrust quiet print nothing and set 
       return r;
     };
     const same = async (fn, o, why) => {
-      const before = fs.existsSync(lane) ? fs.readFileSync(lane, 'utf8') : null;
+      const before = readPlainFile(lane);
       const r = await quiet(fn, o);
       assert.ok(r.error, 'it refuses');
       assert.match(r.error.message, why);
-      assert.equal(fs.existsSync(lane) ? fs.readFileSync(lane, 'utf8') : null, before, 'nothing written');
+      assert.equal(readPlainFile(lane), before, 'nothing written');
     };
     await same(buildStart, { repo: 'web' }, /does not declare web/);
     await same(buildStep, { step: 'spec', to: 'in_progress' }, /no Build lane|not started|no lane/i);
@@ -303,7 +302,7 @@ test('S08 T12: buildStart, buildStep and buildTrust quiet print nothing and set 
     const moved = await quiet(buildStep, { step: 'spec', to: 'in_progress', via: 'agent', pin: false });
     assert.equal(moved.result.changed, true);
     assert.ok(!('specKit' in moved.result));
-    assert.deepEqual(JSON.parse(fs.readFileSync(feature, 'utf8')), { feature_directory: 'specs/other' });
+    assert.deepEqual(readJson(feature), { feature_directory: 'specs/other' });
     // The guards hold: --via auto needs a run, and the run must be one of this step.
     await same(buildStep, { step: 'spec', to: 'done', via: 'auto' }, /--via auto needs --run/);
     await same(buildStep, { step: 'spec', to: 'done', via: 'auto', run: 'deadbeef' }, /no trust run deadbeef/);
@@ -315,14 +314,14 @@ test('S08 T12: buildStart, buildStep and buildTrust quiet print nothing and set 
     const done = await quiet(buildStep, { step: 'spec', to: 'done', via: 'agent', run: trust.result.uid, pin: false });
     assert.equal(done.error, undefined, done.error?.message);
     assert.equal(done.result.status, 'done');
-    const rec = JSON.parse(fs.readFileSync(lane, 'utf8')).repos.api.steps.find((x) => x.id === 'spec');
+    const rec = readJson(lane).repos.api.steps.find((x) => x.id === 'spec');
     assert.equal(rec.closed.run, trust.result.uid);
     assert.equal(rec.closed.via, 'agent');
     assert.equal((await quiet(buildStep, { step: 'spec', to: 'done', via: 'agent', run: trust.result.uid })).result.changed, false);
     // Quiet alone still pins (pin is its own choice), silently.
     const tasks = await quiet(buildStep, { step: 'tasks', to: 'in_progress', via: 'agent' });
     assert.deepEqual(tasks.result.specKit, { file: 'api/.specify/feature.json', featureDirectory: 'specs/EP-l-S01', changed: true });
-  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+  } finally { rm(W); }
 });
 
 test('S08 T12: buildStep without quiet prints as before, and pin: false still skips the pin', async () => {
@@ -334,10 +333,10 @@ test('S08 T12: buildStep without quiet prints as before, and pin: false still sk
     const loud = await silent(() => buildStep(P, { ...o, step: 'spec', to: 'in_progress', pin: false }));
     assert.equal(loud.error, undefined);
     assert.deepEqual(loud.lines, ['  ✓ EP-l-S01 / api: spec is in_progress', '  → commit with `yad checkpoint --push`']);
-    assert.deepEqual(JSON.parse(fs.readFileSync(feature, 'utf8')), { feature_directory: 'specs/other' });
+    assert.deepEqual(readJson(feature), { feature_directory: 'specs/other' });
     const refused = await silent(() => buildStep(P, { ...o, step: 'spec', to: 'done', via: 'auto' }));
     assert.match(refused.error.message, /--via auto needs --run/);
     assert.deepEqual(refused.lines, []);
     assert.equal(refused.exitCode, undefined, 'a refusal is a throw, as before: the CLI sets the exit code');
-  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+  } finally { rm(W); }
 });
