@@ -165,7 +165,8 @@ export const STEP_RESULTS = Object.freeze(['ok', 'error', 'timeout', 'max-turns'
 export const MERGE_METHODS = Object.freeze(['merge', 'squash', 'rebase']);
 // Owner decision 11: a merge lists every condition, in this order (a shorter list is a merge with one unchecked).
 export const MERGE_CONDITIONS = Object.freeze(['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M6b', 'M7', 'M8']);
-const storyIdOk = (v) => typeof v === 'string' && /^EP-[a-z0-9-]+-S0*[1-9][0-9]*$/.test(v);
+// The Product's story-id rule (also read by units.mjs).
+export const storyIdOk = (v) => typeof v === 'string' && /^EP-[a-z0-9-]+-S0*[1-9][0-9]*$/.test(v);
 // The contract's unit steps (as unitIdOk). A step record may name pr, review or merge too: the contract lists all
 // seven, and the runner story (S08) decides which ones it writes as a step.
 const UNIT_STEP_WORDS = Object.freeze(['spec', 'tasks', 'implement', 'checks', 'pr', 'review', 'merge']);

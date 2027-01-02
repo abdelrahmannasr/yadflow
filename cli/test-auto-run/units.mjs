@@ -11,6 +11,7 @@ import { POLICIES } from '../auto/inputs.mjs';
 
 const SCN = 'autopilot-build/P2-tiered/k2';
 const ub = (costMicroUsd, timeMin) => ({ costMicroUsd, timeMin });
+const clone = (x) => JSON.parse(JSON.stringify(x));
 
 // The data shape of TC-104's hand-built plan (cli/test-auto-model.mjs, `handPlan`): a one-repo story of 3 planned
 // tasks, and a two-repo story of 2 planned tasks in each repo (its lanes are `<story-id>@<repo>`). Added here: a
@@ -89,7 +90,7 @@ test('units: heldBy gives every unit that depends on a unit, directly or not, in
   assert.deepEqual(heldBy([{ id: 'a/b/spec', after: ['a/b/pr'] }, { id: 'a/b/pr', after: ['a/b/spec'] }], 'a/b/spec'), [{ unit: 'a/b/pr', because: 'a/b/spec' }]);
 });
 
-test('units: a dependency on a lane that is not in the run — shipped, started by hand, or not in the goal (R1, R4)', () => {
+test('units: a dependency on a lane that is not in the run — shipped, already started, or not in the goal (R1, R4)', () => {
   // The second run (Owner decision 13): EP-one-S01 shipped and out of the goal, so EP-one-S02 runs.
   const epics = goalEpics();
   epics.value[0].stories.shift();
@@ -98,35 +99,58 @@ test('units: a dependency on a lane that is not in the run — shipped, started 
   assert.deepEqual([second.held, second.leftOut, second.total], [[], [], 15]);
   assert.ok(unitsOf('EP-one-S02/engine').every((u) => second.runnable.includes(u)));
   assert.deepEqual(second.units.find((u) => u.id === 'EP-one-S02/engine/spec').after, []);
-  // An earlier story that shipped (S00) does not hold anything; EP-one-S01 still holds EP-one-S02.
-  const shipped = runUnits({ epics: goalEpics(), plan: handPlan(), scenarioId: SCN,
-    ledger: [{ epic: 'EP-one', story: 'EP-one-S00', repo: 'engine', started: true, shipped: true }] });
-  assert.deepEqual(shipped.held.map((h) => h.unit), unitsOf('EP-one-S02/engine'));
-  // EP-one-S01 started by hand: left out with a warning (Owner decision 6), and EP-one-S02 held on it.
+  // M15: a goal lane started and shipped is left out, and the later lane still runs.
+  const both = runUnits({ epics: goalEpics(), plan: handPlan(), scenarioId: SCN,
+    ledger: [{ epic: 'EP-one', story: 'EP-one-S01', repo: 'engine', started: true, shipped: true }] });
+  assert.deepEqual([both.leftOut, both.held], [['EP-one-S01/engine'], []]);
+  assert.ok(unitsOf('EP-one-S02/engine').every((u) => both.runnable.includes(u)));
+  // EP-one-S01 already has a Build state: left out with a warning (Owner decision 6), and EP-one-S02 held on it.
   const started = runUnits({ epics: goalEpics(), plan: handPlan(), scenarioId: SCN,
     ledger: [{ epic: 'EP-one', story: 'EP-one-S01', repo: 'engine', started: true, shipped: false }] });
   assert.deepEqual(started.leftOut, ['EP-one-S01/engine']);
-  assert.deepEqual(started.warnings, ['EP-one-S01/engine was started by hand, so this run leaves it out']);
+  assert.deepEqual(started.warnings, ['EP-one-S01/engine already has a Build state, so this run leaves it out']);
   assert.ok(!started.lanes.some((l) => l.lane === 'EP-one-S01/engine'));
   assert.equal(started.total, 15);
   assert.deepEqual(started.held, unitsOf('EP-one-S02/engine').map((unit) => ({ unit, because: 'EP-one-S01/engine/pr' })));
-  // An earlier story not in the goal and not shipped (S00, say) holds both: the earliest is named.
-  const earlier = runUnits({ epics: goalEpics(), plan: handPlan(), scenarioId: SCN,
-    ledger: [{ epic: 'EP-one', story: 'EP-one-S00', repo: 'engine', started: false, shipped: false }] });
-  assert.deepEqual(earlier.held.map((h) => h.unit), [...unitsOf('EP-one-S01/engine'), ...unitsOf('EP-one-S02/engine')]);
-  assert.ok(earlier.held.every((h) => h.because === 'EP-one-S00/engine/pr'));
-  assert.deepEqual(earlier.units.find((u) => u.id === 'EP-one-S02/engine/spec').after, ['EP-one-S00/engine/pr', 'EP-one-S01/engine/pr']);
-  assert.deepEqual(earlier.runnable.length, 10);
+  // M17: two lanes left out, given in reverse order: leftOut is sorted.
+  const two = runUnits({ epics: goalEpics(), plan: handPlan(), scenarioId: SCN, ledger: [
+    { epic: 'EP-two', story: 'EP-two-S02', repo: 'site', started: true, shipped: false },
+    { epic: 'EP-one', story: 'EP-one-S02', repo: 'engine', started: true, shipped: false }] });
+  assert.deepEqual(two.leftOut, ['EP-one-S02/engine', 'EP-two-S02/site']);
+  // An earlier story not in the goal and not started holds the later one.
+  const earlier = runUnits({ epics, plan: handPlan(), scenarioId: SCN,
+    ledger: [{ epic: 'EP-one', story: 'EP-one-S01', repo: 'engine', started: false, shipped: false }] });
+  assert.deepEqual(earlier.held, unitsOf('EP-one-S02/engine').map((unit) => ({ unit, because: 'EP-one-S01/engine/pr' })));
+  // M24: two unshipped earlier lanes, given out of story order: both are waited on, the earliest is named.
+  const many = runUnits({ epics: [{ id: 'EP-x', stories: [{ id: 'EP-x-S3', repo: 'r' }] }], ledger: [
+    { epic: 'EP-x', story: 'EP-x-S2', repo: 'r', started: true, shipped: false },
+    { epic: 'EP-x', story: 'EP-x-S1', repo: 'r', started: false, shipped: false }] });
+  assert.deepEqual(many.units[0].after, ['EP-x-S1/r/pr', 'EP-x-S2/r/pr']);
+  assert.ok(many.held.length === 5 && many.held.every((h) => h.because === 'EP-x-S1/r/pr'));
   // An unshipped earlier story in another repo holds nothing in engine.
-  const done = runUnits({ epics: goalEpics(), plan: handPlan(), scenarioId: SCN,
-    ledger: [{ epic: 'EP-one', story: 'EP-one-S00', repo: 'site', started: true, shipped: false }] });
-  assert.deepEqual(done.held.map((h) => h.unit), unitsOf('EP-one-S02/engine'));
-  // "Earlier" is by story number: S10 comes after S09.
-  const ten = runUnits({ epics: [{ id: 'EP-x', stories: [{ id: 'EP-x-S10', repo: 'r' }, { id: 'EP-x-S09', repo: 'r' }] }] });
-  assert.deepEqual(ten.held.map((h) => [h.unit, h.because]).slice(0, 1), [['EP-x-S10/r/spec', 'EP-x-S09/r/pr']]);
-  // A story id with no `-S<n>` comes after every numbered one.
-  const plain = runUnits({ epics: [{ id: 'EP-x', stories: [{ id: 'EP-x-extra', repo: 'r' }, { id: 'EP-x-S02', repo: 'r' }] }] });
-  assert.deepEqual([...new Set(plain.held.map((h) => `${h.unit.split('/')[0]} ${h.because}`))], ['EP-x-extra EP-x-S02/r/pr']);
+  const site = runUnits({ epics, plan: handPlan(), scenarioId: SCN,
+    ledger: [{ epic: 'EP-one', story: 'EP-one-S01', repo: 'site', started: true, shipped: false }] });
+  assert.deepEqual(site.held, []);
+  // M04: "earlier" is by story number: S10 comes after S9 (and after S09).
+  const ten = runUnits({ epics: [{ id: 'EP-x', stories: [{ id: 'EP-x-S10', repo: 'r' }, { id: 'EP-x-S9', repo: 'r' }] }] });
+  assert.deepEqual(ten.units.find((u) => u.id === 'EP-x-S10/r/spec').after, ['EP-x-S9/r/pr']);
+  assert.deepEqual(ten.units.find((u) => u.id === 'EP-x-S9/r/spec').after, []);
+  assert.ok(ten.held.every((h) => h.because === 'EP-x-S9/r/pr' && h.unit.startsWith('EP-x-S10/')));
+});
+
+// M27: holding needs more than one pass when a held lane comes first in the run.
+test('units: a lane that starts before the lane it waits on is still held, and heldBy finds it (R3, R5)', () => {
+  const p = handPlan();
+  p.scenarios[1].timeline.find((a) => a.id === 'EP-one-S02.spec').start = 1;
+  p.scenarios[1].timeline.find((a) => a.id === 'EP-one-S01.spec').start = 400;
+  const got = runUnits({ epics: goalEpics(), plan: p, scenarioId: SCN });
+  const ids = got.units.map((u) => u.id);
+  assert.ok(ids.indexOf('EP-one-S02/engine/spec') < ids.indexOf('EP-one-S01/engine/spec'));
+  assert.deepEqual(heldBy(got.units, 'EP-one-S01/engine/spec').map((h) => h.unit),
+    [...unitsOf('EP-one-S02/engine'), ...unitsOf('EP-one-S01/engine').slice(1)]);
+  assert.deepEqual(got.held.map((h) => h.unit), unitsOf('EP-one-S02/engine'));
+  // Entries that are not objects with an id are skipped.
+  assert.deepEqual(heldBy([null, 7, { after: ['a/b/spec'] }, { id: 'a/b/pr', after: ['a/b/spec'] }], 'a/b/spec'), [{ unit: 'a/b/pr', because: 'a/b/spec' }]);
 });
 
 test('units: a two-repo story is read by its story id, with one unit id per unit (R6, Reading 1)', () => {
@@ -164,9 +188,21 @@ test('units: goal epics and ledger facts that cannot be read are refused, never 
     { epics: null }, { epics: { value: 'x' } }, { epics: [{ id: '', stories: [] }] }, { epics: [{ id: 'EP-a' }] },
     { epics: [{ id: 'EP-a', stories: [{ id: 'EP-a-S01' }] }] }, { epics: [{ id: 'EP-a', stories: [{ id: 'EP a', repo: 'r' }] }] },
     { epics: [{ id: 'EP-a', stories: [{ id: 'EP-a-S01', repo: 'r/x' }] }] },
-    { epics: [{ id: 'EP-a', stories: [{ id: 'EP-a-S01', repo: 'r' }] }, { id: 'EP-b', stories: [{ id: 'EP-a-S01', repo: 'r' }] }] },
-    { epics: [], ledger: 'x' }, { epics: [], ledger: [{ story: 'EP-a-S01', repo: 'r' }] },
+    { epics: [{ id: 'EP-a', stories: [{ id: 'EP-a-S01', repo: 'r' }] }, { id: 'EP-a', stories: [{ id: 'EP-a-S01', repo: 'r' }] }] },
+    // A story of another epic, or not by the Product's story-id rule.
+    { epics: [{ id: 'EP-b', stories: [{ id: 'EP-a-S01', repo: 'r' }] }] }, { epics: [{ id: 'EP-a', stories: [{ id: 'EP-a-S0', repo: 'r' }] }] },
+    { epics: [{ id: 'EP-a', stories: [{ id: 'EP-a-extra', repo: 'r' }] }] }, { epics: [{ id: 'EP-A', stories: [{ id: 'EP-A-S1', repo: 'r' }] }] },
+    { epics: [], ledger: 'x' }, { epics: [], ledger: [{ story: 'EP-a-S01', repo: 'r' }] }, { epics: [], ledger: [null] },
+    { epics: [], ledger: [{ epic: 'EP-b', story: 'EP-a-S01', repo: 'r' }] },
     { epics: [], ledger: [{ epic: 'EP-a', story: 'EP-a-S01', repo: 'r' }, { epic: 'EP-a', story: 'EP-a-S01', repo: 'r' }] },
+    // started or shipped given and not a boolean; shipped with no Build state.
+    { epics: [], ledger: [{ epic: 'EP-a', story: 'EP-a-S01', repo: 'r', started: 'yes' }] },
+    { epics: [], ledger: [{ epic: 'EP-a', story: 'EP-a-S01', repo: 'r', started: true, shipped: 1 }] },
+    { epics: [], ledger: [{ epic: 'EP-a', story: 'EP-a-S01', repo: 'r', started: null }] },
+    { epics: [], ledger: [{ epic: 'EP-a', story: 'EP-a-S01', repo: 'r', started: false, shipped: true }] },
+    { epics: [], ledger: [{ epic: 'EP-a', story: 'EP-a-S01', repo: 'r', shipped: true }] },
+    // The ledger and the goal name different epics for one lane.
+    { epics: [{ id: 'EP-a-b', stories: [{ id: 'EP-a-b-S01', repo: 'r' }] }], ledger: [{ epic: 'EP-a', story: 'EP-a-b-S01', repo: 'r' }] },
   ];
   for (const b of bad) {
     const got = runUnits(b);
@@ -176,6 +212,36 @@ test('units: goal epics and ledger facts that cannot be read are refused, never 
   assert.equal(runUnits().ok, false);
   assert.deepEqual(runUnits({ epics: [] }), { ok: true, lanes: [], units: [], held: [], runnable: [], leftOut: [], warnings: [], total: 0 });
   assert.equal(laneId('EP-a-S01', 'engine'), 'EP-a-S01/engine');
+  // A ledger row with no started or shipped is neither.
+  assert.equal(runUnits({ epics: [], ledger: [{ epic: 'EP-a', story: 'EP-a-S01', repo: 'r' }] }).ok, true);
+  // The longest unit id (…/implement) must pass unitIdOk: a lane of 190 characters runs, one of 191 is refused.
+  const lane = (n) => ({ epics: [{ id: `EP-${'a'.repeat(n)}`, stories: [{ id: `EP-${'a'.repeat(n)}-S01`, repo: 'r' }] }] });
+  const ok = runUnits(lane(181));
+  assert.equal(ok.lanes[0].lane.length, 190);
+  assert.ok(ok.units.every((u) => unitIdOk(u.id)));
+  assert.equal(runUnits(lane(182)).ok, false);
+});
+
+// M05, M06, M07, M09: the plan's lane id and the timeline are read exactly, never guessed.
+test('units: the plan lane id needs one match of story and repo; the timeline needs one scenario, its first .spec kept (R3)', () => {
+  const lanes = (p) => runUnits({ epics: goalEpics(), plan: p, scenarioId: SCN }).lanes;
+  const planIdOf = (p, lane) => lanes(p).find((l) => l.lane === lane).planId;
+  // A plain plan id whose repo differs: no lane.
+  const other = handPlan();
+  other.breakdown.epics[0].stories[0].repo = 'site';
+  assert.equal(planIdOf(other, 'EP-one-S01/engine'), null);
+  // Both EP-one-S01 and EP-one-S01@engine for one repo: not one match, no lane.
+  const twice = handPlan();
+  twice.breakdown.epics[0].stories.push({ id: 'EP-one-S01@engine', ref: 'x', repo: 'engine', tasks: 2 });
+  assert.equal(planIdOf(twice, 'EP-one-S01/engine'), null);
+  // Two scenarios with the chosen id: no starts at all.
+  const dup = handPlan();
+  dup.scenarios.push(clone(dup.scenarios[1]));
+  assert.ok(lanes(dup).every((l) => l.start === null));
+  // One .spec id twice: the first start is kept.
+  const first = handPlan();
+  first.scenarios[1].timeline.push({ id: 'EP-one-S02.spec', start: 0 });
+  assert.equal(lanes(first).find((l) => l.lane === 'EP-one-S02/engine').start, 300);
 });
 
 // TC-107: the crafted plan of TC-104 at 2×.
@@ -242,7 +308,22 @@ test('units: a tasks time of 0, a lane not in the plan, an implement share sessi
   // A budget reader that throws, or is not a function, counts as no budget.
   assert.equal(checkBudgets(['EP-one-S01/engine/pr'], () => { throw new Error('x'); }).ok, false);
   assert.equal(checkBudgets(['EP-one-S01/engine/pr'], null).ok, false);
-  assert.deepEqual([checkBudgets([], b), checkBudgets(undefined, b)], [{ ok: true }, { ok: true }]);
+  assert.deepEqual(checkBudgets([], b), { ok: true });
+  for (const bad of [undefined, null, 'EP-one-S01/engine/pr', {}]) {
+    assert.deepEqual(checkBudgets(bad, b), { ok: false, unit: null, reason: 'usage-unreadable', why: 'the units cannot be read' });
+  }
+  // M41: the multiple reaches every unit's check.
+  const ids = runUnits({ epics: goalEpics(), plan: handPlan(), scenarioId: SCN }).runnable;
+  assert.equal(checkBudgets(ids, b, { multiplePermille: 999 }).ok, false);
+  assert.deepEqual(checkBudgets(ids, b, { multiplePermille: 3000 }), { ok: true });
+  // A null opts is the default multiple.
+  assert.deepEqual([checkBudgets(ids, b, null), unitLimits('EP-one-S01/engine/checks', b('EP-one-S01/engine/checks'), null).limits.timeMin], [{ ok: true }, 20]);
+  // M36: a share of 1e14 minutes is too large to count.
+  unread(unitLimits('EP-one-S01/engine/checks', { share: ub(0, 1e14) }), /too large/);
+  // pr's budget must be exactly {0, 0}; an inherited share is not read.
+  unread(unitLimits('EP-one-S01/engine/pr', { costMicroUsd: 1, timeMin: 0 }), /pr/);
+  unread(unitLimits('EP-one-S01/engine/pr', { costMicroUsd: 0 }), /pr/);
+  unread(unitLimits('EP-one-S01/engine/implement', Object.create({ share: ub(10, 10) })), /share/);
 });
 
 test('units: the run id is R-<UTC date>-<4 hex>, and runIdForm checks that form (R8)', () => {
@@ -254,11 +335,20 @@ test('units: the run id is R-<UTC date>-<4 hex>, and runIdForm checks that form 
   assert.match(fresh, /^R-20270102-[0-9a-f]{4}$/);
   assert.ok(runIdForm(fresh));
   assert.notEqual(newRunId(undefined, () => 'ffff'), undefined);
-  for (const bad of [() => 'ABCD', () => 'abc', () => 'abcde', () => 12, () => 'g000']) assert.throws(() => newRunId(new Date(), bad), TypeError);
+  for (const bad of [() => 'ABCD', () => 'abc', () => 'abcde', () => 12, () => 1234, () => 'g000']) assert.throws(() => newRunId(new Date(), bad), TypeError);
   for (const bad of [new Date('x'), '2027-01-02', 0, new Date(Date.UTC(10000, 0, 1))]) assert.throws(() => newRunId(bad, () => 'abcd'), TypeError);
   for (const bad of ['R-20270230-abcd', 'R-20271301-abcd', 'R-20270100-abcd', 'R-00000101-abcd', 'R-20270102-ABCD', 'R-2027012-abcd',
     'R-20270102-abcd ', 'r-20270102-abcd', 'run-1', '', null, 7]) assert.equal(runIdForm(bad), false, String(bad));
   assert.ok(runIdForm('R-20280229-0000'));
+  assert.equal(runIdForm(['R-20270102-abcd']), false);
+  // M46: year 0 throws.
+  const zero = new Date(Date.UTC(2000, 0, 1));
+  zero.setUTCFullYear(0);
+  assert.throws(() => newRunId(zero, () => 'abcd'), TypeError);
+  // M43: the UTC getters only — a date whose local getters throw still gives its UTC date.
+  class UtcOnly extends Date {}
+  for (const k of ['getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours']) UtcOnly.prototype[k] = () => { throw new Error(`local ${k}`); };
+  assert.equal(newRunId(new UtcOnly('2027-03-04T05:06:07Z'), () => 'beef'), 'R-20270304-beef');
   assert.equal(runIdForm('R-20270229-0000'), false);
 });
 
@@ -276,5 +366,8 @@ test('units: a unit\'s model is its policy\'s plan or build tier, with effort "d
   const mine = [{ id: 'P2-tiered', plan: 'sonnet', build: 'opus', review: 'x' }];
   assert.deepEqual(unitModel(SCN, 'implement', mine), { model: 'opus', effort: 'default' });
   for (const bad of [null, 'x', [null], [{ id: 'P2-tiered', plan: '' }]]) assert.equal(unitModel(SCN, 'spec', bad), null);
+  // A tier that is not an Anthropic model in PRICES (a writer session is Claude Code), or not priced at all.
+  assert.equal(unitModel(SCN, 'spec', [{ id: 'P2-tiered', plan: 'gpt-6.2-sol' }]), null);
+  assert.equal(unitModel(SCN, 'spec', [{ id: 'P2-tiered', plan: 'toString' }]), null);
   for (const scn of ['classic/classic-today/k1', 'autopilot-build/P9/k1', 'P2-tiered', 'a/P2-tiered/k1/x', null]) assert.equal(unitModel(scn, 'spec'), null, String(scn));
 });

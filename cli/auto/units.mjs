@@ -6,12 +6,12 @@
 // ledgers, and passes what they say. Only ids, fixed words and whole numbers go in an answer. The budgets come from
 // `unitBudget` (model.mjs) and the limits from `sessionLimits` (session-args.mjs): nothing is computed again here.
 import { randomBytes } from 'node:crypto';
-import { isPlainObject } from '../lib.mjs';
+import { forTerminal, isPlainObject } from '../lib.mjs';
 import { unitBudget } from './model.mjs';
 import { sessionLimits } from './session-args.mjs';
 import { CEILING_PERMILLE, unitIdOk } from './stops.mjs';
-import { runIdOk } from './record.mjs';
-import { POLICIES } from './inputs.mjs';
+import { runIdOk, storyIdOk } from './record.mjs';
+import { POLICIES, PRICES } from './inputs.mjs';
 
 // R2 (Owner decision 2): the units this story makes for a lane, in order. `review` and `merge` come with S10 and S11.
 export const RUN_STEPS = Object.freeze(['spec', 'tasks', 'implement', 'checks', 'pr']);
@@ -27,13 +27,20 @@ const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const own = (o, k) => (isPlainObject(o) && Object.hasOwn(o, k) ? o[k] : undefined);
 const ownList = (o, k) => { const v = own(o, k); return Array.isArray(v) ? v : []; };
 const whole = (v, min) => Number.isSafeInteger(v) && v >= min;
+// A value put in a message, made safe for the terminal.
+const shown = (v) => forTerminal(String(v));
+// `opts` as given, or {} for one that is not a plain object (null included).
+const optsOf = (o) => (isPlainObject(o) ? o : {});
 
 // A lane is `<story-id>/<repo>`, a unit `<lane>/<step>`.
 export const laneId = (story, repo) => `${story}/${repo}`;
-const laneOk = (story, repo) => typeof story === 'string' && typeof repo === 'string' && !story.includes('@') && unitIdOk(`${laneId(story, repo)}/${RUN_STEPS[0]}`);
+// A lane of `epic`: a story id by the Product's rule, of that epic, and a repo, whose every unit id is one (so a lane
+// too long for its longest step's id is refused, never cut).
+const laneOk = (story, repo, epic) => storyIdOk(story) && typeof epic === 'string' && story.startsWith(`${epic}-S`) && typeof repo === 'string'
+  && RUN_STEPS.every((step) => unitIdOk(`${laneId(story, repo)}/${step}`));
 
-// "Earlier story": by the story's number (`…-S<n>`), then by id, so `-S10` comes after `-S09`.
-const storyNo = (id) => { const m = /-S(\d+)$/.exec(id); return m ? Number(m[1]) : Infinity; };
+// "Earlier story": by the story's number (`…-S<n>`), then by id, so `-S10` comes after `-S9`. storyIdOk ensures the number.
+const storyNo = (id) => Number(/-S(\d+)$/.exec(id)[1]);
 const byStory = (a, b) => storyNo(a) - storyNo(b) || cmp(a, b);
 
 // The plan's id for a lane (R3): the `breakdown` story whose id is `<story>` or `<story>@<repo>` and whose repo is
@@ -67,29 +74,37 @@ function epicList(epics) {
 //   `epics`: inputs.json `goal.epics` (`[{ id, stories: [{ id, repo, ref }] }]`, or its `{ value }` form).
 //   `ledger`: what the Build ledgers say of every lane of the goal's epics, `[{ epic, story, repo, started, shipped }]`:
 //     `started` when the story's build-state already has that repo, `shipped` when the ledger has a ship for every
-//     task of the lane. A lane of `epics` the ledger does not name is neither.
+//     task of the lane; each a boolean when given (anything else, or shipped and not started, refuses the input). It
+//     must list EVERY story lane of each goal epic (from the epic's stories/ files), started or not, in the goal or
+//     not: an earlier unshipped lane it leaves out holds nothing, so R4's holding fails open. A lane of `epics` the
+//     ledger does not name is neither started nor shipped.
 //   `plan`, `scenarioId`: the decision's `plan.json` and chosen scenario, for the order (R3).
 // → `{ ok: true, lanes, units, held, runnable, leftOut, warnings, total }`, or `{ ok: false, why }` when `epics` or
 // the ledger cannot be read, or names a lane twice or a lane whose unit id is not one (fail closed).
-//   `lanes`: the lanes of this run, in run order, each `{ lane, epic, story, repo, planId, start }` (`planId` and
-//     `start` null when the plan does not have them: such a lane runs after every lane with a start, by lane id, and
-//     its budget check stops the run, R41).
+//   `lanes`: the lanes of this run, in run order, each `{ lane, epic, story, repo, planId, start }`. A lane with no
+//     readable `.spec` start (`start` null) runs after every lane with one, by lane id. `planId` is null when the plan
+//     does not have the lane: then its budget is null, and the budget check stops the run (R41).
 //   `units`: every unit of those lanes, in run order, each `{ id, lane, step, after, held }`; `after` the unit ids it
 //     waits on (the lane's step before it; for `spec`, the last unit of each earlier lane it depends on).
 //   `held`: `[{ unit, because }]`, in unit order, as the `end` record has it; `runnable`: the ids not held;
-//   `leftOut`: the lanes started by hand (Owner decision 6), and `warnings` one line for each; `total`: units.length.
+//   `leftOut`: the lanes that already have a Build state (Owner decision 6), sorted, and `warnings` one line for each; `total`: units.length.
 export function runUnits({ epics, ledger = [], plan, scenarioId } = {}) {
   const list = epicList(epics);
   if (!list) return { ok: false, why: 'the goal\'s epics cannot be read' };
   if (!Array.isArray(ledger)) return { ok: false, why: 'the Build ledger facts cannot be read' };
   // Every lane of the goal's epics, by lane id: from the ledger, then the goal's own (the goal's epic wins).
   const known = new Map();
+  const flag = (l, k) => (isPlainObject(l) && Object.hasOwn(l, k) ? l[k] : false);
   for (const l of ledger) {
     const story = own(l, 'story'), repo = own(l, 'repo'), epic = own(l, 'epic');
-    if (!laneOk(story, repo) || typeof epic !== 'string' || !epic) return { ok: false, why: 'a Build ledger lane is not a story, a repo and an epic' };
+    if (!laneOk(story, repo, epic)) return { ok: false, why: 'a Build ledger lane is not a story of its epic and a repo' };
     const id = laneId(story, repo);
     if (known.has(id)) return { ok: false, why: `the Build ledger names ${id} twice` };
-    known.set(id, { lane: id, epic, story, repo, started: own(l, 'started') === true, shipped: own(l, 'shipped') === true, goal: false });
+    const started = flag(l, 'started'), shipped = flag(l, 'shipped');
+    if (typeof started !== 'boolean' || typeof shipped !== 'boolean') return { ok: false, why: `the Build ledger's started or shipped of ${id} is not true or false` };
+    // A ship needs a Build state: a lane shipped and not started cannot be read, and would be built again.
+    if (shipped && !started) return { ok: false, why: `the Build ledger says ${id} shipped with no Build state` };
+    known.set(id, { lane: id, epic, story, repo, started, shipped, goal: false });
   }
   const goalLanes = new Set();
   for (const e of list) {
@@ -97,15 +112,16 @@ export function runUnits({ epics, ledger = [], plan, scenarioId } = {}) {
     if (typeof epic !== 'string' || !epic || !Array.isArray(own(e, 'stories'))) return { ok: false, why: 'an epic of the goal has no id or no stories' };
     for (const s of e.stories) {
       const story = own(s, 'id'), repo = own(s, 'repo');
-      if (!laneOk(story, repo)) return { ok: false, why: 'a lane of the goal is not a story id and a repo' };
+      if (!laneOk(story, repo, epic)) return { ok: false, why: 'a lane of the goal is not a story of its epic and a repo' };
       const id = laneId(story, repo);
       if (goalLanes.has(id)) return { ok: false, why: `the goal names ${id} twice` };
       goalLanes.add(id);
       const k = known.get(id);
+      if (k && k.epic !== epic) return { ok: false, why: `the Build ledger and the goal name different epics for ${id}` };
       known.set(id, { lane: id, epic, story, repo, started: !!k?.started, shipped: !!k?.shipped, goal: true });
     }
   }
-  // R1: a lane the goal names is in the run unless it was started by hand.
+  // R1: a lane the goal names is in the run unless it already has a Build state.
   const leftOut = [...known.values()].filter((l) => l.goal && l.started).map((l) => l.lane).sort(cmp);
   const inRun = [...known.values()].filter((l) => l.goal && !l.started);
   // R3: by the start of the plan's `<lane>.spec`, then by lane id; a lane with no start after every one with one.
@@ -132,7 +148,7 @@ export function runUnits({ epics, ledger = [], plan, scenarioId } = {}) {
       if (because) held.push({ unit: id, because });
     });
   }
-  const warnings = leftOut.map((l) => `${l} was started by hand, so this run leaves it out`);
+  const warnings = leftOut.map((l) => `${l} already has a Build state, so this run leaves it out`);
   return { ok: true, lanes, units, held, runnable: units.filter((u) => !u.held).map((u) => u.id), leftOut, warnings, total: units.length };
 }
 
@@ -140,15 +156,17 @@ export function runUnits({ epics, ledger = [], plan, scenarioId } = {}) {
 // `units` is `runUnits`' list (each `{ id, after }`). An id nothing waits on gives [].
 export function heldBy(units, id) {
   if (!Array.isArray(units) || typeof id !== 'string') return [];
+  // Only entries that are objects with a text id; the rest are skipped.
+  const list = units.filter((u) => typeof own(u, 'id') === 'string');
   const waiting = new Set([id]);
   let grew = true;
   while (grew) {
     grew = false;
-    for (const u of units) {
+    for (const u of list) {
       if (!waiting.has(u.id) && ownList(u, 'after').some((a) => waiting.has(a))) { waiting.add(u.id); grew = true; }
     }
   }
-  return units.filter((u) => u.id !== id && waiting.has(u.id)).map((u) => ({ unit: u.id, because: id }));
+  return list.filter((u) => u.id !== id && waiting.has(u.id)).map((u) => ({ unit: u.id, because: id }));
 }
 
 // R6 — a unit's budget, `unitBudget(plan, scenarioId, unit)` itself. Pass the unit id `<story-id>/<repo>/<step>` with
@@ -164,18 +182,22 @@ const refuse = (why) => ({ ok: false, reason: UNREADABLE, why });
 //   `checks`: `kind: 'checks'`, `limits: { timeMin, timeoutMs }` for each run, ⌊share.timeMin × multiple ÷ 1000⌋
 //     minutes. Its cost is 0 and is not read; a share's time below 1 minute is refused.
 //   `pr`: `kind: 'none'`, `limits: null` (no session). Its budget must still be read: an unknown lane has none.
-export function unitLimits(unit, budget, { multiplePermille = CEILING_PERMILLE } = {}) {
+export function unitLimits(unit, budget, opts = {}) {
+  const multiplePermille = Object.hasOwn(optsOf(opts), 'multiplePermille') ? opts.multiplePermille : CEILING_PERMILLE;
   if (!unitIdOk(unit)) return refuse('the unit id is not one');
   const step = unit.split('/')[2];
   if (!RUN_STEPS.includes(step)) return refuse(`${step} is not a unit step of this run`);
   if (!isPlainObject(budget)) return refuse('the unit has no budget in the plan');
-  if (step === 'pr') return { ok: true, kind: 'none', limits: null };
-  const share = budget.share;
+  if (step === 'pr') {
+    return own(budget, 'costMicroUsd') === 0 && own(budget, 'timeMin') === 0 ? { ok: true, kind: 'none', limits: null } : refuse('the pr unit\'s budget is not {0, 0}');
+  }
+  const share = own(budget, 'share');
   if ((step === 'implement' || step === 'checks') && !isPlainObject(share)) return refuse(`the unit's ${step} share cannot be read`);
   if (step === 'checks') {
-    if (!whole(share.timeMin, 1)) return refuse(`the checks share's time is not a whole number of at least 1 minute (${String(share.timeMin)})`);
-    if (!whole(multiplePermille, 1000)) return refuse(`the multiple is not a whole number of at least 1000‰ (${String(multiplePermille)})`);
-    const n = (BigInt(share.timeMin) * BigInt(multiplePermille)) / 1000n;
+    const shareMin = own(share, 'timeMin');
+    if (!whole(shareMin, 1)) return refuse(`the checks share's time is not a whole number of at least 1 minute (${shown(shareMin)})`);
+    if (!whole(multiplePermille, 1000)) return refuse(`the multiple is not a whole number of at least 1000‰ (${shown(multiplePermille)})`);
+    const n = (BigInt(shareMin) * BigInt(multiplePermille)) / 1000n;
     const timeMin = n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : null;
     if (timeMin === null || !Number.isSafeInteger(timeMin * 60_000)) return refuse('the checks time limit is too large to count');
     return { ok: true, kind: 'checks', limits: { timeMin, timeoutMs: timeMin * 60_000 } };
@@ -187,10 +209,11 @@ export function unitLimits(unit, budget, { multiplePermille = CEILING_PERMILLE }
 // R41 — the budget check of every runnable unit before the first is run: the first that fails, as
 // `{ ok: false, unit, reason, why }`, or `{ ok: true }`. A `budget` that throws counts as no budget.
 export function checkBudgets(unitIds, budget, opts = {}) {
-  for (const unit of Array.isArray(unitIds) ? unitIds : []) {
+  if (!Array.isArray(unitIds)) return { ok: false, unit: null, reason: UNREADABLE, why: 'the units cannot be read' };
+  for (const unit of unitIds) {
     let b;
     try { b = typeof budget === 'function' ? budget(unit) : null; } catch { b = null; }
-    const got = unitLimits(unit, b, opts);
+    const got = unitLimits(unit, b, optsOf(opts));
     if (!got.ok) return { ok: false, unit, reason: got.reason, why: got.why };
   }
   return { ok: true };
@@ -222,13 +245,15 @@ export function runIdForm(id) {
 // R9 — a unit's model: the tier its scenario's policy names (`plan` for `spec` and `tasks`, `build` for
 // `implement`), passed as `--model`, with `effort: 'default'` (no `--effort`). The policy is the scenario id's middle
 // part (`<track>/<policy>/k<agents>`), found in `policies`: the plan's `inputs.json` `policies` when the caller has it,
-// else POLICIES (inputs.mjs). → `{ model, effort }`, or null for a step with no session or a policy not in the list.
+// else POLICIES (inputs.mjs). → `{ model, effort }`, or null for a step with no session, a policy not in the list,
+// or a tier that is not an Anthropic model in PRICES (a writer session is Claude Code).
 const TIER_OF = Object.freeze({ spec: 'plan', tasks: 'plan', implement: 'build' });
 export function unitModel(scenarioId, step, policies = POLICIES) {
   if (typeof scenarioId !== 'string' || typeof step !== 'string' || !Object.hasOwn(TIER_OF, step)) return null;
   const parts = scenarioId.split('/');
   if (parts.length !== 3) return null;
   const policy = (Array.isArray(policies) ? policies : []).find((p) => isPlainObject(p) && p.id === parts[1]);
-  const model = policy ? policy[TIER_OF[step]] : undefined;
-  return typeof model === 'string' && model ? { model, effort: UNIT_EFFORT } : null;
+  const model = own(policy, TIER_OF[step]);
+  const price = typeof model === 'string' && Object.hasOwn(PRICES, model) ? PRICES[model] : null;
+  return own(own(price, 'value'), 'vendor') === 'anthropic' ? { model, effort: UNIT_EFFORT } : null;
 }
