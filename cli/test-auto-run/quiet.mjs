@@ -24,7 +24,7 @@ const git = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe', env: ENV
 // The CLI's stdout, stderr and exit status, each on its own, with the temp folder, commit ids and trust-run
 // uids made stable.
 function yad(cwd, W, ...args) {
-  const r = spawnSync(process.execPath, [YAD, ...args], { cwd, env: { ...ENV, PWD: cwd, YAD_NO_REPORT: '1', YAD_NO_UPDATE_CHECK: '1' }, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [YAD, ...args], { cwd, env: { ...ENV, PWD: cwd, YAD_NO_REPORT: '1', YAD_NO_UPDATE_NOTIFIER: '1' }, encoding: 'utf8' });
   const norm = (s) => s.split(W).join('<W>').replace(/\b[0-9a-f]{40}\b/g, '<sha>').replace(/\b[0-9a-f]{8}\b/g, '<uid>')
     .replace(/"version": "[^"]+"/, '"version": "<v>"').replace(/\b\d{4}-\d{2}-\d{2}\b/g, '<date>');
   return { status: r.status, stdout: norm(r.stdout), stderr: norm(r.stderr) };
