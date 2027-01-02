@@ -946,3 +946,141 @@ test('takeRunLock: a link error that is not EEXIST is thrown, wrapped, with no l
     assert.deepEqual(asideFiles(s), []);
   } finally { t.mock.restoreAll(); s.done(); }
 });
+
+// ---- EP-autopilot-run-S08 T08: the stop's unit and reason, and the end notice (R27, R43, R44) -------------
+
+const N = await import('./auto/notify.mjs');
+const R = await import('./auto/record.mjs');
+const NOW8 = Date.UTC(2026, 11, 21, 9, 0, 0);
+const UNIT = 'EP-engine-fixes-S02/engine/implement';
+const SCEN8 = 'autopilot-build/balanced/k1';
+// A temp Product with a chosen scenario (total cost $1.00, finish time 1000 min, agent work 100 min) and steps.
+function runGoal(steps = [], over = {}) {
+  const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'yad-stop8-')));
+  const plan = { scenarios: [{ id: SCEN8, costMicroUsd: { total: 1_000_000 }, timeMin: 1000, workTimeMin: 100, limitShare: { fiveHourPermille: 400, weekPermille: 100 }, ...over }] };
+  R.writeAutopilotFile(T, 'autopilot/G-x/plan.json', JSON.stringify(plan));
+  R.writeDecision(T, 'G-x', { goalId: 'G-x', track: 'autopilot', scenario: SCEN8, planSha: 'x' });
+  if (steps.length) R.writeAutopilotFile(T, 'autopilot/G-x/run-log.jsonl', `${steps.map((x) => JSON.stringify({ type: 'step', ...x })).join('\n')}\n`);
+  return { T, done: () => fs.rmSync(T, { recursive: true, force: true }) };
+}
+// Fake senders only: the terminal lines and the desktop calls, never osascript.
+function senders() {
+  const lines = [];
+  const desk = [];
+  return { lines, desk, send: { out: (l) => lines.push(l), desktop: (t) => { desk.push(t); return { ok: true }; }, platform: 'darwin', stopped: false } };
+}
+const stopsOf = (T, g = 'G-x') => R.readRunLog(T, g).filter((x) => x.type === 'stop');
+
+test('T08 (R43): fireStop writes the unit and the reason word; a bad one is left out and the stop is still written', () => {
+  const g = runGoal();
+  try {
+    const f = senders();
+    const { record, notice } = N.fireStop(g.T, 'G-x', { rule: 'S8', trigger: 'Codex did not answer', unit: UNIT, reason: 'reviewer-unavailable', run: 'R-20261221-a3f9', now: NOW8, ...f.send });
+    assert.deepEqual([record.unit, record.reason, record.choices], [UNIT, 'reviewer-unavailable', ['resume', 'skip', 'end']]);
+    assert.deepEqual(notice.sent, ['terminal', 'log', 'desktop']);
+    assert.ok(!f.lines[0].includes('reviewer-unavailable') && !f.lines[0].includes(UNIT), 'the notice holds neither');
+    // A unit or reason that is not valid is left out, so the record check cannot refuse the whole stop.
+    const bad = N.fireStop(g.T, 'G-x', { rule: 'S1', trigger: 'git push --force', unit: 'not a unit', reason: 'because I said so', now: NOW8, ...f.send });
+    assert.equal('unit' in bad.record, false);
+    assert.equal('reason' in bad.record, false);
+    const none = N.fireStop(g.T, 'G-x', { rule: 'S1', trigger: 'git push --force', now: NOW8, ...f.send });
+    assert.deepEqual(Object.keys(none.record).filter((k) => k === 'unit' || k === 'reason'), []);
+    assert.deepEqual(stopsOf(g.T).map((s) => [s.id, s.unit ?? null, s.reason ?? null]),
+      [['stop-1', UNIT, 'reviewer-unavailable'], ['stop-2', null, null], ['stop-3', null, null]]);
+  } finally { g.done(); }
+});
+
+test('T08 (R27): checkUsage\'s own S8 stops carry the unit and their reason word; its answer keeps its plain reason', () => {
+  // No plan at all.
+  const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'yad-stop8-')));
+  try {
+    const r = N.checkUsage(T, 'G-x', { readings: [], unit: UNIT, now: NOW8, ...senders().send });
+    assert.deepEqual([r.reason, r.fired, r.stopped], ['no plan', ['S8'], true]);
+    assert.deepEqual(stopsOf(T).map((s) => [s.rule, s.trigger, s.unit, s.reason]), [['S8', 'no plan', UNIT, 'usage-unreadable']]);
+    // A plan with no chosen scenario.
+    R.writeAutopilotFile(T, 'autopilot/G-y/plan.json', JSON.stringify({ scenarios: [] }));
+    const n = N.checkUsage(T, 'G-y', { readings: [], unit: UNIT, now: NOW8, ...senders().send });
+    assert.equal(n.reason, 'no scenario chosen');
+    assert.deepEqual(stopsOf(T, 'G-y').map((s) => [s.trigger, s.reason]), [['no scenario chosen', 'usage-unreadable']]);
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+  // A run log line that cannot be read, and a step whose usage cannot be read.
+  const g = runGoal([{ unit: UNIT, usage: { costMicroUsd: 10, read: true }, elapsedMin: 1 }]);
+  try {
+    fs.appendFileSync(path.join(g.T, 'autopilot', 'G-x', 'run-log.jsonl'), '{not json\n');
+    const r = N.checkUsage(g.T, 'G-x', { readings: [], unit: UNIT, now: NOW8, ...senders().send });
+    assert.deepEqual(r.fired, ['S8']);
+    const [s] = stopsOf(g.T);
+    assert.match(s.trigger, /^the run log has unreadable lines: /);
+    assert.deepEqual([s.unit, s.reason], [UNIT, 'log-unreadable']);
+  } finally { g.done(); }
+  const u = runGoal([{ unit: UNIT, usage: { costMicroUsd: 'lots' }, elapsedMin: 1 }]);
+  try {
+    const r = N.checkUsage(u.T, 'G-x', { readings: [], unit: UNIT, now: NOW8, ...senders().send });
+    assert.ok(r.fired.includes('S8'), JSON.stringify(r));
+    const s8 = stopsOf(u.T).find((s) => s.rule === 'S8');
+    assert.match(s8.trigger, /^usage cannot be read: /);
+    assert.deepEqual([s8.unit, s8.reason], [UNIT, 'usage-unreadable']);
+  } finally { u.done(); }
+});
+
+test('T08 (R27): checkUsage still measures against the total cost and workTimeMin; its S6 stop carries the unit, no reason', () => {
+  // 150 min of agent work: past the 100 min of work time (W2) but far below the 1000 min finish time.
+  const w = runGoal([{ usage: { costMicroUsd: 10 }, elapsedMin: 150 }]);
+  try {
+    const r = N.checkUsage(w.T, 'G-x', { readings: [], unit: UNIT, now: NOW8, ...senders().send });
+    assert.deepEqual(r.fired, ['W2']);
+    const warn = R.readRunLog(w.T, 'G-x').find((x) => x.type === 'warning');
+    assert.deepEqual([warn.measured, warn.planned], [150, 100]);
+    assert.equal('unit' in warn, false, 'a warning has no unit');
+  } finally { w.done(); }
+  // Twice the total cost: S6 (and W1), the stop with the unit and no reason word.
+  const c = runGoal([{ usage: { costMicroUsd: 2_000_000 }, elapsedMin: 1 }]);
+  try {
+    const r = N.checkUsage(c.T, 'G-x', { readings: [], unit: UNIT, run: 'R-20261221-a3f9', now: NOW8, ...senders().send });
+    assert.deepEqual([r.fired, r.stopped], [['S6', 'W1'], true]);
+    const [s] = stopsOf(c.T);
+    assert.deepEqual([s.rule, s.unit, 'reason' in s, s.run], ['S6', UNIT, false, 'R-20261221-a3f9']);
+  } finally { c.done(); }
+  // With no unit given, the stops are written as before, with no unit.
+  const n = runGoal([{ usage: { costMicroUsd: 2_000_000 }, elapsedMin: 1 }]);
+  try {
+    N.checkUsage(n.T, 'G-x', { readings: [], now: NOW8, ...senders().send });
+    assert.equal('unit' in stopsOf(n.T)[0], false);
+  } finally { n.done(); }
+});
+
+test('T08 (R44): the end notice is section 9\'s text, on the terminal and the desktop, with no notice record', () => {
+  const g = runGoal([{ usage: { costMicroUsd: 10 }, elapsedMin: 1 }]);
+  try {
+    const before = fs.readFileSync(path.join(g.T, 'autopilot', 'G-x', 'run-log.jsonl'), 'utf8');
+    const f = senders();
+    const r = N.notify(g.T, 'G-x', N.END_REF, { run: 'R-20261221-a3f9', numbers: { done: 14, held: 3 }, now: NOW8, ...f.send });
+    const want = 'Autopilot run finished · goal G-x · run R-20261221-a3f9 · 14 done, 3 held · yad auto status G-x';
+    assert.deepEqual(r, { sent: ['terminal', 'desktop'], held: false, text: want });
+    assert.deepEqual(f.lines, [want]);
+    assert.deepEqual(f.desk, [want]);
+    assert.equal(fs.readFileSync(path.join(g.T, 'autopilot', 'G-x', 'run-log.jsonl'), 'utf8'), before, 'the run log is not written');
+    // Off macOS: the terminal only. No desktop runner: the terminal only.
+    const linux = N.notify(g.T, 'G-x', N.END_REF, { run: 'R-20261221-a3f9', numbers: { done: 1, held: 0 }, ...f.send, platform: 'linux', now: NOW8 });
+    assert.deepEqual(linux.sent, ['terminal']);
+    const bare = N.notify(g.T, 'G-x', N.END_REF, { numbers: { done: 1, held: 0 }, out: () => {}, stopped: false, platform: 'darwin', now: NOW8 });
+    assert.deepEqual(bare.sent, ['terminal']);
+    assert.equal(bare.text, 'Autopilot run finished · goal G-x · 1 done, 0 held · yad auto status G-x');
+    // Counts that are not whole numbers read "not available", never a guess.
+    assert.equal(N.noticeText({ goalId: 'G-x', ref: N.END_REF, numbers: { done: -1, held: '3' } }),
+      'Autopilot run finished · goal G-x · not available done, not available held · yad auto status G-x');
+    // While Autopilot is stopped, the end notice is held, as a warning is.
+    assert.deepEqual(N.notify(g.T, 'G-x', N.END_REF, { numbers: { done: 1, held: 0 }, ...f.send, stopped: true, now: NOW8 }), { sent: [], held: true, text: null });
+    assert.equal(fs.readFileSync(path.join(g.T, 'autopilot', 'G-x', 'run-log.jsonl'), 'utf8'), before);
+  } finally { g.done(); }
+});
+
+test('T08: a notice\'s text passes through the terminal-safe filter; a goal id that is not one never reaches it', () => {
+  const g = runGoal();
+  try {
+    const f = senders();
+    const r = N.notify(g.T, 'G-x\u001b[31m', N.END_REF, { run: 'R-1\u0007', numbers: { done: 1, held: 0 }, ...f.send, now: NOW8 });
+    assert.equal(r.text, 'Autopilot run finished · goal the goal · 1 done, 0 held · yad auto status <goal-id>');
+    for (const t of [...f.lines, ...f.desk]) assert.ok(![...t].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127), JSON.stringify(t));
+  } finally { g.done(); }
+});

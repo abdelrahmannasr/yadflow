@@ -12,11 +12,11 @@
 // The desktop runner has NO real default: with none given, no desktop notice is sent. Only the hook, in a run,
 // passes the real one (`desktopRunner`), so no test can send a real notification by forgetting to inject it.
 import os from 'node:os';
-import { run } from '../lib.mjs';
+import { forTerminal, run } from '../lib.mjs';
 import { autopilotStopped } from './lock.mjs';
-import { appendRunLog, goalIdOk, nextStopId, readPlanRecord, readRunLogFull, runIdOk, TRIGGER_MAX, withRunLogLock } from './record.mjs';
+import { appendRunLog, goalIdOk, nextStopId, readPlanRecord, readRunLogFull, runIdOk, STOP_REASONS, TRIGGER_MAX, withRunLogLock } from './record.mjs';
 import { readSamples } from './limits.mjs';
-import { ruleById, runTotals, usageRules } from './stops.mjs';
+import { ruleById, runTotals, unitIdOk, usageRules } from './stops.mjs';
 
 export const NOTICE_TITLE = 'yadflow Autopilot';
 const NA = 'not available';
@@ -27,11 +27,23 @@ export const dollars = (micro) => (isInt(micro) ? `$${Math.floor(micro / 1_000_0
 const minutes = (m) => (isInt(m) ? `${m} min` : NA);
 const share = (p) => (isInt(p) ? `${Math.floor(p / 10)}%` : NA);
 
-// The notice's one line. `ref` is a stop id (`stop-<n>`) or a warning's rule id; `rule` a rule id of the table.
+// The ref of the end notice (EP-autopilot-run-S08, R44): sent when a run finishes, with no `notice` record.
+export const END_REF = 'end';
+const count = (n) => (isInt(n) ? String(n) : NA);
+
+// The notice's one line. `ref` is a stop id (`stop-<n>`), a warning's rule id, or END_REF; `rule` a rule id of the
+// table. The end notice (ui-design section 9) takes `numbers.done` and `numbers.held`, the run's unit counts.
 export function noticeText({ goalId, ref, rule, run: runId, numbers = {} }) {
   const r = ruleById(rule);
   const goal = goalIdOk(goalId) ? goalId : 'the goal';
   const parts = [];
+  if (ref === END_REF) {
+    parts.push('Autopilot run finished', `goal ${goal}`);
+    if (runIdOk(runId)) parts.push(`run ${runId}`);
+    parts.push(`${count(numbers.done)} done, ${count(numbers.held)} held`);
+    parts.push(goalIdOk(goalId) ? `yad auto status ${goalId}` : 'yad auto status <goal-id>');
+    return parts.join(' · ');
+  }
   if (/^stop-[1-9][0-9]*$/.test(ref)) parts.push(`Autopilot stopped (${ref}): ${r ? `${r.id} ${r.name}` : 'a rule'}`);
   else parts.push(`Autopilot warning: ${r ? `${r.id} ${r.name}` : 'a rule'}`);
   parts.push(`goal ${goal}`);
@@ -49,18 +61,22 @@ export function noticeText({ goalId, ref, rule, run: runId, numbers = {} }) {
 export const desktopRunner = (text) => run('osascript', ['-e', 'on run argv', '-e', `display notification (item 1 of argv) with title "${NOTICE_TITLE}"`, '-e', 'end run', text]);
 
 // Send one notice. → { sent: [channels], held, text }.
+// The end notice (ref END_REF) goes to the terminal and the desktop only: the `end` record is its log line, so no
+// `notice` record is written for it (R44). Like a warning, it is held while Autopilot is stopped.
+// The text passes through forTerminal before it reaches the terminal or the desktop.
 // `stopped`: true/false, or undefined to read it (autopilotStopped). `desktop(text)`: the desktop runner, none by
 // default. `out(line)`: the terminal, stderr by default. `platform`: process.platform by default.
 export function notify(root, goalId, ref, { rule, run: runId, numbers = {}, stopped, desktop = null, out, platform = process.platform, now = Date.now() } = {}) {
   const isStop = /^stop-[1-9][0-9]*$/.test(String(ref));
   const halted = stopped === undefined ? autopilotStopped(root) : stopped === true;
   if (halted && !isStop) return { sent: [], held: true, text: null };
-  const text = noticeText({ goalId, ref, rule, run: runId, numbers });
+  const isEnd = ref === END_REF;
+  const text = forTerminal(noticeText({ goalId, ref, rule, run: runId, numbers }));
   const sent = [];
-  const record = (channel) => { appendRunLog(root, goalId, { type: 'notice', channel, ref }, { now }); sent.push(channel); };
+  const record = (channel) => { if (!isEnd) appendRunLog(root, goalId, { type: 'notice', channel, ref }, { now }); sent.push(channel); };
   (out ?? ((line) => process.stderr.write(`${line}\n`)))(text);
   record('terminal');
-  record('log');
+  if (!isEnd) record('log');
   if (platform === 'darwin' && typeof desktop === 'function') {
     let r;
     try { r = desktop(text); } catch { r = null; }
@@ -72,7 +88,9 @@ export function notify(root, goalId, ref, { rule, run: runId, numbers = {}, stop
 // A stop fires: its record goes to the run log, with the run's totals so far, and its notice is sent.
 // `budgetOf(unit)` (EP-autopilot-run-S01, R7) is passed to runTotals. When the log or the totals hold anything that
 // cannot be read, the totals are written as "not available", never as a sum that is too low. → { record, notice }.
-export function fireStop(root, goalId, { rule, trigger, run: runId, step, budgetOf, now = Date.now(), ...send } = {}) {
+// `unit` (a unit id) and `reason` (a word of STOP_REASONS) are written when given (EP-autopilot-run-S08, R43). One
+// that is not valid is left out rather than passed on: the record check would refuse it, and the stop would be lost.
+export function fireStop(root, goalId, { rule, trigger, run: runId, step, unit, reason, budgetOf, now = Date.now(), ...send } = {}) {
   // The id and the append under one lock, so two stops at once never share an id or lose a line.
   const record = withRunLogLock(root, goalId, () => {
     const log = readRunLogFull(root, goalId);
@@ -81,6 +99,7 @@ export function fireStop(root, goalId, { rule, trigger, run: runId, step, budget
     return appendRunLog(root, goalId, {
       type: 'stop', id: nextStopId(log.records), rule, trigger,
       ...(runIdOk(runId) ? { run: runId } : {}), ...(typeof step === 'string' && step ? { step } : {}),
+      ...(unitIdOk(unit) ? { unit } : {}), ...(STOP_REASONS.includes(reason) ? { reason } : {}),
       costSoFar: known ? totals.costMicroUsd : NA, timeSoFar: known ? totals.timeMin : NA,
     }, { now, locked: true });
   });
@@ -129,8 +148,11 @@ function resumeCeiling(records) {
 //   trigger, so a new reason still stops. The newest readable `resume` ceiling is S6's limit (R2).
 // → { fired: [ids written], skipped: [ids already fired], stopped, reason? }. `stopped` is true when a stop fired
 // now or already had (R7b). `readings`: the sampler readings (default: this machine's file under `home`).
-// `budgetOf(unit)`: each unit's budget, for runTotals.
-export function checkUsage(root, goalId, { readings, home = os.homedir(), run: runId, budgetOf, now = Date.now(), ...send } = {}) {
+// `budgetOf(unit)`: each unit's budget, for runTotals. `unit`: the unit whose step was just recorded; every stop this
+// writes carries it (EP-autopilot-run-S08, R27), and its own S8 stops their reason word: `log-unreadable` for
+// unreadable run log lines, `usage-unreadable` for no plan, no chosen scenario or usage that cannot be read. The
+// answer's `reason` stays the plain text it was.
+export function checkUsage(root, goalId, { readings, home = os.homedir(), run: runId, unit, budgetOf, now = Date.now(), ...send } = {}) {
   if (!goalIdOk(goalId)) return { fired: [], skipped: [], stopped: true, reason: 'bad goal id' };
   const log = readRunLogFull(root, goalId);
   const records = log.records;
@@ -138,25 +160,25 @@ export function checkUsage(root, goalId, { readings, home = os.homedir(), run: r
   const fired = [];
   const skipped = [];
   const answer = (extra = {}) => ({ fired, skipped, stopped: [...fired, ...skipped].some((id) => ruleById(id)?.effect === 'stop'), ...extra });
-  const s8 = (trigger) => {
+  const s8 = (trigger, reason) => {
     const kept = trigger.slice(0, TRIGGER_MAX);
     if (recent.some((r) => r?.type === 'stop' && r.rule === 'S8' && r.trigger === kept)) { skipped.push('S8'); return; }
-    fireStop(root, goalId, { ...send, rule: 'S8', trigger, run: runId, budgetOf, now });
+    fireStop(root, goalId, { ...send, rule: 'S8', trigger, reason, run: runId, unit, budgetOf, now });
     fired.push('S8');
   };
   // There is a log, but it cannot be read: nothing can be counted. No stop is written either: with no records to
   // read, an S8 already written cannot be seen, so each call would write it again. The answer alone says stopped.
   if (log.unreadable.includes('file')) return { fired, skipped, stopped: true, reason: 'the run log cannot be read' };
-  if (log.unreadable.length) s8(`the run log has unreadable lines: ${listed(log.unreadable)}`);
+  if (log.unreadable.length) s8(`the run log has unreadable lines: ${listed(log.unreadable)}`, 'log-unreadable');
   const rec = readPlanRecord(root, goalId);
   const scenario = chosenScenario(rec);
   if (!scenario) {
     const reason = rec ? 'no scenario chosen' : 'no plan';
-    s8(reason);
+    s8(reason, 'usage-unreadable');
     return answer({ reason });
   }
   const totals = runTotals(records, { budgetOf });
-  if (totals.unreadable.length) s8(`usage cannot be read: ${listed(totals.unreadable)}`);
+  if (totals.unreadable.length) s8(`usage cannot be read: ${listed(totals.unreadable)}`, 'usage-unreadable');
   const win = windowsNow(readings ?? readSamples(home).readings);
   // EP-autopilot-run-budgets (R17, AD24): the time side measures the agent's minutes against the work time, not the
   // finish time (`timeMin`, which holds the waits). A work time that is not a whole number cannot be read, so W2
@@ -168,7 +190,7 @@ export function checkUsage(root, goalId, { readings, home = os.homedir(), run: r
     const type = h.effect === 'stop' ? 'stop' : 'warning';
     if (recent.some((r) => r?.type === type && r.rule === h.id)) { skipped.push(h.id); continue; }
     if (type === 'stop') {
-      fireStop(root, goalId, { ...send, rule: h.id, trigger: h.trigger, run: runId, budgetOf, now });
+      fireStop(root, goalId, { ...send, rule: h.id, trigger: h.trigger, run: runId, unit, budgetOf, now });
     } else {
       const winKey = (win.fiveHourPermille ?? -1) >= (win.weekPermille ?? -1) ? 'fiveHourPermille' : 'weekPermille';
       const plannedShare = scenario.limitShare?.[winKey];
