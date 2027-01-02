@@ -1,11 +1,14 @@
 # Spec — EP-autopilot-run-S08: the run loop
 
-Story: `EP-autopilot-run-S08` (epic `EP-autopilot-run`), engine repo. Contract: `sha256:439c4b5a…`, the locked
-`EP-autopilot-run-contract/contract.md`: API (`run`, its answer fields, unit ids, the unit budget, the preflight
-rows, the refusal codes), Events (every record the runner writes, and "Counting"), Data model (the actor block,
-the run marker and trailer, the run lock file). Architecture flow 2 and flow 3; AD1, AD2, AD8, AD15, AD17, AD18;
-the `run.mjs` and `units.mjs` modules. UI design sections 2, 3, 4, 5, 6, 8 and 9
-(`EP-autopilot-run-ui-update/ui-design.md`). Test cases TC-46 to TC-54 (`EP-autopilot-run-ui-update/test-cases.md`).
+Story: `EP-autopilot-run-S08` (epic `EP-autopilot-run`), engine repo. Contract: `sha256:4c769cd9…`, the locked
+`EP-autopilot-run-budgets/contract.md`, the current one for this thread (the change epic of Owner decisions 3 and
+19): API (`run`, its answer fields, unit ids, the unit budget and its shares, the preflight rows, the refusal
+codes), Events (every record the runner writes, "Counting", and what W1, W2 and S6 measure against), Data model
+(the actor block, the run marker and trailer, the run lock file, `plan.json`'s `budgets` and `workTimeMin`).
+Architecture (`EP-autopilot-run-budgets/architecture.md`) flow 2 and flow 3; AD1, AD2, AD8, AD15, AD17, AD18, AD23,
+AD24; the `run.mjs` and `units.mjs` modules. UI design sections 2, 3, 4, 5, 6, 8 and 9
+(`EP-autopilot-run-budgets/ui-design.md`). Test cases TC-46 to TC-54, TC-107, TC-107a and TC-108
+(`EP-autopilot-run-budgets/test-cases.md`).
 
 ## Problem
 
@@ -32,7 +35,7 @@ Words used in this spec:
 - The **common dir** is the code repo's shared `.git` folder. Every worktree of the repo uses its `config` and
   `hooks/`.
 
-Line numbers below are from this branch (`main` at `3cc4bbc3`).
+Line numbers below are from this branch (`main` at `c74258ca`, after `EP-autopilot-run-budgets-S01` shipped).
 
 ### What exists today
 
@@ -42,9 +45,9 @@ Line numbers below are from this branch (`main` at `3cc4bbc3`).
 | The preflight | `preflight(root, goalId, opts)` (`cli/auto/preflight.mjs:84`) checks the 11 rows of `PRECONDITIONS` (`cli/auto/stops.mjs:30`). Its `session-integrity` row needs `sessionSettings` and `guardPath` from the caller (`:87`, `:247`; S07 Owner decision 28). `preflightLines` (`:289`) prints the refusal of ui-design section 1. | The two `--merge` rows. The `ok` answer carries no `planSha`, `inputsSha` or `scope`, so the caller reads the decision again after taking the lock (the header, `:22-24`). |
 | The locks | `lockState`, `stopState`, `stopFilePath` (`cli/auto/lock.mjs`). `takeRunLock(root, {runId, goalId})`, `readRunLock(root)` and `releaseRunLock(root, runId)` (`:154-194`). | A run id. Nothing makes `R-<YYYYMMDD>-<4 hex>`, and `runIdOk` (`record.mjs:130`) does not check that form. |
 | The records | `appendRunLog(root, goalId, record)` (`record.mjs:425`) checks every record type of the contract; it is synchronous. A `step` record's actor may be `yad-runner` only for the `checks` step (`:298`). `readRunLogFull` (`:97`). `nextStopId` (`:454`). A `notice` record's `ref` is a stop id or W1–W3 (`:360`). | — |
-| Stops and notices | `fireStop(root, goalId, {rule, trigger, run, step, budgetOf})` (`notify.mjs:75`). `checkUsage` (`:133`) checks W1–W3, S6 and S7, and fires its own S8 stops for an unreadable log or usage (`:144`, `:181`). `notify` sends the terminal line, the log record and, when given one, the macOS notification. | `fireStop` and `checkUsage` write no `unit` and no `reason`. There is no end notice. |
-| Totals | `runTotals(records, {budgetOf})` (`stops.mjs:486`) sums the usage, counts a `session` with no `step` after it at its unit's full budget (`:504`, `:528-531`), and counts halts per lane. | Nothing supplies `budgetOf`. |
-| The plan's budgets | Each named scenario carries `budgets: {<activity id>: {costMicroUsd, timeMin}}` (`model.mjs:404`). A Build story's activities are `<story>[@<repo>].T<k>.work`, `.review` and `.stop` (`model.mjs:191-205`). The first task's `.work` also carries the planning rework (`reworkOf('tasks', pol.plan)` for `k === 1`, `:194`). `timeline` gives each activity's start. A policy names a model tier for `plan`, `build` and `review` (`inputs.mjs:52-54`). | Nothing turns unit ids into budgets. The plan's task count is an estimate, not the real task list. |
+| Stops and notices | `fireStop(root, goalId, {rule, trigger, run, step, budgetOf})` (`notify.mjs:75`). `checkUsage` (`:133`) checks W1–W3, S6 and S7, and fires its own S8 stops for an unreadable log or usage (`:150` the log, `:155` no plan, `:159` the usage). It already measures W1 and the cost side of S6 against the chosen scenario's total cost, and W2 and the time side of S6 against its `workTimeMin` (`:165`), at `CEILING_PERMILLE` (`stops.mjs:10`, 2×) or the owner's new ceiling after a `resume` record. `notify` sends the terminal line, the log record and, when given one, the macOS notification. | `fireStop` and `checkUsage` write no `unit` and no `reason`. There is no end notice. |
+| Totals | `runTotals(records, {budgetOf})` (`stops.mjs:489`) sums the usage, counts a `session` with no `step` after it at its unit's full budget (`:504`, `:528-531`), and counts halts per lane. | Nothing supplies `budgetOf`. |
+| The plan's budgets | Each named scenario carries `budgets: {<activity id>: {costMicroUsd, timeMin}}` and `workTimeMin` (`autopilot-model/3`). A Build lane's activities are `<lane>.spec`, `<lane>.tasks`, and per planned task `.T<k>.work` (from T2), `.T<k>.checks` and `.T<k>.review`; a lane has at least 2 planned tasks. `unitBudget(plan, scenarioId, unit)` (`model.mjs:505`, pure) answers a unit's `{costMicroUsd, timeMin, share}` by the contract's table, or null. `timeline` gives each activity's start. A policy names a model tier for `plan`, `build` and `review` (`inputs.mjs:52-54`). | Nothing calls `unitBudget`. The plan's task count is an estimate, not the real task list. |
 | Sessions | `startWriter(opts)` (`session.mjs:272`, async) builds its own settings and clean environment, starts Claude Code in its own process group, watches the stop file, and answers `{ok, pgid, result, usage, denied, elapsedMin, init, settings, guardPath, env, …}`, or `{ok: false, why}` before starting. `onSpawn(pgid)` runs before the prompt is sent, and must not return a promise. `sessionLimits(budget)` (`session-args.mjs:186`). | A way to build the settings and environment **before** the session, for the S10 check. |
 | The clean environment | `cleanEnv(base, {marker, emptyDir, zdotDir})` (`session-env.mjs:236`). `zdotDir` is optional; `emptyDir` stands in for it (`:260`). `runChecksClean(repoDir, opts)` (`:326`) runs `yad run checks --json --no-fetch` with no credential. | `zdotDir` required (S07's hand-over: before another caller is added). |
 | The guard's hook | `runnerGuard({node, engineRoot})` (`session-args.mjs:38`): `"<node>" "<engine>/bin/yad.mjs" hook agent-guard --format exit`. The guard finds the Product from its working folder through the workspace file (`hook.mjs:1193-1207`). The guard's run tool sets `RUN_TOOLS_EDIT`, `RUN_TOOLS_READ` and `RUN_TOOLS_FREE` are private (`hook.mjs:810-812`). | The Product path, passed by the runner (S07's hand-over). |
@@ -80,8 +83,9 @@ These came from S07's reviews and its manual check (owner decisions 41 and 51 th
   that repo is left out, and named in a warning (Owner decision 6).
 - **R2 — the units of a lane**, in order: `spec`, `tasks`, `implement`, `checks`, `pr`. `review` and `merge` are
   not made in this story, and are not counted in `units.total` (Owner decision 2).
-- **R3 — the order** (k = 1). Lanes run one after another, ordered by the start of their first `.work` activity in
-  the chosen scenario's `timeline`, then by lane id.
+- **R3 — the order** (k = 1). Lanes run one after another, ordered by the start of their `<lane>.spec` activity in
+  the chosen scenario's `timeline`, then by lane id. `<lane>` is the plan's id for the lane: `<story>@<repo>` for a
+  story of two repos, else `<story>` (the timeline is read by the plan's id; the unit ids stay as R6 says).
 - **R4 — the dependency** (Owner decision 13). Within one epic and one repo, a lane depends on **every earlier
   story's lane** of that epic and repo that is not shipped (the Build ledger's ship record for every task of that
   lane), whether or not that lane is in this run, because the lane's worktree starts at the default branch. In this
@@ -91,19 +95,40 @@ These came from S07's reviews and its manual check (owner decisions 41 and 51 th
   `finished` (contract: "every runnable unit done").
 - **R5 — held units.** `heldBy(units, id)` gives every unit that depends, directly or not, on a unit, each
   `{unit, because}`. It is used for R4, and by S09's `--skip`. TC-54 tests it here.
-- **R6 — the budgets** (Owner decision 3). `budgetOf(unit)` is whole micro-dollars and minutes:
-  - The lane's **work pool** is the sum of its `<story>[@<repo>].T<k>.work` budgets in the chosen scenario.
-  - `spec` takes 200‰ of the pool, `tasks` 100‰, `implement` the rest. Each of the first two is rounded down, and
-    the remainder goes to `implement`, so the three sum to the pool exactly.
-  - `checks` and `pr` start no session. `pr`'s budget is `{costMicroUsd: 0, timeMin: 0}`; `checks`' is
-    `{costMicroUsd: 0, timeMin: 30}` per task (the checks' own time limit, `runChecksClean`'s 30 minutes).
-  - The run's **planned time** is the sum of every unit's `timeMin` (k = 1; Owner decision 19).
-  - A pool that is missing or `"not available"`, or that gives a session unit less than 1 µ$ or 1 minute: `budgetOf`
-    answers null for that unit. The runner stops before its session (S8, `reason: "usage-unreadable"`).
-- **R7 — one session's limits.** The `implement` unit runs one session per task (Owner decision 4). Each session's
-  limits come from the unit's budget divided by the real task count (rounded down, the remainder to the first
-  task). A share below 1 µ$ or 1 minute stops the run as in R6. A session whose usage cannot be read is counted at
-  the **whole unit's** budget, as the contract says and `runTotals` already does (fail closed).
+- **R6 — the budgets** (contract, "Unit budget"; Owner decision 3, settled by the change epic). `budgetOf(unit)`
+  is `unitBudget(plan, scenarioId, unit)` (`model.mjs`), with the `plan.json` the decision names and the chosen
+  scenario's id. It is never computed again in `units.mjs`.
+  - The unit id is always `<story-id>/<repo>/<step>`, with the story id as the Build ledger writes it (no
+    `@<repo>`). `unitBudget` also accepts the plan's lane id (`<story-id>@<repo>`) for a story of two repos; the
+    runner never passes that form, so one unit has one id in every record (Reading 1).
+  - The chosen scenario is an Autopilot one: the `decision` preflight row refuses any other track. `unitBudget` of
+    a classic scenario is null for `checks` and `review` (classic has no such activities), so the runner never
+    passes one.
+  - `pr` has `{costMicroUsd: 0, timeMin: 0}` and starts no session; `checks` starts no session.
+  - A null budget (the lane is not in the plan, or its entries cannot be read) stops the run **before** the unit
+    starts: S8, `reason: "usage-unreadable"`, with section 6's `what:` text for it. So does, per step:
+    - `spec` and `tasks`: a budget that `sessionLimits` refuses (a time of 0, as the contract says, or a cost below
+      1 µ$). The runner calls `sessionLimits` before anything else of the unit, so the stop carries its `reason`.
+    - `implement`: a share that is null, or that `sessionLimits` refuses.
+    - `checks`: a share that is null, or whose time is below 1 minute. Its cost is always 0 (the plan gives
+      `.checks` no cost), and that is not a stop.
+- **R7 — limits and shares** (contract, "Unit budget"). The **multiple** is `CEILING_PERMILLE` (2×); after an S6
+  stop the owner's new ceiling replaces it, which is S09's (`resume`).
+  - `spec` and `tasks`: one session, limits `sessionLimits(the unit's budget, {multiplePermille})`.
+  - `implement`: one session per real task after T01 (Owner decision 4), each with
+    `sessionLimits(share, {multiplePermille})`, where
+    `share` is `unitBudget`'s: the unit's budget ÷ (the lane's **planned** tasks − 1), rounded down. Every real task
+    gets one share, however many the `tasks` step writes; a lane with more tasks than planned passes the plan, which
+    W1 and W2 warn about and S6 stops (contract). A `tasks` step that writes no task after T01 is halted
+    (`no task after T01`), as a step with no change is (R30).
+  - `checks`: one run per real task after T01, with the time limit ⌊share.timeMin × multiple ÷ 1000⌋ minutes, where
+    `share` is the `checks` unit's (÷ all planned tasks), passed to `runChecksClean` as `timeoutMs`. A run past it
+    is a halt with result `timeout` (section 4's `timed out at <n> min` line). This rounds down where
+    `sessionLimits` rounds up; both agree at 2×, and the checks' floor is the stricter one, on purpose.
+  - A session whose usage cannot be read is counted at the **whole unit's** budget, not one share, as the contract
+    says and `runTotals` already does (fail closed).
+  - Worked check (TC-107, the crafted plan of TC-104 at 2×): `spec` {$0.40, 80 min}; each `implement` session
+    {$1.00, 350 min}; each `checks` run 20 min.
 - **R8 — the run id.** `newRunId(now, randomHex)` gives `R-<YYYYMMDD>-<4 hex>`: the UTC date and 4 lowercase hex
   digits from the injected source (`crypto.randomBytes(2)` by default). `runIdForm(id)` checks that form.
 - **R9 — the model.** A unit's model is its scenario policy's tier (`inputs.mjs:52-54`): `plan` for `spec` and
@@ -115,7 +140,8 @@ These came from S07's reviews and its manual check (owner decisions 41 and 51 th
 - **R10** — one function per block of the ui-design, each giving plain lines; colour is added with `c` from
   `cli/lib.mjs`, which already leaves it out for `NO_COLOR` and a stderr that is not a terminal:
   - `startLines` (section 3), `unitStartLine` and `unitEndLine` (section 4, with the marks `→ ✓ ! ✗`,
-    `cost unreadable, counted as …`, `· N tool calls refused`, `· no change`), `progressLine` (the dim five-minute
+    `cost unreadable, counted as …`, `· N tool calls refused`, `· no change`, the `checks` start line with its
+    `limit <n> min`, and `timed out at <n> min · halted (…)`), `progressLine` (the dim five-minute
     line), `warningLine` (section 5), `stopLines` (section 6, with the S6 and S8 forms), `endLines` (section 8, with
     the `held` line), and the refusals of section 2 that `run` gives.
   - Until S09 ships `resume`, `stopLines` adds one dim line after the choices:
@@ -225,8 +251,11 @@ Each step takes its parts as injected functions (the real ones by default), so t
   when it gives one, else `"default"` (Owner decision 15). `result`,
   `halted`, `usage`, `denied` and `elapsedMin` as S07 answers them; when `usage.read` is false, `costMicroUsd` is the
   whole unit's budget (R7).
-- **R27 — `checkUsage`** after each `step` record, with the budgets of R6. A fired stop, or a `reason`, ends the
-  run. Its own stops now carry `unit` and their `reason` word (`log-unreadable`, `usage-unreadable`).
+- **R27 — `checkUsage`** after each `step` record, with the budgets of R6. It measures against the chosen
+  scenario's total cost and `workTimeMin` as it does today (contract, "The plan a run measures against"). An answer
+  with `stopped: true` (a stop fired now, or one already fired since the last `resume`), or a `reason`, ends the
+  run. Its own stops now carry `unit` and their `reason` word (`log-unreadable`,
+  `usage-unreadable`).
 - **R28 — a halt.** A halted step (R25, R30 or R33) records `halted: true`. The runner puts the session worktree back to the
   last commit (`git reset --hard` and `git clean -fd`, credential-free; ignored files such as the links stay), and the lane
   runs the same unit once more, with the same limits (Owner decision 16). For a `checks` halt it runs the task's
@@ -258,10 +287,11 @@ Each step takes its parts as injected functions (the real ones by default), so t
   the run with that rule. A Σ1 or Σ2 hit writes a `summary` record once per lane and rule, and the run goes on.
 - **R34 — the checks.** The runner fetches the base in the runner clone with its own login, and the session
   worktree takes it from there (credential-free). Then `runChecksClean` on the worktree, at the commit the runner
-  made. A failed gate halts the step (R28). Then the git watch (R17), and the check that the worktree's HEAD is still
+  made, with the time limit of R7. A failed gate, or the time limit, halts the step (R28). Then the git watch (R17), and the check that the worktree's HEAD is still
   that commit; either failing stops the run (S10, or S8 `head-moved`). The `step` record's
   actor is `yad-runner` (`model`, `effort` and `session` null), with `usage` `{costMicroUsd: 0, tokens: 0,
-  read: true}`.
+  read: true}`, and `elapsedMin` the run's wall time in whole minutes rounded up (it counts in W2 and S6, as
+  `workTimeMin` holds checks time); for a run that timed out, the time limit.
 - **R35 — the Build records.** The runner starts the lane with `buildStart`, then for each step calls `buildStep`
   (quiet) in process with the same actor as its `step` record: `in_progress` before, `done` after, with
   `via: "agent"`, or `via: "auto"` and the trust run's uid when the step's dial is `auto`. It records each step's
@@ -294,8 +324,13 @@ Each step takes its parts as injected functions (the real ones by default), so t
   EP-autopilot-run-S11` (Owner decision 12). A failure prints section 1 and exits with `YAD-AUTO-PREFLIGHT`.
 - **R41 — the start.** Take the run lock with a new run id. Read the decision again: a `planSha` or `inputsSha`
   that changed releases the lock and refuses (`YAD-AUTO-DECISION`). Append `start` (`scope`, `planSha`, `by`,
-  `merge`, `agents: 1`, `notReady`), then print section 3. The ceiling is 2× the scenario's cost, and 2× the planned
-  time of R6 (k = 1; Owner decision 19). `checkUsage` takes that planned time from the runner, for W2 and S6.
+  `merge`, `agents: 1`, `notReady`), then print section 3. Its ceiling is the multiple of R7 times the chosen
+  scenario's total cost, and the same multiple times its `workTimeMin`, read as "of agent work" (contract; Owner
+  decision 19, settled by the change epic). A run with one agent is measured against the plan's agent work, which
+  is the same for every k of a track and policy, so a scenario chosen with k > 1 runs with k = 1 unchanged.
+  Before the first unit, the runner reads `budgetOf` and the R6 checks of every runnable unit; the first that fails
+  stops the run there (S8, `usage-unreadable`, with that unit), before any session is paid for. R6 checks each unit
+  again when it starts.
 - **R42 — the loop.** Run the units of R3 in order, each as R19–R36. A held unit (R4) is not run.
 - **R43 — a stop.** Whatever fires it: the `stop` record carries `unit`, its `reason` word when it has one, and
   `choices`; its notice is sent; the running session is ended (`handle.end()`); the run lock is released; section
@@ -325,8 +360,9 @@ Nothing changes for a session outside a run.
 These are the readings this spec takes where the inputs leave a choice or disagree. Each lists its options, with
 one marked **Recommended**. The owner decided on 2026-12-30: decision 14 (a), decision 13 (a), and the
 recommended option of every other decision, **except decisions 3 and 19**, where the owner chose a change epic
-first. Until that change epic re-locks the contract, R6's budgets and R41's ceiling wait (see "Waiting for the
-change epic" below), and this spec is updated to its new contract hash before T03, T08 and T15 are built.
+first. That change epic, `EP-autopilot-run-budgets`, re-locked the contract (`sha256:4c769cd9…`, 2026-12-30) and
+shipped its story `EP-autopilot-run-budgets-S01` (2027-01-01). R6, R7 and R41 now follow its contract (see "The
+change epic, done" below).
 
 1. **Several modules.** The architecture names `run.mjs` and `units.mjs`.
    - (a) Six new modules: `units.mjs` and `run-text.mjs` (pure), `run-git.mjs`, `run-prompt.mjs`, `run-unit.mjs`
@@ -346,7 +382,8 @@ change epic" below), and this spec is updated to its new contract hash before T0
      readings were (AD20). `link.md` says so. **Recommended.** It is the only way to give `spec` and `tasks`
      limits without new plan activities, and the scenario's total does not change.
    - (b) A change epic first, so the planner makes `spec` and `tasks` activities and the contract names them. Exact,
-     and it delays S08 by a change epic's Shape steps. **Chosen by the owner (2026-12-30).**
+     and it delays S08 by a change epic's Shape steps. **Chosen by the owner (2026-12-30).** Done: the plan now has
+     `.spec`, `.tasks` and `.T<k>.checks` activities, and the contract's table gives each unit its budget (R6).
 4. **One `implement` session, or one per task.** TC-46 says "one commit per unit". A `Task` trailer names one task
    (`spec-link.sh:250` reads the first), and `yad build done` needs every task of the lane shipped.
    - (a) One session and one commit per task, all under the unit `…/implement` (and `…/checks` after each). The
@@ -431,7 +468,8 @@ change epic" below), and this spec is updated to its new contract hash before T0
       the serial run. Recorded in `link.md` as a reading, like decision 3. **Recommended.**
     - (b) Refuse a scenario whose k is not 1. Most named picks have k > 1, so most choices could not run.
     - **The owner chose (2026-12-30)** to settle this in the same change epic as decision 3: the contract and the
-      planner say what a run with one agent at a time is measured against.
+      planner say what a run with one agent at a time is measured against. Done: W2 and the time side of S6
+      measure the run's agent minutes against `workTimeMin`, the same for every k (R41).
 20. **The stop text before S09.** Section 6 lists `yad auto resume`, which comes with S09.
     - (a) Print section 6 as designed, plus one dim line saying `resume` comes with the next release.
       **Recommended.**
@@ -441,30 +479,63 @@ change epic" below), and this spec is updated to its new contract hash before T0
       only `resume` clears a dead run's lock, and S09 reads the log from there.
     - (b) Write a `stop` record and release the lock. A signal is not a stop rule, and S09 would not know the run
       was cut.
+22. **Checks for T01** (Fable review, 2027-01-02). The plan budgets a `.checks` for every planned task, T1
+    included, and the `checks` share is the budget ÷ all planned tasks. The runner runs checks only after each
+    `implement` session, so T01's commits (the spec and the tasks) get no checks run, and one share is never used.
+    - (a) Run `checks` once after the `tasks` commit, as T01's, with one share's time limit. **Recommended.** It
+      matches the plan, and a broken spec or tasks block (spec-link, the light-spec tasks block) is caught before
+      any code session is paid for. A failure halts, then the `tasks` session runs again with the FAIL lines.
+    - (b) No checks for T01; its share stays unused. One run fewer, and a broken spec is found only by the first
+      `implement` commit's checks.
 
 ### Mismatches found between the inputs
 
 - TC-46 says "one commit per unit". Owner decision 4 makes one commit per `implement` session.
+- TC-107 says the `tasks` step "writes 5 tasks" and has "5 `implement` sessions". T01 is the spec task here (R32),
+  so the case is read as 5 tasks after T01 (T02 to T06): 5 `implement` sessions and 5 `checks` runs. T16's fake
+  writes T01 to T06.
+- The plan gives each planned task a `.checks` activity, T1 included; see Owner decision 22.
 - The contract's units include `review` and `merge`. Owner decision 2 counts five per lane in this story.
 - The architecture's flow 2 opens the PR "after the last Build step of a lane". Here it opens after the lane's last
   `checks`; `engineer-review` stays a person's step.
-- The contract's unit budget sentence; see Owner decision 3.
-- The contract's ceiling, "2× the plan", for a scenario planned with k > 1; see Owner decision 19.
+- The contract's unit budget sentence, and its ceiling for a scenario planned with k > 1: both settled by
+  `EP-autopilot-run-budgets` (Owner decisions 3 and 19).
 
-### Waiting for the change epic
+### The change epic, done
 
-Owner decisions 3 and 19 go to a change epic threaded off `EP-autopilot-run-contract`. It changes the contract's
-unit budget and ceiling rows, and the planner, so that:
+`EP-autopilot-run-budgets` changed the contract's unit budget, shares, ceiling and what W1, W2 and S6 measure
+against, and its story S01 built the planner's side: `.spec`, `.tasks` and `.T<k>.checks` activities, `workTimeMin`,
+the hard stop from it, `unitBudget`, and the `decision` row's checks on `workTimeMin` and `budgets`. What it hands
+to this story ("Not here" of its S01) is in R6, R7, R27, R34 and R41, and in TC-107, TC-107a and TC-108.
 
-- the Build-only shape plans a `spec` and a `tasks` activity per lane, and the contract's sentence "the sum over
-  the activities of its story, repo and step" then holds for every session unit;
-- a run with one agent at a time has a planned time and ceiling the contract names.
+Its reviews found these, and this spec takes them as follows:
 
-R6, R7's shares and R41's ceiling are rewritten to that contract before T03, T08 and T15 start. The other tasks do
-not read budgets or the ceiling.
+- **Reading 1 — one unit id.** `unitBudget` answers the same budget for `<story>/<repo>/<step>` and
+  `<story>@<repo>/<repo>/<step>`. The runner uses only the first (R6).
+- **Reading 2 — a null budget stops.** Budgets whose keys match no activity of a lane pass the `decision` row
+  (it checks only the shape and the sums), and then every unit of that lane is null. R6 stops the run on it before
+  the unit starts, so it fails closed.
+- **Reading 3 — only Autopilot scenarios** reach `unitBudget` (R6).
 
 ## Not in this story
 
+- **The Shape activities' budgets.** On the Full track, the plan's Shape entries (`.epic`, `.epic-review`,
+  `.stories`, `.stories-review` of each epic) belong to no unit, so nothing would limit them. This story runs
+  `scope: "build"` only (TC-51), so none is reached; the story that adds Full mode must give them units.
+- **The two counting gaps with `review` records** (S10). One `review` record closes every earlier `session` of its
+  unit, so a lost earlier session is not counted; and a unit with both a `step` and a `review` record is counted
+  twice. No unit here writes a `review` record (R2, R24), so neither is reached; S10 must settle both in the
+  contract's wording first.
+- **The same gap with `step` records** (S09). `runTotals` closes a lost `session` when any later `step` of the
+  same unit exists. An `implement` unit has several sessions, so after a crash and a `resume`, the next session's
+  `step` would hide the lost one's cost. Not reached here: a signal leaves the lock (R46), and R1 leaves a started
+  lane out of a new run. S09 must settle it with `resume`.
+- **`resume` runs the `decision` checks again** (S09, owner's yes of 2027-01-01): `checkUsage` does not check the
+  plan's version, so after a `resume` record sets a new ceiling, an old plan would be measured only against it.
+- **W2 with `workTimeMin` 0** records `planned: 0` and reads "of 0 min planned". Only a hand-edited plan gives 0;
+  S6 stops it in the same check. A later fix may say the planned time cannot be read.
+- **The plan's ceiling input.** S6 fires at `CEILING_PERMILLE` (2×), not the plan's `ceilingPermille` input; the
+  owner chose to keep the fixed 2× (2027-01-01). The start line prints the 2× the run enforces.
 - `yad auto resume`, taking over a dead run lock, `--skip` and `--end` (S09).
 - The Codex review, the review comment, `outcome` and the evidence (S10).
 - Merges and the merge conditions (S11).
@@ -497,6 +568,9 @@ not read budgets or the ceiling.
 | TC-52 | R25, R43: `yad auto stop` mid-unit ends the session, writes the stop, exits `stopped` | T16 |
 | TC-53 | R10: TC-46's output matches sections 3, 4 and 8, its `--json` the contract | T04, T16 |
 | TC-54 | R1–R5: three stories, two in one repo: order, the dependency, holding | T03 |
+| TC-107 | R6, R7: the crafted plan of TC-104 at 2×, a `tasks` step that writes 5 tasks: each `implement` session {$1.00, 350 min}, each `checks` run 20 min, the `spec` session {$0.40, 80 min} | T03 (the numbers), T16 |
+| TC-107a | R6: a `tasks` budget of 0 minutes; a lane not in the plan: each stops with S8 `usage-unreadable` before its session, with section 6's `what:` text | T03, T16 |
+| TC-108 | R10, R34, R41: a run past `workTimeMin`, one at 2× it, one with a `checks` run past its limit: the start ceiling, W2, S6's `what:` and `so far:`, the end lines read "agent work", and the checks lines read as section 4 | T04, T16 |
 
 ## Tasks
 
@@ -508,8 +582,8 @@ not read budgets or the ceiling.
 
 **Covers:** none (the spec every later task links to).
 
-**Done when:** both files are on `main`, `link.md` names the contract hash and the reading of Owner decision 3,
-and `spec-link` passes on a later commit of this story. No code. This task merges before any other branch is
+**Done when:** both files are on `main`, `link.md` names the contract hash of `EP-autopilot-run-budgets`, and
+`spec-link` passes on a later commit of this story. No code. This task merges before any other branch is
 opened.
 
 ## T02 — the test entry file
@@ -528,21 +602,26 @@ opened.
 - `cli/auto/units.mjs` (new)
 - `cli/test-auto-run/units.mjs` (new)
 
-**Covers:** R1–R9, TC-54.
+**Covers:** R1–R9, TC-54, and the numbers of TC-107 and TC-107a.
 
-**Done when:** the lanes, the order, the dependency and holding, `heldBy`, `budgetOf` (R6, R7), the run id and the
-model of each unit are pure functions with tests: three stories with two in one repo, a pool that does not divide
-evenly, a pool too small, `"not available"`, a lane already started, and a policy's tiers.
+**Done when:** the lanes, the order, the dependency and holding, `heldBy`, `budgetOf` (R6, through `unitBudget`),
+each session's limits and each checks run's time limit (R7), the run id and the model of each unit are pure
+functions with tests: three stories with two in one repo; TC-104's crafted plan giving TC-107's limits; a `tasks`
+time of 0, a lane not in the plan, and an `implement` share that `sessionLimits` refuses, and a `checks` share whose time is below 1 minute, each
+refused (a `checks` share's cost of 0 is not; the stop itself is T14's); a
+two-repo story read by the story id; a lane already started; and a policy's tiers.
 
 ## T04 — the terminal text
 **Files:**
 - `cli/auto/run-text.mjs` (new)
 - `cli/test-auto-run/text.mjs` (new)
 
-**Covers:** R10, TC-53 (the text).
+**Covers:** R10, TC-53 (the text), TC-108 (the text).
 
 **Done when:** each block of R10 gives the ui-design's lines word for word for its examples, with and without
-colour, every line at most 100 columns, and `runAnswer` gives the contract's fields in order.
+colour, every line at most 100 columns, and `runAnswer` gives the contract's fields in order. This includes the
+`checks` start line with `limit 20 min`, the `timed out at 20 min · halted (1 of 2 in this lane)` line, and "agent
+work" in sections 3, 5, 6 and 8.
 
 ## T05 — `zdotDir` required, and preparing before the start
 **Files:**
@@ -585,11 +664,11 @@ is exported and the guard uses it. Second review. (T10 also edits `preflight.mjs
 - `cli/auto/notify.mjs`
 - `cli/test-auto-stop.mjs`
 
-**Covers:** R27 (`checkUsage`'s stops), R41 (the planned time), R43, R44 (the notices).
+**Covers:** R27 (`checkUsage`'s stops), R43, R44 (the notices).
 
 **Done when:** `fireStop` and `checkUsage` write `unit` and the `reason` word when they have one; `checkUsage`
-takes the planned time from its caller when given (W2 and S6), and reads the scenario's as today otherwise; `notify` sends the
-end notice of section 9 to the terminal and the macOS notification, with no `notice` record.
+still measures against the scenario's total cost and `workTimeMin`; `notify` sends the end notice of section 9 to
+the terminal and the macOS notification, with no `notice` record.
 
 ## T09 — the PR runner path, the label and the marker
 **Files:**
@@ -668,11 +747,13 @@ Second review.
 - `cli/auto/run-unit.mjs` (new)
 - `cli/test-auto-run/unit.mjs` (new)
 
-**Covers:** R19–R36 (with S10's credential-free `runner` and `env`, R21).
+**Covers:** R19–R36 (with S10's credential-free `runner` and `env`, R21), the stops of R6 and the limits of R7.
 
 **Done when:** each step of a unit is tested with fakes: the checks before, the worktree check, S10 before and
 after, the common dir watch, `head-moved`, each session result, a halt and its reset and retry, no change, a scope
-overrun, each diff-rule hit, the checks, the Build records with the actor, and the PR. Second review.
+overrun, each diff-rule hit, the checks and their time limit, a null budget or share and a `spec` or `tasks` time
+of 0 stopping with S8 `usage-unreadable` before the session, each session's limits from R7, the Build records with
+the actor, and the PR. Second review.
 
 ## T15 — the run and the command
 **Files:**
@@ -683,14 +764,14 @@ overrun, each diff-rule hit, the checks, the Build records with the actor, and t
 **Covers:** R37–R46, TC-51.
 
 **Done when:** `yad auto run` is wired behind the lock, hidden, awaited; the refusals, the label, the socket value,
-the preflight, the start, the loop, a stop, the end and the signals are tested with fakes; `scope: "full"` refuses
+the preflight, the start (with its ceiling: the multiple × the total cost and × `workTimeMin`), the loop, a stop, the end and the signals are tested with fakes; `scope: "full"` refuses
 with the text. Second review.
 
 ## T16 — the end-to-end tests
 **Files:**
 - `cli/test-auto-run/e2e.mjs` (new)
 
-**Covers:** TC-46 to TC-50, TC-52, TC-53.
+**Covers:** TC-46 to TC-50, TC-52, TC-53, TC-107, TC-107a, TC-108.
 
 **Done when:** each case runs the real runner on a temp Product and code repo with a fake `claude` on `PATH`, a fake
 platform, a local bare repo as the code repo's URL (so the runner clone and the push are real), and an injected
