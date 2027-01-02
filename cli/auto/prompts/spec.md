@@ -19,7 +19,6 @@ file that holds the spec and the plan, with a `link.md` file beside it.
 
 - The story: {{storyFile}}
 - The contract: {{contract}}
-- The contract lock: {{contractLock}}
 - The architecture: {{architecture}}
 - The UI design: {{uiDesign}}
 - The test cases: {{testCases}}
@@ -53,12 +52,11 @@ Do not write the tasks. Another session writes them next. So `{{spec}}` must not
 Front matter first, between two `---` lines, with these keys in this order:
 
 - `story: {{story}}`
-- `epic:` the story id without its last part (`-S` and its number).
+- `epic: {{epic}}`
 - `repo: {{repo}}`
 - `feature-id: {{story}}`
 - `product-repo:` the Product folder {{productRepo}}, written relative to the folder of `{{link}}`.
-- `contract-lock:` the `hash` value in the contract lock file, copied exactly. Write `none` when the contract
-  lock above is `none`. Never write a hash you did not copy from that file.
+- `contract-lock: {{contractLock}}`, exactly as written here.
 - `speckit: not-used`
 - `spec-mode: light`
 - `generated:` today's date, as `YYYY-MM-DD`.

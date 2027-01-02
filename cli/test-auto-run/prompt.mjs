@@ -12,11 +12,13 @@ import {
 } from '../auto/run-prompt.mjs';
 import { pathRules } from '../auto/stops.mjs';
 import { buildCommitMessage } from '../commit.mjs';
+import { CODE_GATES } from '../run-checks.mjs';
 import { removeDir, writeFileAtomic } from '../lib.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const MODULE = path.join(ROOT, 'cli/auto/run-prompt.mjs');
 const STORY = 'EP-demo-S02';
+const LOCK = `sha256:${'ab'.repeat(32)}`;
 const DOCS = {
   storyFile: '/p/epics/EP-demo/stories/EP-demo-S02.md',
   contract: '/p/epics/EP-demo/contract.md',
@@ -25,7 +27,7 @@ const DOCS = {
   testCases: '/p/epics/EP-demo/test-cases.md',
 };
 const FACTS = {
-  spec: { story: STORY, repo: 'engine', ...DOCS, productRepo: '/p', contractLock: '/p/epics/EP-demo/.sdlc/contract-lock.json' },
+  spec: { story: STORY, repo: 'engine', ...DOCS, productRepo: '/p', contractLock: LOCK },
   tasks: { story: STORY, repo: 'engine', ...DOCS },
   implement: { story: STORY, repo: 'engine', ...DOCS, task: `${STORY}-T03`, files: ['src/a.mjs', 'src/test-a.mjs'] },
 };
@@ -78,8 +80,12 @@ test('S08 T11: each step is filled from ids and paths, with no placeholder left'
   assert.doesNotMatch(impl, /last try failed/, 'no retry block without a retry');
   const spec = promptFor('spec', FACTS.spec);
   assert.ok(spec.includes('`specs/EP-demo-S02/link.md`'));
-  assert.ok(spec.includes('The contract lock: `/p/epics/EP-demo/.sdlc/contract-lock.json`'));
-  assert.ok(promptFor('spec', { ...FACTS.spec, contract: null, contractLock: null }).includes('The contract lock: none'));
+  assert.ok(spec.includes(`- \`contract-lock: ${LOCK}\`, exactly as written here.`));
+  assert.ok(spec.includes('- `epic: EP-demo`'));
+  assert.ok(promptFor('spec', { ...FACTS.spec, contract: null, contractLock: null }).includes('- `contract-lock: none`'));
+  for (const bad of ['sha256:abc', `sha256:${'AB'.repeat(32)}`, '/p/.sdlc/contract-lock.json', `${LOCK}\n`]) {
+    assert.throws(() => promptFor('spec', { ...FACTS.spec, contractLock: bad }), /contractLock must be a contract hash/, bad);
+  }
   // A value is put in once, as it is: `$&` and a placeholder inside a value are not read again.
   const odd = promptFor('tasks', { ...FACTS.tasks, storyFile: '/p/$&/{{story}}/s.md' });
   assert.ok(odd.includes('`/p/$&/{{story}}/s.md`'));
@@ -165,7 +171,15 @@ test('S08 T11: a retry adds the failed gates and their FAIL lines, cut, cleaned 
   // A gate that printed nothing, a bad gate name, and an empty list.
   assert.match(promptFor('implement', { ...FACTS.implement, retry: [{ name: 'build-test-lint', fails: [] }] }), /The checks printed no FAIL line\./);
   assert.throws(() => promptFor('implement', { ...FACTS.implement, retry: [{ name: 'a b\n', fails: [] }] }), /gate id/);
-  assert.throws(() => promptFor('implement', { ...FACTS.implement, retry: [] }), /failed gates/);
+  assert.throws(() => promptFor('implement', { ...FACTS.implement, retry: {} }), /failed gates/);
+  // Checks that stopped before any gate failed (a time limit): the retry says so, with no gate and no line.
+  const timedOut = promptFor('implement', { ...FACTS.implement, retry: [] });
+  assert.match(timedOut, /they stopped before any gate reported a\s+failure, for example at their time limit/);
+  assert.doesNotMatch(timedOut, /failed these checks|checks output \(/);
+  // Every gate `yad run checks` names is a gate id here (`build/test/lint` holds slashes).
+  for (const name of [...CODE_GATES.map((g) => g.name), 'product-checkout', 'verified-commits']) {
+    assert.match(promptFor('implement', { ...FACTS.implement, retry: [{ name, fails: ['FAIL x'] }] }), new RegExp(`checks output \\(${name}\\) \\| FAIL x`), name);
+  }
   assert.throws(() => promptFor('implement', { ...FACTS.implement, retry: [{ name: 'x', fails: [3] }] }), /lines of text/);
   assert.equal(promptFor('implement', { ...FACTS.implement, retry: null }), promptFor('implement', FACTS.implement));
 });

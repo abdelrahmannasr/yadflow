@@ -46,11 +46,15 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202
 const CONTROL_ALL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const STORY_RE = /^EP-[a-z0-9-]+-S\d+$/;
 const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const GATE_RE = /^[a-z0-9][a-z0-9-]*$/;
+// A gate's name, as `yad run checks` gives it (`build/test/lint` holds slashes).
+const GATE_RE = /^[a-z0-9][a-z0-9/-]*$/;
+// The contract's lock, as `link.md` records it: the hash from the epic's `contract-lock.json`.
+const LOCK_RE = /^sha256:[0-9a-f]{64}$/;
 const PATH_MAX = 1024;
 const FILES_MAX = 100;
 
 // The facts each step takes. `docs` are the Product's files: a path, or null when the story has none.
+// `contractLock` is the contract's hash (`sha256:<64 hex>`), or null on an epic with no lock.
 const DOCS = ['contract', 'architecture', 'uiDesign', 'testCases'];
 const COMMON = ['story', 'repo', 'storyFile', ...DOCS, 'productRepo', 'contractLock'];
 const ONLY_IMPLEMENT = ['task', 'files', 'retry'];
@@ -101,7 +105,7 @@ export function cleanOutputLine(line) {
 // The retry block (R28, R31): the failed gates and at most MAX_FAIL_LINES of their FAIL lines, each marked.
 // `retry` is the gates' shape in `yad run checks --json`: [{name, fails: [line, …]}].
 function retryBlock(retry) {
-  if (!Array.isArray(retry) || !retry.length) refuse('retry must list the failed gates');
+  if (!Array.isArray(retry)) refuse('retry must list the failed gates');
   const names = [];
   const lines = [];
   let total = 0;
@@ -126,7 +130,12 @@ function retryBlock(retry) {
     'back at the last commit. Start again from there, and fix what the checks report.',
     '',
   ];
-  if (!lines.length) {
+  if (!names.length) {
+    // A checks run that timed out (R7) may end before any gate reports a failure.
+    out.splice(3, 2, 'Your last change for this task did not pass the checks: they stopped before any gate reported a',
+      'failure, for example at their time limit. The worktree is back at the last commit. Start again from there,',
+      'and make sure the tests finish in good time.');
+  } else if (!lines.length) {
     out.push('The checks printed no FAIL line.');
   } else {
     out.push(
@@ -154,9 +163,13 @@ function valuesOf(step, facts) {
   const quoted = (k) => {
     const v = facts[k];
     if (v === null && NULLABLE.has(k)) return 'none';
+    if (k === 'contractLock') {
+      if (typeof v !== 'string' || !LOCK_RE.test(v)) refuse('contractLock must be a contract hash (sha256:<64 hex>) or null');
+      return v;
+    }
     return `\`${pathValue(k, v)}\``;
   };
-  const values = { story, repo, ...specPaths(story), storyFile: quoted('storyFile') };
+  const values = { story, epic: story.replace(/-S\d+$/, ''), repo, ...specPaths(story), storyFile: quoted('storyFile') };
   for (const k of [...DOCS, 'productRepo', 'contractLock']) if (Object.hasOwn(facts, k) && facts[k] !== undefined) values[k] = quoted(k);
 
   if (step === 'implement') {
@@ -179,7 +192,8 @@ export function promptFor(step, facts) {
   stepOf(step, 'promptFor');
   const values = valuesOf(step, facts);
   const file = path.join(PROMPT_DIR, FILES[step]);
-  const text = readPlainBytes(file, { within: PROMPT_DIR, max: PROMPT_MAX_BYTES }).toString('utf8');
+  // Line ends as `\n`: a checkout that wrote `\r\n` puts no carriage return in a prompt.
+  const text = readPlainBytes(file, { within: PROMPT_DIR, max: PROMPT_MAX_BYTES }).toString('utf8').replace(/\r\n?/g, '\n');
   // One pass, with a function: a value is put in as it is, and never read again for a placeholder.
   const filled = text.replace(/\{\{([A-Za-z]+)\}\}/g, (_, k) => {
     if (!Object.hasOwn(values, k)) refuse(`the ${step} prompt names {{${k}}}, which the facts do not give`);
