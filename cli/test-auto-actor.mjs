@@ -933,6 +933,8 @@ test('T09 labelState: an exact label is there, a 404 is missing, any other failu
   f = fakeCli(() => ({ ok: false, stdout: '{"message":"Not Found"}', stderr: 'gh: Not Found (HTTP 404)' }));
   assert.deepEqual(P9.labelState(GH, 'auto pilot', { runner: f.runner }), { ok: true, exists: false });
   assert.equal(f.calls[0].args[3], 'repos/o/web/labels/auto%20pilot', 'the name is encoded in the path');
+  // glab may say the status only in the body it prints: still a 404.
+  assert.deepEqual(P9.labelState(GL, 'autopilot', { runner: () => ({ ok: false, stdout: '{"message":"404 Label Not Found"}', stderr: 'exit status 1' }) }), { ok: true, exists: false });
   f = fakeCli(() => ({ ok: false, stdout: '', stderr: 'glab: 404 Not Found (HTTP 404)' }));
   assert.deepEqual(P9.labelState(GL, 'autopilot', { runner: f.runner }), { ok: true, exists: false });
   assert.deepEqual(f.calls[0].args, ['api', '--hostname', 'gitlab.example.com', 'projects/g%2Fsub%2Fweb/labels/autopilot']);
@@ -1002,13 +1004,13 @@ test('T09 the repo a call names: registryTarget, repoFlag, buildPrArgs, postComm
 
 // A Product registering `web` (on github, with a git_url) whose checkout is on a task branch with one commit
 // that is not pushed, and a runner clone of the same origin, detached at that commit.
-function runnerFixture({ gitUrl = 'https://github.com/o/web.git' } = {}) {
+function runnerFixture({ gitUrl = 'https://github.com/o/web.git', defaultBranch = 'main', commits = ['feat(cart): show the cart\n\nWhy.\n\nTask: EP-demo-S01-T01'], settings = {} } = {}) {
   const P = tmp('yad-t09-product-');
   const bare = tmp('yad-t09-origin-');
   const clone = tmp('yad-t09-clone-');
   write(P, {
-    '.sdlc/hub.json': JSON.stringify({ platform: 'github' }),
-    '.sdlc/repos.json': JSON.stringify({ repos: [{ name: 'web', path: 'web', platform: 'github', default_branch: 'main', ...(gitUrl ? { git_url: gitUrl } : {}) }] }),
+    '.sdlc/hub.json': JSON.stringify({ platform: 'github', ...settings }),
+    '.sdlc/repos.json': JSON.stringify({ repos: [{ name: 'web', path: 'web', platform: 'github', ...(defaultBranch ? { default_branch: defaultBranch } : {}), ...(gitUrl ? { git_url: gitUrl } : {}) }] }),
     'epics/EP-demo/stories/EP-demo-S01.md': '---\nid: EP-demo-S01\ntitle: Show the cart\n---\n',
   });
   git(bare, 'init', '-q', '--bare');
@@ -1019,7 +1021,7 @@ function runnerFixture({ gitUrl = 'https://github.com/o/web.git' } = {}) {
   git(R, 'branch', '-q', '-M', 'main'); git(R, 'remote', 'add', 'origin', bare); git(R, 'push', '-q', 'origin', 'main');
   const branch = 'autopilot/R-20261216-01/EP-demo-S01-T01';
   git(R, 'checkout', '-q', '-b', branch);
-  write(R, { 'cart.js': 'x\n' }); git(R, 'add', '-A'); git(R, 'commit', '-q', '-m', 'feat(cart): show the cart\n\nWhy.\n\nTask: EP-demo-S01-T01');
+  commits.forEach((m, i) => { write(R, { [`cart${i}.js`]: 'x\n' }); git(R, 'add', '-A'); git(R, 'commit', '-q', '-m', m); });
   const sha = git(R, 'rev-parse', 'HEAD');
   git(clone, 'clone', '-q', bare, '.');
   git(clone, 'fetch', '-q', R, branch);
@@ -1034,10 +1036,13 @@ test('T09 runOpenPr runner path: no push, no dial, nothing printed, the labels a
   try {
     let seen = null;
     const creator = (platform, o) => { seen = { platform, ...o }; return { ok: true, url: 'https://github.com/o/web/pull/12' }; };
-    const runner = () => ({ ok: false, stdout: '', stderr: 'no platform here' });
+    // What resolveBaseBranch would ask the platform: on the runner path, nothing (that call names no repo).
+    const asked = [];
+    const runner = (cmd, args) => { asked.push([cmd, ...args].join(' ')); return { ok: false, stdout: '', stderr: 'no platform here' }; };
     // The open-pr dial is human (no automation.json): --via auto refuses it before anything is pushed.
     await assert.rejects(() => quiet(() => O9.runOpenPr(fx.R, { product: fx.P, via: 'auto', creator, runner })), /the open-pr dial is human/);
     assert.equal(seen, null);
+    asked.length = 0;
     const { value: res, out } = await quiet(() => O9.runOpenPr(fx.P, {
       repo: 'web', product: fx.P, creator, runner, runnerPath: { clone: fx.clone, branch: fx.branch, sha: fx.sha, labels: ['autopilot'] },
     }));
@@ -1051,7 +1056,30 @@ test('T09 runOpenPr runner path: no push, no dial, nothing printed, the labels a
     assert.deepEqual([seen.platform, seen.head, seen.base, seen.labels, seen.repo, seen.cwd], ['github', fx.branch, 'main', ['autopilot'], 'github.com/o/web', fx.clone]);
     assert.match(seen.body, /## Summary\nshow the cart\n\nWhy\./);
     assert.equal(git(fx.bare, 'branch', '--list'), 'main', 'nothing was pushed');
+    assert.deepEqual(asked.filter((a) => /^(gh|glab) /.test(a)), [], 'no platform call without the repo named');
   } finally { process.exitCode = prev; fx.gone(); }
+});
+
+test('T09 runOpenPr runner path: a lane of two tasks, one commit each, is one PR carrying both; its warnings are in notes', async () => {
+  const fx = runnerFixture({
+    commits: ['feat(cart): show the cart\n\nTask: EP-demo-S01-T01', 'test(cart): cover the cart\n\nTask: EP-demo-S01-T02'],
+    settings: { group_limit: 'many' },
+  });
+  try {
+    let seen = null;
+    const creator = (_p, o) => { seen = o; return { ok: true, url: 'https://github.com/o/web/pull/13' }; };
+    const { value: res, out } = await quiet(() => O9.runOpenPr(fx.P, {
+      repo: 'web', product: fx.P, creator, runner: () => ({ ok: false, stdout: '', stderr: '' }),
+      runnerPath: { clone: fx.clone, branch: fx.branch, sha: fx.sha, labels: ['autopilot'] },
+    }));
+    assert.equal(out, '');
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual([res.task, res.tasks, res.pr], ['EP-demo-S01-T01', ['EP-demo-S01-T01', 'EP-demo-S01-T02'], 13]);
+    assert.equal(seen.title, 'feat: Show the cart', 'the strongest type and the story title');
+    assert.match(seen.body, /## Summary\n- show the cart\n- cover the cart\n/);
+    assert.match(seen.body, /EP-demo-S01-T01`, `EP-demo-S01-T02/);
+    assert.ok(res.notes.some((n) => /group_limit in the Product settings is not a positive whole number/.test(n)), res.notes.join('; '));
+  } finally { fx.gone(); }
 });
 
 test('T09 runOpenPr runner path: every refusal is an answer, prints nothing, pushes nothing, opens nothing', async () => {
@@ -1084,6 +1112,12 @@ test('T09 runOpenPr runner path: every refusal is an answer, prints nothing, pus
       assert.match(value.reason, want);
       assert.equal(out, '');
     }
+    // A registry entry with no default_branch: the base would have to be asked of the platform, so it is refused.
+    const noBase = runnerFixture({ defaultBranch: null });
+    try {
+      const { value } = await quiet(() => O9.runOpenPr(noBase.P, { repo: 'web', product: noBase.P, creator, runner: () => { throw new Error('asked the platform'); }, runnerPath: { clone: noBase.clone, branch: noBase.branch, sha: noBase.sha, labels: ['autopilot'] } }));
+      assert.match(value.reason, /has no default_branch/);
+    } finally { noBase.gone(); }
     // A registry entry with no git_url names no repo, so nothing is opened.
     const { value: nv } = await quiet(() => O9.runOpenPr(noUrl.P, { repo: 'web', product: noUrl.P, creator, runner, runnerPath: { clone: noUrl.clone, branch: noUrl.branch, sha: noUrl.sha, labels: ['autopilot'] } }));
     assert.match(nv.reason, /has no git_url that names a repo/);

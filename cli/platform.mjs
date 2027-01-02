@@ -635,8 +635,12 @@ export function repoFlag(t) {
 const LABEL_BAD = /[\u0000-\u001f\u007f-\u009f\u2028\u2029,]/;
 export const labelNameOk = (n) => typeof n === 'string' && n.length >= 1 && n.length <= 50 && n.trim() === n && !n.startsWith('-') && !LABEL_BAD.test(n);
 const LABEL_COLOR = /^[0-9a-f]{6}$/i;
+// The HTTP status of a failed `gh api` / `glab api` call, read the way protection.mjs `httpStatus` reads it (that
+// module imports this one, so the four forms are kept here too), or null.
 const statusOf = (r) => {
-  const m = `${r?.stderr || ''}\n${r?.stdout || ''}`.match(/\(HTTP (\d{3})\)/) || `${r?.stderr || ''}`.match(/\bglab: (\d{3})\b/);
+  const text = `${r?.stderr || ''}\n${r?.stdout || ''}`;
+  const m = text.match(/\(HTTP (\d{3})\)/) || text.match(/\bglab: (\d{3})\b/) || text.match(/"message":\s*"(\d{3})\b/)
+    || text.match(/"status":\s*"(\d{3})"/);
   return m ? Number(m[1]) : null;
 };
 const labelAt = (t, name) => (t.platform === 'github'

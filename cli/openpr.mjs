@@ -455,8 +455,11 @@ async function openPr(root, opts, rp) {
   // Resolve the base rather than assume it (#168). Hardcoding 'main' mis-based every PR on a repo
   // whose trunk is something else — and CodeRabbit decides auto-review eligibility from the base at
   // PR-OPEN time, so those PRs silently got no AI first pass at all.
+  // The runner path asks no platform for the base: that call would name no repo (R36). So its base is a --base
+  // or the registry's default_branch, and the remote's own default is not asked for the warning below.
+  if (rp && !opts.base && !meta?.default_branch) throw err('YAD-STATE-009', `the registry entry of ${opts.repo} has no default_branch, so the base is not known without asking the platform`, 'set its default_branch in .sdlc/repos.json');
   const { base: baseBranch, source: baseSource, platformDefault } = resolveBaseBranch(platform, {
-    cwd: repoRoot, explicit: opts.base, meta, productConfig: stage === 'code-repo' ? null : productConfig, runner: opts.runner,
+    cwd: repoRoot, explicit: opts.base, meta, productConfig: stage === 'code-repo' ? null : productConfig, runner: opts.runner, ...(rp ? { probe: false } : {}),
   });
   if (branch === baseBranch) { refuse(`on ${baseBranch} — switch to your task branch first`); return; }
   info(`base ${baseBranch} ${c.dim(`(from ${baseSource})`)}`);
@@ -573,7 +576,8 @@ async function openPr(root, opts, rp) {
   // Assignee = the committer: `@me` on GitHub (buildPrArgs sends it when no assignee is named, and `gh`
   // resolves it on the repo's own host), the login `glab` reports on GitLab. No reviewers are requested (E62): the roster that named them is gone. The team requests them
   // on the PR; E68 prints a suggestion from history and CODEOWNERS below, and requests no one.
-  const committer = platform === 'gitlab' ? platformLogin(repoRoot, platform) : null;
+  // On the runner path the login is asked of the registry's host, never of whatever the clone's remote says.
+  const committer = platform === 'gitlab' ? platformLogin(repoRoot, platform, rp ? { host: registryTarget(meta, platform).host } : {}) : null;
   const assignees = committer ? [committer] : [];
 
   // `creator` is injectable (mirrors gateOpen's) so a test can assert the base that reaches the
