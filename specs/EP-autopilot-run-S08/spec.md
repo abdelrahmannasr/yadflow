@@ -194,7 +194,10 @@ touched (Owner decision 14):
 - **R16 — the change crosses as a patch.** After a session, the runner builds the change in the session worktree
   with a temporary index (`GIT_INDEX_FILE`): `git add -A`, then `git diff --cached --binary --no-ext-diff
   --no-textconv <base>`, in the credential-free environment. The patch is applied in the runner clone with
-  `git apply --index --binary` (which refuses any path in `.git`), then committed there (R29). The session worktree
+  `git apply --cached --binary` (Owner decision 23): into the index only, so no file is written and no filter
+  program runs with the login. Every git command with the login in the runner clone also runs with the empty tree as
+  its attribute source (`GIT_ATTR_SOURCE`), `GIT_ATTR_NOSYSTEM=1` and `core.attributesFile=/dev/null`. The commit is
+  made there from the index (R29). The session worktree
   then takes that commit: `git fetch <runner clone path> <branch>`, a check that the fetched head is the SHA the
   runner made, and `git reset --hard <sha>`, all credential-free.
 - **R17 — the git watch.** At a lane's start the runner reads, with plain file reads (no git), the paths of the
@@ -208,10 +211,13 @@ touched (Owner decision 14):
   session"`): the owner's own checkout shares that common dir, and is told. A checks run that answers
   `leftover: true` (a process outlived the kill, `session-env.mjs:409`) is S10 too.
 - **R18 — the paths, and what is pushed.** After `git apply`, the runner reads the file list from the runner clone
-  (`git diff --cached --name-status`), and runs the S4 and S5 path rules on it; a hit undoes the apply, stops the run,
-  and nothing is committed. A patch that adds or changes `.gitmodules`, a submodule entry (mode 160000), or a
+  (`git diff --cached --raw -z --no-renames`, which shows each mode), and runs the S4 and S5 path rules on it; a hit
+  undoes the apply (`git read-tree HEAD`, checked with `git diff --cached --quiet HEAD`), stops the run, and nothing
+  is committed. A path with a `.git` part (in any letter case or Unicode form), or a new link whose target is
+  absolute, holds `..` or names `.git`, is refused the same way, always. A patch that adds or changes `.gitmodules`, a submodule entry (mode 160000), or a
   `filter=` line in a `.gitattributes` file is refused the same way unless the task declares that path (S5):
-  a filter would run the owner's own filter programs on session-written input. The runner pushes from the runner clone the SHA it made
+  a filter would run the owner's own filter programs on session-written input. Any added or changed line in
+  a `.gitattributes` file the task does not declare is refused too, so a macro (`[attr]`) cannot carry a filter. The runner pushes from the runner clone the SHA it made
   (`<sha>:refs/heads/<branch>`), to the repo's URL, nothing else; it never pushes from the session worktree. A commit
   that fails to sign stops the run (S8, `the commit could not be signed`).
 
@@ -302,8 +308,10 @@ Each step takes its parts as injected functions (the real ones by default), so t
   dial check, quiet, with `labels: ["autopilot"]`, and the lane's tasks read from the branch's commits. Every `gh` call here names the repo from the registry
   and runs in the runner clone. Then post
   the marker comment `<!-- yad-autopilot:{"run":"<run-id>","actor":{…}} -->` with the `yad-runner` actor (role
-  `build`). Append the `pr` record (`unit`, `repo`, `pr`, `branch`, `sha`). The runner path records the PR on the
-  lane as `--via auto` does today (`recordAutoOpen`, `build.mjs:1300`), and the runner sets the lane's
+  `build`). Append the `pr` record (`unit`, `repo`, `pr`, `branch`, `sha`). The runner records the PR on the
+  lane as `--via auto` does today: `autoOpenCheck` with `dial: false` (T12: it skips only the open-pr dial, and keeps
+  the kill switch and its other checks), then `recordAutoOpen` (`build.mjs:1300`) (T14). A PR body or title that holds
+  a `yad-autopilot` marker of its own is refused before the PR is opened (T09). The runner sets the lane's
   `engineer-review` step to `in_review` with `buildStep`. S08 never merges.
 
 ### The run (`cli/auto/run.mjs`, new; `cli/auto.mjs`; `bin/yad.mjs`; `cli/argv-flags.mjs`)
@@ -487,6 +495,15 @@ change epic, done" below).
       any code session is paid for. A failure halts, then the `tasks` session runs again with the FAIL lines.
     - (b) No checks for T01; its share stays unused. One run fewer, and a broken spec is found only by the first
       `implement` commit's checks.
+    - **Owner's answer (2027-01-02): (a).**
+23. **The patch is applied to the index** (T13 review, 2027-01-02). `git apply --index` writes the files, and git
+    then runs any filter the attributes name, with the owner's login in the environment, before the path rules run.
+    The review proved it with a filter from the owner's global config.
+    - (a) `git apply --cached`: the index only, no file written, no filter run. The commit is made from the index;
+      the clone's files stay at the base. **Recommended.**
+    - (b) Keep `--index` and switch attributes off for each call with the login. It does not cover the global
+      attributes file, and it needs a recent git.
+    - **Owner's answer (2027-01-02): (a).**
 
 ### Mismatches found between the inputs
 
@@ -494,7 +511,8 @@ change epic, done" below).
 - TC-107 says the `tasks` step "writes 5 tasks" and has "5 `implement` sessions". T01 is the spec task here (R32),
   so the case is read as 5 tasks after T01 (T02 to T06): 5 `implement` sessions and 5 `checks` runs. T16's fake
   writes T01 to T06.
-- The plan gives each planned task a `.checks` activity, T1 included; see Owner decision 22.
+- The plan gives each planned task a `.checks` activity, T1 included; Owner decision 22 (a) runs it once after the
+  `tasks` commit.
 - The contract's units include `review` and `merge`. Owner decision 2 counts five per lane in this story.
 - The architecture's flow 2 opens the PR "after the last Build step of a lane". Here it opens after the lane's last
   `checks`; `engineer-review` stays a person's step.
@@ -715,8 +733,8 @@ cleaned and marked as output; `subjectFor` gives R32's subjects. The prompt file
 **Covers:** R29, R35.
 
 **Done when:** `runCommit` takes `quiet` and answers `{committed, commit, reason}` on every path (and sets no
-`process.exitCode` when quiet); `buildStart`, `buildStep` and `buildTrust` take `quiet`, and `buildStep` takes `pin: false`. Without `quiet`, nothing
-the CLI prints or exits with changes.
+`process.exitCode` when quiet); `buildStart`, `buildStep` and `buildTrust` take `quiet`, and `buildStep` takes `pin: false`; `autoOpenCheck` takes
+`dial: false` (R36). Without `quiet`, nothing the CLI prints or exits with changes.
 
 ## T13 — the runner's own git
 **Files:**
@@ -730,7 +748,8 @@ the CLI prints or exits with changes.
   and `credential.helper` settings write a file and print the environment shows no login variable reaches them);
 - `runnerClone` clones a repo from a URL into a 0700 folder, and its config holds only what `git clone` writes;
 - `patchOf` builds the patch with a temporary index, `--no-ext-diff --no-textconv`, and the worktree's index unchanged;
-  `applyPatch` refuses a patch with a `.git` path;
+  `applyPatch` applies to the index only (`--cached`), a filter from the owner's global config never runs during it
+  or its undo, and it refuses a patch with a `.git` path;
 - `gitWatch` finds a change to `config`, `config.worktree`, an included file, a hook, `info/attributes` and a tracked
   hook folder, reading files only;
 - `applyPatch` refuses `.gitmodules`, a submodule entry and a `filter=` line unless declared, reading the list from
@@ -753,7 +772,8 @@ Second review.
 after, the common dir watch, `head-moved`, each session result, a halt and its reset and retry, no change, a scope
 overrun, each diff-rule hit, the checks and their time limit, a null budget or share and a `spec` or `tasks` time
 of 0 stopping with S8 `usage-unreadable` before the session, each session's limits from R7, the Build records with
-the actor, and the PR. Second review.
+the actor, T01's one checks run after the `tasks` commit (Owner decision 22), and the PR with its lane record
+(`autoOpenCheck` with `dial: false`, then `recordAutoOpen`). Second review.
 
 ## T15 — the run and the command
 **Files:**
