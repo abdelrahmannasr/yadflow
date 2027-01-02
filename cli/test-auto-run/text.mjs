@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 import { stripAnsi } from '../lib.mjs';
 import {
   startLines, unitStartLine, unitEndLine, progressLine, warningLine, stopLines, endLines, choiceLines,
-  refusal, refusalLines, runAnswer, WIDTH, CHOICE_COLUMN, RESUME_LATER,
+  refusal, refusalLines, runAnswer, WIDTH, CHOICE_COLUMN, RESUME_LATER, NEXT_IDS,
 } from '../auto/run-text.mjs';
+import { usageRules } from '../auto/stops.mjs';
 
 // No colour: every painter gives its text back. With colour: each wraps in its ANSI code, as `c` does on a terminal.
 const NONE = { paint: Object.fromEntries(['bold', 'dim', 'green', 'yellow', 'red', 'cyan'].map((k) => [k, (s) => s])) };
@@ -259,4 +260,123 @@ test('S08 T04: runAnswer gives the contract fields, in its order', () => {
   // stop is null unless the run stopped.
   assert.equal(runAnswer({ state: 'finished', stop: 'stop-2' }).stop, null);
   assert.deepEqual(runAnswer({}).units, { total: 0, done: 0, skipped: 0, held: 0 });
+});
+
+// ---- the review's fixes: hostile text, numbers, results, widths and the answer ----------------------------------
+
+const BAD = ['\x1b[2J', '\u202e'];
+test('S08 T04: text from a file never puts ESC or U+202E on the terminal', () => {
+  for (const bad of BAD) {
+    const x = `a${bad}b`;
+    const cases = [
+      ['trigger', stopLines({ ...STOP, trigger: x }, NONE)],
+      ['S6 trigger', stopLines({ ...STOP, rule: 'S6', trigger: `time at ${x}` }, NONE)],
+      ['unit', stopLines({ ...STOP, unit: `EP-a${bad}/engine/spec` }, NONE)],
+      ['why', [unitEndLine({ unit: U('tasks'), halted: true, why: x, elapsedMin: 1, usage: { costMicroUsd: 1, read: true } }, NONE)]],
+      ['gates', [unitEndLine({ unit: U('checks'), halted: true, gates: [x] }, NONE)]],
+      ['version', [unitStartLine({ unit: U('spec'), limit: {}, assistantVersion: x })]],
+      ['sha', [unitEndLine({ unit: U('pr'), pr: 1, sha: x }, NONE)]],
+      ['because', endLines({ ...END, held: [{ unit: 'u', because: x }] }, NONE)],
+      ['left.why', endLines({ ...END, merged: [1], left: [{ pr: 2, why: x }] }, NONE)],
+      ['notReady', startLines({ ...START, notReady: [{ id: x, why: x }] }, NONE)],
+      ['run id', startLines({ ...START, runId: x }, NONE)],
+      ['refusals', ['running', 'lock-left', 'plan-changed', 'inputs-changed'].flatMap((k) =>
+        refusalLines(refusal(k, { goalId: x, runId: x, pid: x, path: x, planSha: x, chosenSha: x, startedAt: x }), NONE))],
+    ];
+    for (const [name, lines] of cases) for (const l of lines) assert.ok(!l.includes(bad), `${name}: ${JSON.stringify(l)}`);
+  }
+  // A command to copy names the unit or goal only when its id is one.
+  const skip = stopLines({ ...STOP, unit: 'EP-a\u202e/engine/spec' }, NONE).find((l) => l.includes('--skip'));
+  assert.ok(skip.trim().startsWith('yad auto resume G-engine-open-15 --skip <unit-id>  '));
+  assert.ok(stopLines({ ...STOP, unit: 'not a unit' }, NONE).some((l) => l.includes('--skip <unit-id>')));
+  assert.ok(stopLines({ ...STOP, goalId: 'G-\x1b' }, NONE).every((l) => !l.includes('yad auto resume G-')));
+  assert.deepEqual(refusalLines(refusal('inputs-changed', { goalId: 'bad goal' }), NONE)[1], '  → yad auto plan <goal> --id <goal-id>, then choose again');
+});
+
+test('S08 T04: only whole numbers are printed as PR numbers and pids', () => {
+  assert.equal(unitEndLine({ unit: U('pr'), pr: '9; rm -rf', sha: 'abc' }, NONE), '  ✓ EP-engine-fixes-S01/engine/pr · PR #? opened · head abc');
+  assert.equal(endLines({ ...END, prs: ['9; x', 842, -1, 1.5] }, NONE)[3], '  PRs to review and merge (yours): #842');
+  assert.equal(endLines({ ...END, prs: ['x'] }, NONE)[3], '  PRs to review and merge (yours): none');
+  assert.equal(endLines({ ...END, merged: [842, 'x'], left: [{ pr: 'y', why: 'z' }, { pr: 847 }] }, NONE)[3], '  merged by the runner: #842 · left for you: #847');
+  assert.equal(refusal('running', { runId: RUN, pid: '1 && x', startedAt: '2026-12-21T14:02:00Z' }).message,
+    'a run is already going in this clone: R-20261221-a3f9 (pid ?, started 14:02 UTC)');
+  assert.ok(refusal('lock-left', { runId: RUN, pid: -3, path: '/p' }).message.includes('(pid ?, no longer running)'));
+});
+
+test('S08 T04: ✓ only for result ok; any other result is !, never "checks passed"', () => {
+  assert.equal(unitEndLine({ unit: U('checks'), result: 'error', elapsedMin: 2 }, NONE), '  ! EP-engine-fixes-S01/engine/checks · 2 min · the checks failed');
+  assert.equal(unitEndLine({ unit: U('checks'), result: 'weird', elapsedMin: 2 }, NONE), '  ! EP-engine-fixes-S01/engine/checks · 2 min · an unknown result');
+  assert.equal(unitEndLine({ unit: U('implement'), result: 'max-turns', elapsedMin: 9, usage: { costMicroUsd: 10_000, read: true }, files: 1 }, NONE),
+    '  ! EP-engine-fixes-S01/engine/implement · 9 min · $0.01 · 1 file · turn limit reached');
+  assert.equal(unitEndLine({ unit: U('implement'), result: 'timeout', limitMin: 50, elapsedMin: 50, usage: { costMicroUsd: 10_000, read: true } }, NONE),
+    '  ! EP-engine-fixes-S01/engine/implement · 50 min · $0.01 · timed out at 50 min');
+  assert.equal(unitEndLine({ unit: U('spec'), result: 'nope', elapsedMin: 1, usage: { costMicroUsd: 0, read: true } }, NONE).startsWith('  ! '), true);
+  for (const result of ['error', 'timeout', 'max-turns', 'max-budget', 'nope']) {
+    for (const step of ['spec', 'checks']) assert.ok(!unitEndLine({ unit: U(step), result, elapsedMin: 1, usage: {} }, NONE).startsWith('  ✓'), `${step} ${result}`);
+  }
+});
+
+test('S08 T04: free text is cut with … so its line ends at 100 columns', () => {
+  const goal = `G-${'g'.repeat(62)}`;
+  const unit = `EP-${'s'.repeat(180)}/engine/implement`;
+  const trigger = 't'.repeat(200);
+  assert.equal(goal.length, 64);
+  assert.ok(unit.length >= 200);
+  const out = stopLines({ ...STOP, goalId: goal, unit, trigger }, NONE);
+  const what = out.find((l) => l.startsWith('  what: '));
+  assert.equal(cols(what), WIDTH);
+  assert.ok(what.endsWith('…'));
+  // The unit is an id: printed in full, never cut.
+  assert.ok(out[1].includes(unit));
+  const many = startLines({ ...START, notReady: Array.from({ length: 20 }, (_, i) => ({ id: `EP-epic-${i}`, why: 'still in Shape' })) }, NONE)[2];
+  assert.equal(cols(many), WIDTH);
+  assert.ok(many.endsWith('…'));
+  const held = endLines({ ...END, held: Array.from({ length: 5 }, (_, i) => ({ unit: 'u', because: `${unit}${i}` })) }, NONE)[1];
+  assert.equal(cols(held), WIDTH);
+  assert.ok(held.endsWith('…)'));
+  const left = endLines({ ...END, merged: [1], left: [{ pr: 2, why: trigger }] }, NONE)[3];
+  assert.equal(cols(left), WIDTH);
+  // Short fixed words are never cut, even on a long unit's line.
+  assert.ok(unitEndLine({ unit, halted: true, why: 'no task after T01', elapsedMin: 1, usage: { costMicroUsd: 1, read: true } }, NONE).includes('no task after T01'));
+});
+
+test('S08 T04: the S6 what: from the engine\'s own S6 trigger, and the S8 words', () => {
+  const [time] = usageRules({ measured: { costMicroUsd: 1, timeMin: 761 }, planned: { costMicroUsd: 4_200_000, timeMin: 380 } }).filter((h) => h.id === 'S6');
+  const [cost] = usageRules({ measured: { costMicroUsd: 8_410_000, timeMin: 1 }, planned: { costMicroUsd: 4_200_000, timeMin: 380 } }).filter((h) => h.id === 'S6');
+  const s6 = { ...STOP, rule: 'S6', measured: { costMicroUsd: 8_410_000, timeMin: 761 }, ceiling: { costMicroUsd: 8_400_000, timeMin: 760 } };
+  assert.equal(stopLines({ ...s6, trigger: time.trigger }, NONE)[2], '  what: time at 2× the plan · agent work 12 h 41 min, ceiling 12 h 40 min');
+  assert.equal(stopLines({ ...s6, trigger: cost.trigger }, NONE)[2], '  what: cost at 2× the plan · $8.41, ceiling $8.40');
+  assert.equal(stopLines({ ...STOP, rule: 'S8', reason: 'usage-unreadable', trigger: null }, NONE)[2], '  what: the session\'s usage could not be read');
+  assert.equal(stopLines({ ...STOP, rule: 'S8', reason: 'session-alive', trigger: null, pgid: 48390 }, NONE)[2],
+    '  what: an earlier session is still running: EP-engine-fixes-S02/engine/implement (process group 48390)');
+  assert.equal(stopLines({ ...STOP, rule: 'S8', reason: 'session-alive', trigger: null, pgid: 'x' }, NONE)[2], '  what: an earlier session is still running');
+  // A trigger that only looks like S6's is free text.
+  assert.equal(stopLines({ ...s6, trigger: 'time at noon' }, NONE)[2], '  what: time at noon');
+  assert.equal(stopLines({ ...STOP, stopId: 'stop-0; x' }, NONE)[0], '✗ Autopilot stopped (stop-?): S12 tests weakened');
+});
+
+test('S08 T04: review and merge have no start line yet; the end\'s resume step has the dim note', () => {
+  assert.equal(unitStartLine({ unit: U('review') }), null);
+  assert.equal(unitStartLine({ unit: U('merge') }), null);
+  const out = endLines({ ...END, state: 'stopped', next: ['resume', 'nope', 'release'] }, ANSI);
+  assert.deepEqual(out.slice(5).map(stripAnsi), [
+    '    1. one of the choices above: yad auto resume G-engine-open-15 (go on), --skip <unit-id> or --end',
+    '    2. release, when you are ready (always yours)',
+    RESUME_LATER,
+  ]);
+  assert.equal(out.at(-1), `\x1b[2m${RESUME_LATER}\x1b[0m`);
+  widthOk(out);
+  assert.ok(!endLines({ ...END, next: ['resume'] }, { ...NONE, resumeReady: true }).includes(RESUME_LATER));
+  assert.ok(!endLines(END, NONE).includes(RESUME_LATER));
+});
+
+test('S08 T04: runAnswer keeps only the contract\'s values', () => {
+  const a = runAnswer({ state: 'stopped', stop: 'stop-x', costSoFar: 'not available', timeSoFar: -1, next: ['resume', 'rm -rf', 'release'] });
+  assert.equal(a.stop, null);
+  assert.equal(a.costSoFar, null);
+  assert.equal(a.timeSoFar, null);
+  assert.deepEqual(a.next, ['resume', 'release']);
+  assert.equal(runAnswer({ state: 'stopped', stop: 'stop-12' }).stop, 'stop-12');
+  assert.equal(runAnswer({ state: 'stopped', stop: 'stop-0' }).stop, null);
+  assert.deepEqual([...NEXT_IDS].sort(), ['checkpoint-push', 'records-pr', 'release', 'resume', 'review-prs']);
 });
