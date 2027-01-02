@@ -178,3 +178,101 @@ test('S08 T12: yad build start, step and trust print and exit as before on their
       specKit: { file: 'api/.specify/feature.json', featureDirectory: 'specs/EP-l-S01', changed: false }, warnings: [] });
   } finally { fs.rmSync(W, { recursive: true, force: true }); }
 });
+
+// In process, as the runner calls them: every line any of them writes, and the exit code, around `fn`. A raw
+// write is still passed on, so the test runner's own stream is never cut.
+async function silent(fn) {
+  const lines = [];
+  const was = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+  const writes = { out: process.stdout.write, err: process.stderr.write };
+  const code = process.exitCode;
+  process.exitCode = undefined;
+  for (const k of Object.keys(was)) console[k] = (...a) => lines.push(a.join(' '));
+  process.stdout.write = (s, ...r) => { lines.push(String(s)); return writes.out.call(process.stdout, s, ...r); };
+  process.stderr.write = (s, ...r) => { lines.push(String(s)); return writes.err.call(process.stderr, s, ...r); };
+  const out = { lines };
+  try { out.result = await fn(); } catch (error) { out.error = error; } finally {
+    out.exitCode = process.exitCode;
+    Object.assign(console, was);
+    process.stdout.write = writes.out;
+    process.stderr.write = writes.err;
+    process.exitCode = code;
+  }
+  return out;
+}
+
+test('S08 T12: runCommit quiet prints nothing, sets no exit code, and answers {committed, commit, reason} on every path', async () => {
+  const { runCommit } = await import('../commit.mjs');
+  const { W, R } = codeRepo();
+  const quiet = (o) => silent(() => runCommit(R, { type: 'feat', message: 'add b', task: 'EP-x-S01-T01', quiet: true, ...o }));
+  const head = () => git(R, 'rev-parse', 'HEAD');
+  try {
+    const refused = async (o, reason, where = R) => {
+      const before = head();
+      const r = where === R ? await quiet(o) : await silent(() => runCommit(where, { type: 'feat', message: 'x', quiet: true, ...o }));
+      assert.equal(r.error, undefined, r.error?.stack);
+      assert.deepEqual(r.lines, [], 'nothing printed');
+      assert.equal(r.exitCode, undefined, 'no exit code');
+      assert.equal(r.result.committed, false);
+      assert.equal(r.result.commit, null);
+      assert.match(r.result.reason, reason);
+      assert.equal(head(), before, 'nothing committed');
+      return r.result;
+    };
+    // Not a repo, nothing staged, and the flag pairs.
+    const plain = path.join(W, 'plain');
+    fs.mkdirSync(plain);
+    assert.deepEqual(await refused({}, /^not a git repo$/, plain), { committed: false, commit: null, reason: 'not a git repo' });
+    assert.deepEqual(await refused({}, /nothing staged/), { committed: false, commit: null, reason: 'nothing staged — `git add` your atomic change first' });
+    write(R, { 'b.txt': 'b\n' });
+    git(R, 'add', '-A');
+    await refused({ reason: 'why' }, /--reason is only for --manual/);
+    // --manual is a person's act: quiet refuses it before anything else.
+    await refused({ manual: true, reason: 'why' }, /--manual is a person's act/);
+    // The message checks still run.
+    await refused({ task: 'EP-x-S01' }, /invalid --task "EP-x-S01"/);
+    await refused({ message: 'add b.' }, /subject must not end with a period/);
+    await refused({ type: 'nope' }, /invalid commit type "nope"/);
+    await refused({ autopilotRun: 'not a run id' }, /autopilotRun must be a run id/);
+    // A dry run commits nothing, and says so.
+    const dry = await refused({ dryRun: true }, /^dry run — not committed$/);
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.message, 'feat: add b\n\nTask: EP-x-S01-T01');
+    // It commits: the commit id, and no reason.
+    const did = await quiet({});
+    assert.deepEqual(did.lines, []);
+    assert.equal(did.exitCode, undefined);
+    assert.equal(did.result.committed, true);
+    assert.equal(did.result.commit, head());
+    assert.equal(did.result.reason, null);
+    assert.deepEqual(did.result.files, ['b.txt']);
+    // The atomic guard still holds; `force` passes it, as on the CLI.
+    write(R, { 'c1.txt': '1\n', 'c2.txt': '2\n', 'c3.txt': '3\n', 'c4.txt': '4\n' });
+    git(R, 'add', '-A');
+    assert.deepEqual(await refused({}, /^4 files staged \(atomic guard: ≤3\)\. Split the change, or pass --force\.$/),
+      { committed: false, commit: null, reason: '4 files staged (atomic guard: ≤3). Split the change, or pass --force.' });
+    // A hook that refuses the commit still refuses it, and its words are the reason (nothing of it is printed).
+    write(R, { '.git/hooks/pre-commit': '#!/bin/sh\necho "hook says no" >&2\nexit 1\n' });
+    fs.chmodSync(path.join(R, '.git/hooks/pre-commit'), 0o755);
+    const hooked = await refused({ force: true }, /^git commit failed — hook says no$/);
+    assert.equal(hooked.dryRun, false);
+    fs.rmSync(path.join(R, '.git/hooks/pre-commit'));
+    const run = '20270102T000000Z-abcd';
+    const forced = await quiet({ force: true, autopilotRun: run, body: 'the runner' });
+    assert.equal(forced.result.committed, true, forced.result.reason);
+    assert.deepEqual(forced.lines, []);
+    assert.equal(forced.result.commit, head());
+    assert.equal(git(R, 'log', '-1', '--format=%B'), `feat: add b\n\nthe runner\n\nTask: EP-x-S01-T01\nAutopilot-Run: ${run}\n`.trim());
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
+
+test('S08 T12: runCommit without quiet answers and sets the exit code as before', async () => {
+  const { runCommit } = await import('../commit.mjs');
+  const { W, R } = codeRepo();
+  try {
+    const r = await silent(() => runCommit(R, { type: 'feat', message: 'x' }));
+    assert.equal(r.result, undefined, 'a refusal answers nothing');
+    assert.equal(r.exitCode, 1);
+    assert.ok(r.lines.some((l) => /nothing staged/.test(l)));
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
