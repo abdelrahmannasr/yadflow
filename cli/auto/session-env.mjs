@@ -341,87 +341,97 @@ export function runChecksClean(repoDir, {
   for (const [name, v] of [['base', base], ['product', product]]) {
     if (v !== undefined && v !== null && (typeof v !== 'string' || v === '' || v.startsWith('-'))) return refused(`--${name} must be a ref or a path, not an option`);
   }
+  const args = [path.join(engineRoot, 'bin', 'yad.mjs'), 'run', 'checks', '--json', '--no-fetch',
+    ...(base ? ['--base', base] : []), ...(product ? ['--product', product] : [])];
   let zdotDir;
   try { zdotDir = makeZdotDir({ tmp }); } catch (e) { return refused(`the folder for zsh could not be made: ${e.message}`); }
   const removeZdot = () => { try { rmTree(zdotDir, { within: path.dirname(zdotDir) }); } catch { /* left in the temp folder */ } };
   let childEnv;
-  try { childEnv = cleanEnv(env, { marker, emptyDir, zdotDir, forChecks: true }); } catch (e) { removeZdot(); return refused(e.message); }
-  for (const k of GIT_PLACE_VARS) delete childEnv[k];
-  const args = [path.join(engineRoot, 'bin', 'yad.mjs'), 'run', 'checks', '--json', '--no-fetch',
-    ...(base ? ['--base', base] : []), ...(product ? ['--product', product] : [])];
+  try {
+    childEnv = cleanEnv(env, { marker, emptyDir, zdotDir, forChecks: true });
+    for (const k of GIT_PLACE_VARS) delete childEnv[k];
+  } catch (e) { removeZdot(); return refused(e.message); }
+  if (!zdotDirOk(zdotDir)) { removeZdot(); return refused('the folder for zsh is missing, not empty, or not read-only, so the checks were not run'); }
 
+  // Anything that throws in here answers, and removes the zsh folder, rather than leave a promise that rejects.
   return new Promise((resolve) => {
-    let child;
     try {
-      child = spawn(node, args, { cwd: repoDir, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    } catch (e) { removeZdot(); resolve({ ok: false, code: null, json: null, stderr: '', timedOut: false, why: `could not start: ${e.message}` }); return; }
-    const out = [];
-    let err = Buffer.alloc(0);
-    child.stdout.on('data', (d) => out.push(d));
-    child.stderr.on('data', (d) => {
-      err = Buffer.concat([err, d]);
-      if (err.length > STDERR_TAIL_BYTES) err = err.subarray(err.length - STDERR_TAIL_BYTES);
-    });
-    // Whether anything is left in the group: signal 0 only asks, and only ESRCH means gone. A group that is gone is
-    // never signalled again, so a later group with the same id is never hit.
-    const groupAlive = () => { try { process.kill(-child.pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
-    const group = (sig) => { if (!groupAlive()) return; try { process.kill(-child.pid, sig); } catch { /* gone meanwhile */ } };
-    let timedOut = false;
-    let killTimer = null;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      group('SIGTERM');
-      killTimer = setTimeout(() => group('SIGKILL'), killMs);
-    }, timeoutMs);
-    let done = false;
-    const finish = (res) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      removeZdot();
-      resolve(res);
-    };
-    const answer = (code, signal) => {
-      let json = null;
+      let child;
       try {
-        const o = JSON.parse(Buffer.concat(out).toString('utf8'));
-        if (o && typeof o === 'object' && !Array.isArray(o)) json = o;
-      } catch { /* not an answer */ }
-      const ok = !timedOut && code === 0 && json !== null;
-      return { ok, code, json, stderr: err.toString('utf8'), timedOut, ...(signal ? { signal } : {}) };
-    };
-    child.on('error', (e) => finish({ ok: false, code: null, json: null, stderr: err.toString('utf8'), timedOut, why: `could not start: ${e.message}` }));
-    // Done when yad EXITS, not when every process holding its output lets go. Anything it left in the group gets
-    // SIGTERM, then SIGKILL `killMs` later, as `runGate` ends what a gate left; the answer comes only once the
-    // group is gone (or, past SIGKILL, after LEFTOVER_WAIT_MS more). The last output gets a short wait.
-    let ended = 0;
-    let exited = null;
-    let ending = false;
-    const waitGone = async (ms) => {
-      for (const until = Date.now() + ms; Date.now() < until; await sleep(GONE_POLL_MS)) if (!groupAlive()) return true;
-      return !groupAlive();
-    };
-    const end = async () => {
-      if (done || ending) return;
-      ending = true;
-      child.stdout.destroy(); child.stderr.destroy();
-      const res = answer(exited.code, exited.signal);
-      if (groupAlive()) {
+        child = spawn(node, args, { cwd: repoDir, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      } catch (e) { removeZdot(); resolve({ ok: false, code: null, json: null, stderr: '', timedOut: false, why: `could not start: ${e.message}` }); return; }
+      const out = [];
+      let err = Buffer.alloc(0);
+      child.stdout.on('data', (d) => out.push(d));
+      child.stderr.on('data', (d) => {
+        err = Buffer.concat([err, d]);
+        if (err.length > STDERR_TAIL_BYTES) err = err.subarray(err.length - STDERR_TAIL_BYTES);
+      });
+      // Whether anything is left in the group: signal 0 only asks, and only ESRCH means gone. A group that is gone is
+      // never signalled again, so a later group with the same id is never hit.
+      const groupAlive = () => { try { process.kill(-child.pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+      const group = (sig) => { if (!groupAlive()) return; try { process.kill(-child.pid, sig); } catch { /* gone meanwhile */ } };
+      let timedOut = false;
+      let killTimer = null;
+      const timer = setTimeout(() => {
+        timedOut = true;
         group('SIGTERM');
-        if (!(await waitGone(killMs))) {
-          group('SIGKILL');
-          if (!(await waitGone(LEFTOVER_WAIT_MS))) res.leftover = true;
+        killTimer = setTimeout(() => group('SIGKILL'), killMs);
+      }, timeoutMs);
+      let done = false;
+      const finish = (res) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        removeZdot();
+        resolve(res);
+      };
+      const answer = (code, signal) => {
+        let json = null;
+        try {
+          const o = JSON.parse(Buffer.concat(out).toString('utf8'));
+          if (o && typeof o === 'object' && !Array.isArray(o)) json = o;
+        } catch { /* not an answer */ }
+        const ok = !timedOut && code === 0 && json !== null;
+        return { ok, code, json, stderr: err.toString('utf8'), timedOut, ...(signal ? { signal } : {}) };
+      };
+      child.on('error', (e) => finish({ ok: false, code: null, json: null, stderr: err.toString('utf8'), timedOut, why: `could not start: ${e.message}` }));
+      // Done when yad EXITS, not when every process holding its output lets go. Anything it left in the group gets
+      // SIGTERM, then SIGKILL `killMs` later, as `runGate` ends what a gate left; the answer comes only once the
+      // group is gone (or, past SIGKILL, after LEFTOVER_WAIT_MS more). The last output gets a short wait.
+      let ended = 0;
+      let exited = null;
+      let ending = false;
+      const waitGone = async (ms) => {
+        for (const until = Date.now() + ms; Date.now() < until; await sleep(GONE_POLL_MS)) if (!groupAlive()) return true;
+        return !groupAlive();
+      };
+      const end = async () => {
+        if (done || ending) return;
+        ending = true;
+        child.stdout.destroy(); child.stderr.destroy();
+        const res = answer(exited.code, exited.signal);
+        if (groupAlive()) {
+          group('SIGTERM');
+          if (!(await waitGone(killMs))) {
+            group('SIGKILL');
+            if (!(await waitGone(LEFTOVER_WAIT_MS))) res.leftover = true;
+          }
         }
-      }
-      finish(res);
-    };
-    const streamEnd = () => { ended++; if (exited && ended === 2) end(); };
-    child.stdout.on('end', streamEnd);
-    child.stderr.on('end', streamEnd);
-    child.on('exit', (code, signal) => {
-      exited = { code, signal };
-      if (ended === 2) end(); else setTimeout(end, 300);
-    });
+        finish(res);
+      };
+      const streamEnd = () => { ended++; if (exited && ended === 2) end(); };
+      child.stdout.on('end', streamEnd);
+      child.stderr.on('end', streamEnd);
+      child.on('exit', (code, signal) => {
+        exited = { code, signal };
+        if (ended === 2) end(); else setTimeout(end, 300);
+      });
+    } catch (e) {
+      removeZdot();
+      resolve({ ok: false, code: null, json: null, stderr: '', timedOut: false, why: `the checks could not be run: ${e.message}` });
+    }
   });
 }
+

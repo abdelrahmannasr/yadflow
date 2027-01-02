@@ -686,6 +686,18 @@ test('S08 R11: runChecksClean passes its own ZDOTDIR folder to cleanEnv, and rem
   } finally { rm(T, emptyDir); }
 });
 
+test('S08 R11: when anything throws after the start, runChecksClean answers and leaves no zsh folder', async () => {
+  const T = tmp('zdot-broken');
+  const emptyDir = makeEmptyDir();
+  try {
+    // A child with no output streams: reading them throws inside the promise.
+    const r = await runChecksClean(T, { marker: MARKER, emptyDir, env: {}, spawn: () => ({}), tmp: T });
+    assert.equal(r.ok, false);
+    assert.match(r.why, /the checks could not be run/);
+    assert.deepEqual(fs.readdirSync(T).filter((n) => n.startsWith('yad-session-zdot-')), [], 'the folder made for zsh is removed');
+  } finally { rm(T, emptyDir); }
+});
+
 test('S08 R45: MESSAGING_SOCKET is "unchecked" until T17 records what it found', () => {
   assert.equal(MESSAGING_SOCKET, 'unchecked');
 });
