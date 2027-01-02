@@ -17,7 +17,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { ok, info, hand, warn, run, quietly, readJSON, readJSONStrict, writeJSON, writeFileAtomic, removeFile, refuseLinkedWrite, isPlainObject, exists, forTerminal } from './lib.mjs';
-import { epicIds, epicRoot, epicRel, epicStories, loadLedger, stepStatus, laneStarted, retiredRecord, storyRetired, isPassed, readFrontmatter, parseFrontmatter, nextAction, loadAutomation, effectiveAdvance, effectiveAction } from './epic-state.mjs';
+import { epicIds, epicRoot, epicRel, epicStories, loadLedger, stepStatus, laneStarted, retiredRecord, storyRetired, isPassed, readFrontmatter, parseFrontmatter, nextAction, loadAutomation, effectiveAdvance, effectiveAction, killSwitchOn } from './epic-state.mjs';
 import { DEFAULT_LIFECYCLE, laneOrder, laneAuthorSteps } from './lifecycle.mjs';
 import { epicFiles, PROJECT_FILES } from './manifest.mjs';
 import { err } from './errors.mjs';
@@ -1290,12 +1290,23 @@ export function branchTasks(root, branch) {
 
 // The facts `yad open-pr --via auto` needs from the Product before anything is pushed: the dial, the lane
 // and its checks run. Throws a refusal; returns `{ file }`, the build-state the record is written to.
-export function autoOpenCheck(root, { story, task = null, tasks = null, repo }) {
+// `dial: false` (EP-autopilot-run-S08, R36) is the runner's: its goal is the approval, so the open-pr dial is
+// not read. The kill switch still is (an unreadable .sdlc/automation.json reads as on), and every other check
+// stands. Only `false` itself skips the dial.
+export function autoOpenCheck(root, { story, task = null, tasks = null, repo, dial = true }) {
   const want = tasks || [task];
-  const eff = effectiveAction(loadAutomation(root), 'open-pr');
-  if (eff.advance !== 'auto') {
-    throw err(CODE, eff.why === 'kill' ? 'the open-pr dial is auto, but the kill switch (or an unreadable .sdlc/automation.json) holds it at human' : 'the open-pr dial is human, so a person approves opening this PR/MR',
-      eff.why === 'kill' ? '`yad unkill` once the reason is gone, or ask a person to open it' : 'ask the person to approve it, then run `yad open-pr` without --via auto; `yad dial open-pr --to auto` is the standing approval');
+  const automation = loadAutomation(root);
+  if (dial === false) {
+    if (killSwitchOn(automation)) {
+      throw err(CODE, automation.error != null ? `.sdlc/automation.json ${automation.error}, so it is read as the kill switch on, which holds opening this PR/MR at human` : 'the kill switch is on, so it holds opening this PR/MR at human',
+        '`yad unkill` once the reason is gone, or ask a person to open it');
+    }
+  } else {
+    const eff = effectiveAction(automation, 'open-pr');
+    if (eff.advance !== 'auto') {
+      throw err(CODE, eff.why === 'kill' ? 'the open-pr dial is auto, but the kill switch (or an unreadable .sdlc/automation.json) holds it at human' : 'the open-pr dial is human, so a person approves opening this PR/MR',
+        eff.why === 'kill' ? '`yad unkill` once the reason is gone, or ask a person to open it' : 'ask the person to approve it, then run `yad open-pr` without --via auto; `yad dial open-pr --to auto` is the standing approval');
+    }
   }
   const ctx = storyContext(root, story);
   if (!ctx.entry.repos.includes(repo)) throw err(CODE, `${story} does not declare ${repo}`, `its repos: ${ctx.entry.repos.join(', ') || 'none'}`);

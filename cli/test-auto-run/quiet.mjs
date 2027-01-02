@@ -340,3 +340,63 @@ test('S08 T12: buildStep without quiet prints as before, and pin: false still sk
     assert.equal(refused.exitCode, undefined, 'a refusal is a throw, as before: the CLI sets the exit code');
   } finally { rm(W); }
 });
+
+// R36: the runner's goal is the approval, so `dial: false` skips the open-pr dial, and only the dial.
+test('S08 T12: autoOpenCheck with dial: false skips only the open-pr dial; the kill switch and every other check hold', async () => {
+  const { buildStart, autoOpenCheck } = await import('../build.mjs');
+  const { W, P, dir, lane } = workspace();
+  try {
+    await buildStart(P, { story: 'EP-l-S01', repo: 'api', today: '2027-01-02', quiet: true });
+    const uid = 'a1b2c3d4';
+    const bs = readJson(lane);
+    const setLane = (extra = {}) => write(P, { [path.relative(P, lane)]: JSON.stringify({ ...bs, repos: { ...bs.repos, api: { ...bs.repos.api,
+      steps: [...bs.repos.api.steps.filter((x) => x.id !== 'checks'), { id: 'checks', status: 'done', closed: { run: uid, task: 'T01', via: 'agent' } }], ...extra } } }) });
+    const trustRun = (signals) => write(dir, { [`.sdlc/trust-log/EP-l-S01-api-checks-${uid}.json`]: JSON.stringify({ uid, story: 'EP-l-S01', repo: 'api', step: 'checks', task: 'T01', verdict: 'approved-unchanged', ranBy: 'machine', signals }) });
+    const automation = (text) => write(P, { '.sdlc/automation.json': text });
+    setLane();
+    trustRun({ checks: 'pass' });
+    const ask = (o) => () => autoOpenCheck(P, { story: 'EP-l-S01', task: 'T01', repo: 'api', ...o });
+    const refusal = (fn) => { try { fn(); } catch (e) { return [e.message, e.hint]; } assert.fail('it did not refuse'); };
+    const HUMAN = ['the open-pr dial is human, so a person approves opening this PR/MR', 'ask the person to approve it, then run `yad open-pr` without --via auto; `yad dial open-pr --to auto` is the standing approval'];
+    const KILLED = ['the open-pr dial is auto, but the kill switch (or an unreadable .sdlc/automation.json) holds it at human', '`yad unkill` once the reason is gone, or ask a person to open it'];
+
+    // (d) With no dial option (or anything but false), today's refusals, word for word.
+    assert.deepEqual(refusal(ask({})), HUMAN);
+    for (const dial of [0, 'false', null, true]) assert.deepEqual(refusal(ask({ dial })), HUMAN, String(dial));
+    // (a) The dial is human, and dial: false passes when the rest pass.
+    assert.deepEqual(ask({ dial: false })(), { file: lane, run: uid, runs: { T01: uid } });
+
+    // (b) Every other check stands.
+    assert.throws(ask({ dial: false, repo: 'web' }), /EP-l-S01 does not declare web/);
+    assert.throws(ask({ dial: false, task: 'T02' }), /checks has not closed for T02/);
+    trustRun({});
+    assert.throws(ask({ dial: false }), /did not record checks=pass/);
+    trustRun({ checks: 'fail' });
+    assert.throws(ask({ dial: false }), /did not record checks=pass/);
+    trustRun({ checks: 'pass' });
+    const lanePassed = readPlainFile(lane);
+    write(P, { [path.relative(P, lane)]: JSON.stringify({ ...bs, repos: { ...bs.repos, api: { ...bs.repos.api, steps: bs.repos.api.steps.filter((x) => x.id !== 'checks') } } }) });
+    assert.throws(ask({ dial: false }), /checks is not closed/);
+    setLane({ opened: [{ task: 'T01', pr: 5, via: 'auto', run: uid }] });
+    assert.throws(ask({ dial: false }), /EP-l-S01-T01's PR\/MR was already opened by the dial: #5/);
+    write(P, { [path.relative(P, lane)]: lanePassed });
+    write(dir, { '.sdlc/build-log/EP-l-S01-T01-api.json': JSON.stringify({ story: 'EP-l-S01', task: 'T01', repo: 'api', pr: 5 }) });
+    assert.throws(ask({ dial: false }), /EP-l-S01-T01 has already shipped in api/);
+    rmTree(path.join(dir, '.sdlc/build-log'), { within: dir });
+    assert.equal(ask({ dial: false })().run, uid);
+
+    // (c) The kill switch still refuses, and so does an automation.json that cannot be read.
+    automation(JSON.stringify({ kill: { on: true, reason: 'x', by: 'alice', date: '2027-01-02' }, steps: {} }));
+    assert.deepEqual(refusal(ask({ dial: false })), ['the kill switch is on, so it holds opening this PR/MR at human', '`yad unkill` once the reason is gone, or ask a person to open it']);
+    assert.deepEqual(refusal(ask({})), HUMAN, 'without dial: false, today\'s refusal');
+    automation(JSON.stringify({ kill: { on: true, reason: 'x', by: 'alice', date: '2027-01-02' }, steps: {}, actions: { 'open-pr': 'auto' } }));
+    assert.deepEqual(refusal(ask({})), KILLED);
+    automation('{ not json');
+    assert.deepEqual(refusal(ask({ dial: false })), ['.sdlc/automation.json does not parse, so it is read as the kill switch on, which holds opening this PR/MR at human', '`yad unkill` once the reason is gone, or ask a person to open it']);
+    assert.deepEqual(refusal(ask({})), HUMAN);
+    // The switch off again, with the dial auto: both paths pass.
+    automation(JSON.stringify({ steps: {}, actions: { 'open-pr': 'auto' } }));
+    assert.equal(ask({})().run, uid);
+    assert.equal(ask({ dial: false })().run, uid);
+  } finally { rm(W); }
+});
