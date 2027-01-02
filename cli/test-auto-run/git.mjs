@@ -321,6 +321,10 @@ test('S08 T13 R18: applyPatch refuses .gitmodules, a submodule entry and a new f
     const filt = mk(() => put(path.join(w.wt, 'sub', '.gitattributes'), '*.txt filter=evil\n'));
     refused(filt, /filter= line to sub\/\.gitattributes/);
     accepted(filt, ['sub/.gitattributes']);
+    // The names as a case-insensitive disk reads them, and with a code point HFS+ ignores.
+    refused(mk(() => put(path.join(w.wt, 'sub', '.GitAttributes'), '*.txt filter=evil\n')), /filter= line to sub\/\.GitAttributes/);
+    refused(mk(() => put(path.join(w.wt, '.GITMODULES'), '[submodule "x"]\n')), /\.GITMODULES/);
+    refused(mk(() => put(path.join(w.wt, '.git\u200cattributes'), '* filter=evil\n')), /filter= line/);
     // A changed filter line in the root file is new; the old one kept with another line added is not.
     refused(mk(() => put(path.join(w.wt, '.gitattributes'), '*.dat filter=other\n')), /filter= line/);
     accepted(mk(() => put(path.join(w.wt, '.gitattributes'), '*.dat filter=lfs\n*.md text\n# filter=in a comment\n')));

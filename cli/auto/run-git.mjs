@@ -161,8 +161,8 @@ export function removeRunnerClone(dir) {
 // R16: the session's change as a binary patch against `base` (a full commit id), built in the session worktree
 // with a temporary index: `git read-tree <base>` into a new index (never a copy of the worktree's, whose
 // assume-unchanged and skip-worktree bits a session could set), `git add -A`, then `git diff --cached --binary`
-// with `--no-ext-diff --no-textconv`, fixed prefixes, no renames and the short submodule form, so no setting the
-// session wrote changes the patch's shape. Credential-free; the worktree's own index is not touched. `opts` are
+// with `--no-ext-diff --no-textconv`, fixed prefixes, no renames, git's own path order (`-O/dev/null`) and the short
+// submodule form, so no setting the session wrote changes the patch's shape. Credential-free; the worktree's own index is not touched. `opts` are
 // cleanGit's, plus `tmp` for the index's folder. Answers `{ ok: true, patch }` (a Buffer, empty for no change).
 export function patchOf(worktree, base, opts = {}) {
   if (typeof base !== 'string' || !COMMIT_ID.test(base)) return refuse('base must be a full commit id');
@@ -180,7 +180,7 @@ export function patchOf(worktree, base, opts = {}) {
     const add = cleanGit(worktree, [...QUIET_WORKTREE, 'add', '-A'], o);
     if (!add.ok) return refuse(`the change could not be staged in the temporary index: ${add.why}`);
     const diff = cleanGit(worktree, [...QUIET_WORKTREE, 'diff', '--cached', '--binary', '--full-index', '--no-ext-diff', '--no-textconv',
-      '--no-color', '--no-renames', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--submodule=short', '--ignore-submodules=none', base, '--'], o);
+      '--no-color', '--no-renames', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--submodule=short', '--ignore-submodules=none', '-O/dev/null', base, '--'], o);
     if (!diff.ok) return refuse(`the patch could not be made: ${diff.why}`);
     return { ok: true, patch: diff.stdout };
   } finally {
@@ -202,8 +202,11 @@ export function parseRaw(buf) {
 
 // The `filter=` lines of a `.gitattributes` text: each line that is not a comment and names `filter=`, trimmed.
 const filterLines = (t) => new Set(String(t).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && /(?:^|\s)filter=/.test(l)));
-const baseName = (p) => p.split('/').pop();
-const hasGitPart = (p) => p.split('/').some((part) => part.toLowerCase() === '.git');
+// A path part as a case-insensitive disk (macOS, Windows) sees it: lower case, and without the code points HFS+
+// ignores in a name (git's own list, `is_hfs_dotgit`), so `.GitAttributes` or `.git\u200cmodules` is caught too.
+const folded = (part) => part.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '').toLowerCase();
+const baseName = (p) => folded(p.split('/').pop());
+const hasGitPart = (p) => p.split('/').some((part) => folded(part) === '.git');
 
 // R18: what in the applied list is refused, or null. `.gitmodules`, a submodule entry (mode 160000 on either side)
 // and a `.gitattributes` with a new or changed `filter=` line are refused unless `declared` names that path: a
