@@ -1,0 +1,180 @@
+// EP-autopilot-run-S08 T12 (R29, R35): the runner calls `runCommit`, `buildStart`, `buildStep` and `buildTrust`
+// in process, with `quiet`. Quiet prints nothing and sets no exit code, but skips no check: a refusal still
+// refuses, with its reason in the answer (runCommit) or as the thrown error (the Build records).
+//
+// The first half pins what the CLI prints and exits with today, through the real `yad` command, so the quiet
+// path cannot change it: these tests were written and passing before the quiet code was added.
+import '../fixtures/git-quiet.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const YAD = path.join(ROOT, 'bin/yad.mjs');
+const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
+  !/^GIT_(AUTHOR|COMMITTER)_/.test(k) && !/^(CI|GITLAB_CI|GITHUB_ACTIONS|SDLC_BASE|SDLC_HUB_CONFIG|SDLC_PRODUCT_CONFIG|YAD_HOOK_DISABLE|NO_COLOR)$/.test(k) && !/^(CI_|GITHUB_)/.test(k)));
+ENV.GIT_CONFIG_GLOBAL = '/dev/null';
+const git = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe', env: ENV }).toString().trim();
+
+// The CLI's stdout, stderr and exit status, each on its own, with the temp folder, commit ids and trust-run
+// uids made stable.
+function yad(cwd, W, ...args) {
+  const r = spawnSync(process.execPath, [YAD, ...args], { cwd, env: { ...ENV, PWD: cwd, YAD_NO_REPORT: '1', YAD_NO_UPDATE_CHECK: '1' }, encoding: 'utf8' });
+  const norm = (s) => s.split(W).join('<W>').replace(/\b[0-9a-f]{40}\b/g, '<sha>').replace(/\b[0-9a-f]{8}\b/g, '<uid>')
+    .replace(/"version": "[^"]+"/, '"version": "<v>"').replace(/\b\d{4}-\d{2}-\d{2}\b/g, '<date>');
+  return { status: r.status, stdout: norm(r.stdout), stderr: norm(r.stderr) };
+}
+
+function write(dir, files) {
+  for (const [rel, content] of Object.entries(files)) {
+    const p = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, content);
+  }
+}
+function initRepo(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.name', 'alice');
+  git(dir, 'config', 'user.email', 'alice@corp.io');
+  git(dir, 'config', 'commit.gpgsign', 'false');
+}
+const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'yad-quiet-')));
+
+// A code repo with one commit, for `yad commit`.
+function codeRepo() {
+  const W = tmp();
+  const R = path.join(W, 'repo');
+  initRepo(R);
+  write(R, { 'a.txt': 'a\n' });
+  git(R, 'add', '-A');
+  git(R, 'commit', '-q', '-m', 'chore: seed');
+  return { W, R };
+}
+
+// A Product with one epic whose stories review passed and one story on api, and the api repo beside it with a
+// Spec Kit folder (so the spec step pins `.specify/feature.json`).
+function workspace() {
+  const W = tmp();
+  fs.writeFileSync(path.join(W, '.yad-workspace.json'), JSON.stringify({ version: 1, product: 'product' }));
+  const P = path.join(W, 'product');
+  const dir = path.join(P, 'epics/EP-l');
+  const st = (id, type, status) => ({ id, type, artifact: id.startsWith('stories') ? 'stories/' : 'epic.md', status, risk_tags: [] });
+  write(P, {
+    '.sdlc/product.json': JSON.stringify({ name: 'p' }),
+    '.sdlc/repos.json': JSON.stringify({ repos: [{ name: 'api', path: '../api' }] }),
+    'epics/EP-l/epic.md': '---\nid: EP-l\ntype: chore\nstatus: approved\n---\n# EP-l\n',
+    'epics/EP-l/.sdlc/state.json': JSON.stringify({
+      epicId: 'EP-l', profile: 'chore', currentStep: 'ready-for-build',
+      steps: [st('epic', 'author', 'done'), st('epic-review', 'review+approve', 'done'), st('stories', 'author', 'done'), st('stories-review', 'review+approve', 'done')],
+    }),
+    'epics/EP-l/.sdlc/approvals.json': '[]',
+    'epics/EP-l/.sdlc/comments.json': '[]',
+    'epics/EP-l/stories/EP-l-S01.md': '---\nid: EP-l-S01\nepic: EP-l\nstatus: approved\nrepos: [api]\n---\n# S01\n',
+  });
+  initRepo(P);
+  git(P, 'add', '-A');
+  git(P, 'commit', '-q', '-m', 'chore: seed');
+  const api = path.join(W, 'api');
+  initRepo(api);
+  write(api, { 'a.txt': 'a\n', '.specify/feature.json': '{"feature_directory":"specs/other"}\n' });
+  git(api, 'add', '-A');
+  git(api, 'commit', '-q', '-m', 'chore: seed');
+  return { W, P, dir, api, lane: path.join(dir, '.sdlc/build-state/EP-l-S01.json'), feature: path.join(api, '.specify/feature.json') };
+}
+
+const NO_TRAILER = '  ! no Task trailer (none given and branch has no -S0N-T0N) — spec-link gate will fail on a code repo\n';
+
+test('S08 T12: yad commit prints and exits as before on its main paths', () => {
+  const { W, R } = codeRepo();
+  try {
+    // Nothing staged.
+    assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'x'),
+      { status: 1, stdout: '\nyad commit\n  ✗ nothing staged — `git add` your atomic change first\n', stderr: '' });
+    // A bad task id.
+    write(R, { 'b.txt': 'b\n' });
+    git(R, 'add', '-A');
+    assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'add b', '--task', 'EP-x-S01'),
+      { status: 1, stdout: '\nyad commit\n  ✗ invalid --task "EP-x-S01" (expected EP-<slug>-S<n>-T<NN> with a lowercase slug, e.g. EP-x-S01-T02) — the spec-link CI gate would reject it\n', stderr: '' });
+    // A subject ending with a period, with no task: the warning, then the refusal.
+    assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'add b.'),
+      { status: 1, stdout: `\nyad commit\n${NO_TRAILER}  ✗ subject must not end with a period\n`, stderr: '' });
+    // A dry run.
+    assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'add b', '--task', 'EP-x-S01-T01', '--dry-run'),
+      { status: 0, stdout: '\nyad commit\n\nfeat: add b\n\nTask: EP-x-S01-T01\n\n  • dry run — not committed\n', stderr: '' });
+    // It commits.
+    const head = git(R, 'rev-parse', 'HEAD');
+    assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'add b', '--task', 'EP-x-S01-T01'),
+      { status: 0, stdout: '\nyad commit\n  ✓ committed 1 file(s) for EP-x-S01-T01\n', stderr: '' });
+    assert.notEqual(git(R, 'rev-parse', 'HEAD'), head);
+    // The atomic guard.
+    write(R, { 'c1.txt': '1\n', 'c2.txt': '2\n', 'c3.txt': '3\n', 'c4.txt': '4\n' });
+    git(R, 'add', '-A');
+    assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'four', '--task', 'EP-x-S01-T01'),
+      { status: 1, stdout: '\nyad commit\n  ✗ 4 files staged (atomic guard: ≤3). Split the change, or pass --force.\n  • c1.txt\n  • c2.txt\n  • c3.txt\n  • c4.txt\n', stderr: '' });
+    // --manual with nothing the ledger hook refuses.
+    assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'four', '--manual', '--reason', 'why'),
+      { status: 1, stdout: '\nyad commit\n  ✗ --manual: nothing staged here is a file the ledger hook refuses (it guards the CI-owned ledger on a verified Product) — commit without --manual and --reason\n', stderr: '' });
+    // A failing pre-commit hook.
+    write(R, { '.git/hooks/pre-commit': '#!/bin/sh\necho "hook says no" >&2\nexit 1\n' });
+    fs.chmodSync(path.join(R, '.git/hooks/pre-commit'), 0o755);
+    assert.deepEqual(yad(R, W, 'commit', '--type', 'feat', '-m', 'four', '--task', 'EP-x-S01-T01', '--force'),
+      { status: 1, stdout: '\nyad commit\n  ✗ git commit failed — hook says no\n', stderr: '' });
+    // The --json answer of a refusal and of a dry run.
+    const refused = yad(R, W, 'commit', '--type', 'feat', '-m', 'four', '--task', 'EP-x-S01-T01', '--json');
+    assert.equal(refused.status, 1);
+    assert.deepEqual(JSON.parse(refused.stdout), { jsonVersion: 2, version: '<v>', command: 'commit', ok: false,
+      error: '4 files staged (atomic guard: ≤3). Split the change, or pass --force.', code: null, hint: null, warnings: [] });
+    const dry = yad(R, W, 'commit', '--type', 'feat', '-m', 'four', '--task', 'EP-x-S01-T01', '--force', '--dry-run', '--json');
+    assert.equal(dry.status, 0);
+    assert.deepEqual(JSON.parse(dry.stdout), { jsonVersion: 2, version: '<v>', command: 'commit', ok: true,
+      message: 'feat: four\n\nTask: EP-x-S01-T01', task: 'EP-x-S01-T01', files: ['c1.txt', 'c2.txt', 'c3.txt', 'c4.txt'],
+      contractChange: false, manual: false, reason: null, committed: false, dryRun: true, warnings: [] });
+    fs.rmSync(path.join(R, '.git/hooks/pre-commit'));
+    const done = yad(R, W, 'commit', '--type', 'feat', '-m', 'four', '--task', 'EP-x-S01-T01', '--force', '--json');
+    assert.equal(done.status, 0);
+    assert.deepEqual(JSON.parse(done.stdout), { jsonVersion: 2, version: '<v>', command: 'commit', ok: true,
+      message: 'feat: four\n\nTask: EP-x-S01-T01', task: 'EP-x-S01-T01', files: ['c1.txt', 'c2.txt', 'c3.txt', 'c4.txt'],
+      contractChange: false, manual: false, reason: null, committed: true, dryRun: false, commit: '<sha>', warnings: [] });
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
+
+test('S08 T12: yad build start, step and trust print and exit as before on their main paths', () => {
+  const { W, P, feature } = workspace();
+  try {
+    const at = (...a) => yad(P, W, ...a);
+    const failed = (msg, hint) => ({ status: 1, stdout: `\nyad failed [YAD-STATE-009]: ${msg}\n  → ${hint}\n  (see the error codes in https://github.com/abdelrahmannasr/yadflow/blob/main/docs/CLI.md#error-codes, or run \`yad doctor\`)\n`, stderr: '' });
+    const CHECKPOINT = '  → commit with `yad checkpoint --push`\n';
+    assert.deepEqual(at('build', 'start', 'EP-l-S01', '--repo', 'api'),
+      { status: 0, stdout: '  ✓ EP-l-S01 / api lane started at spec on <date>\n  → yad next EP-l shows it; commit with `yad checkpoint --push`\n', stderr: '' });
+    assert.deepEqual(at('build', 'start', 'EP-l-S01', '--repo', 'api'),
+      { status: 0, stdout: '  ✓ EP-l-S01 / api already has a lane — nothing changed\n', stderr: '' });
+    assert.deepEqual(at('build', 'start', 'EP-l-S01', '--repo', 'web'),
+      failed('EP-l-S01 does not declare web, so it has no lane there', 'its repos: api (names are case-sensitive)'));
+    // The spec step pins Spec Kit's folder.
+    assert.deepEqual(at('build', 'step', 'EP-l-S01', '--repo', 'api', 'spec', 'in_progress'),
+      { status: 0, stdout: `  ✓ EP-l-S01 / api: spec is in_progress\n${CHECKPOINT}  ✓ Spec Kit's feature folder in api is now specs/EP-l-S01\n  → when /speckit.specify runs, give it \`SPECIFY_FEATURE_DIRECTORY=specs/EP-l-S01\` — it makes a numbered folder of its own without it\n`, stderr: '' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(feature, 'utf8')), { feature_directory: 'specs/EP-l-S01' });
+    assert.deepEqual(at('build', 'step', 'EP-l-S01', '--repo', 'api', 'spec', 'done', '--via', 'auto'),
+      failed('--via auto needs --run <uid>, the trust run that advanced the step', 'yad build trust EP-l-S01 --repo api spec --verdict … prints it'));
+    assert.deepEqual(at('build', 'trust', 'EP-l-S01', '--repo', 'api', 'spec', '--verdict', 'approved-unchanged', '--ran-by', 'machine'),
+      { status: 0, stdout: `  ✓ trust run <uid> recorded: EP-l-S01 / api / spec — approved-unchanged\n  • close the step with it: yad build step EP-l-S01 --repo api spec done --run <uid>\n${CHECKPOINT}`, stderr: '' });
+    assert.deepEqual(at('build', 'trust', 'EP-l-S01', '--repo', 'api', 'spec'),
+      failed('--verdict is required', 'one of: approved-unchanged, approved-with-edits, rejected'));
+    assert.deepEqual(at('build', 'step', 'EP-l-S01', '--repo', 'api', 'spec', 'done', '--via', 'agent'),
+      { status: 0, stdout: `  ✓ EP-l-S01 / api: spec is done\n  • next: tasks\n${CHECKPOINT}`, stderr: '' });
+    assert.deepEqual(at('build', 'step', 'EP-l-S01', '--repo', 'api', 'spec', 'done', '--via', 'agent'),
+      { status: 0, stdout: '  ✓ spec is already done in EP-l-S01 / api — nothing changed\n  • to correct how it closed: yad build amend EP-l-S01 --repo api spec --via auto|agent|human --reason "<why>"\n', stderr: '' });
+    // Under --json the answer is on stdout, the prose on stderr.
+    const j = at('build', 'step', 'EP-l-S01', '--repo', 'api', 'tasks', 'in_progress', '--json');
+    assert.equal(j.status, 0);
+    assert.equal(j.stderr, `  ✓ EP-l-S01 / api: tasks is in_progress\n${CHECKPOINT}  ✓ Spec Kit's feature folder in api is already specs/EP-l-S01\n`);
+    assert.deepEqual(JSON.parse(j.stdout), { jsonVersion: 2, version: '<v>', command: 'build step', ok: true, story: 'EP-l-S01', repo: 'api',
+      step: 'tasks', status: 'in_progress', currentStep: 'tasks', changed: true,
+      specKit: { file: 'api/.specify/feature.json', featureDirectory: 'specs/EP-l-S01', changed: false }, warnings: [] });
+  } finally { fs.rmSync(W, { recursive: true, force: true }); }
+});
