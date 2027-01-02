@@ -27,7 +27,11 @@ function yad(cwd, W, ...args) {
   const r = spawnSync(process.execPath, [YAD, ...args], { cwd, env: { ...ENV, PWD: cwd, YAD_NO_REPORT: '1', YAD_NO_UPDATE_NOTIFIER: '1' }, encoding: 'utf8' });
   const norm = (s) => s.split(W).join('<W>').replace(/\b[0-9a-f]{40}\b/g, '<sha>').replace(/\b[0-9a-f]{8}\b/g, '<uid>')
     .replace(/"version": "[^"]+"/, '"version": "<v>"').replace(/\b\d{4}-\d{2}-\d{2}\b/g, '<date>');
-  return { status: r.status, stdout: norm(r.stdout), stderr: norm(r.stderr) };
+  // On Node 18 or 20, bin/yad.mjs warns on stderr that the Node line is end of life (E161). It is not the output
+  // pinned here, and it has no switch, so that one line is left out.
+  // eslint-disable-next-line no-control-regex
+  const eol = (t) => t.split('\n').filter((l) => !/^(\x1b\[[0-9;]*m)?! Node \S+ is end of life\b/.test(l)).join('\n');
+  return { status: r.status, stdout: norm(r.stdout), stderr: norm(eol(r.stderr)) };
 }
 
 // Through the cli/lib.mjs helpers only: cli/test.mjs scans every .mjs under cli/ not named test* for plain fs
