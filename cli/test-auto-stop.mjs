@@ -173,7 +173,7 @@ test('classic is unchanged: killSwitchOn ignores the stop file, and no classic m
   walk('bin');
   for (const f of files) {
     // The session launcher's test parts are tests, though their own names do not start with `test`.
-    if (allowed.has(f) || f.startsWith('cli/auto/') || f.startsWith('cli/test-auto-session/')) continue;
+    if (allowed.has(f) || f.startsWith('cli/auto/') || f.startsWith('cli/test-auto-session/') || f.startsWith('cli/test-auto-run/')) continue;
     const text = fs.readFileSync(path.join(repo, f), 'utf8');
     assert.doesNotMatch(text, /yad-autopilot-stop|\bautopilotStopped\b|\bstopState\b|\bstopFilePath\b/, f);
   }
