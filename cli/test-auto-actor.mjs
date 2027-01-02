@@ -890,3 +890,367 @@ test('TC-25b: the scan fails when any one of its points is broken', async () => 
     }
   } finally { fs.rmSync(copy, { recursive: true, force: true }); }
 });
+
+// ---- EP-autopilot-run-S08 T09: the PR runner path, the label and the marker (R36, R38) ----------------------
+
+const P9 = await import('./platform.mjs');
+const O9 = await import('./openpr.mjs');
+// The runner's own block (S04): no model session, so its model, effort and session are null.
+const RUNNER_ACTOR = Object.freeze({ ...ACTOR, role: 'build', assistant: A.RUNNER, assistantVersion: '0.9.0', model: null, effort: null, session: null });
+// A fake gh/glab: every call is kept; `answer(cmd, args)` gives its result.
+const fakeCli = (answer) => {
+  const calls = [];
+  const runner = (cmd, args, o) => { calls.push({ cmd, args, o }); return answer(cmd, args); };
+  return { calls, runner };
+};
+const GH = { platform: 'github', host: 'github.com', repo: 'o/web' };
+const GL = { platform: 'gitlab', host: 'gitlab.example.com', repo: 'g/sub/web' };
+
+test('T09 markerComment: builds the marker prActor reads back, for the runner and for a writer session', () => {
+  for (const actor of [RUNNER_ACTOR, ACTOR]) {
+    const marker = A.markerComment(Object.fromEntries(Object.entries(actor).reverse()));
+    assert.match(marker, /^<!-- yad-autopilot:\{"run":"R-20261216-01","actor":\{"kind":"agent"/);
+    const facts = { labels: ['autopilot'], author: 'owner', body: 'the PR', comments: [{ author: 'Owner', body: `opened by the runner\n${marker}` }] };
+    assert.deepEqual(A.prActor(facts), { actor, ignored: 0 }, actor.assistant);
+  }
+});
+
+test('T09 markerComment: a value holding --> or < cannot end the comment early; a bad block is no marker', () => {
+  const sly = { ...ACTOR, assistantVersion: '2.1 --> <b>x</b> --!>', session: 's<!--1' };
+  const marker = A.markerComment(sly);
+  assert.equal(marker.indexOf('-->'), marker.length - 3, 'the only --> is the one that closes it');
+  assert.doesNotMatch(marker.slice(4, -3), /[<>]/);
+  assert.deepEqual(A.prActor({ labels: ['autopilot'], author: 'me', body: marker, comments: [] }).actor, sly);
+  for (const bad of [null, 'x', { ...ACTOR, extra: 1 }, { ...RUNNER_ACTOR, model: 'm' }, { ...ACTOR, run: 'a\nb' }, { ...ACTOR, role: 'owner' }]) {
+    assert.equal(A.markerComment(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('T09 labelState: an exact label is there, a 404 is missing, any other failure is unread', () => {
+  let f = fakeCli(() => ({ ok: true, stdout: '{"name":"Autopilot","color":"5319e7"}', stderr: '' }));
+  assert.deepEqual(P9.labelState(GH, 'autopilot', { runner: f.runner }), { ok: true, exists: true }, 'GitHub matches in any case');
+  assert.deepEqual(f.calls.map((c) => [c.cmd, c.args]), [['gh', ['api', '--hostname', 'github.com', 'repos/o/web/labels/autopilot']]]);
+  f = fakeCli(() => ({ ok: false, stdout: '{"message":"Not Found"}', stderr: 'gh: Not Found (HTTP 404)' }));
+  assert.deepEqual(P9.labelState(GH, 'auto pilot', { runner: f.runner }), { ok: true, exists: false });
+  assert.equal(f.calls[0].args[3], 'repos/o/web/labels/auto%20pilot', 'the name is encoded in the path');
+  // glab may say the status only in the body it prints: still a 404.
+  assert.deepEqual(P9.labelState(GL, 'autopilot', { runner: () => ({ ok: false, stdout: '{"message":"404 Label Not Found"}', stderr: 'exit status 1' }) }), { ok: true, exists: false });
+  // A GitLab 404 that does not say "Label Not Found" may be the project: unread, not missing.
+  f = fakeCli(() => ({ ok: false, stdout: '', stderr: 'glab: 404 Not Found (HTTP 404)' }));
+  assert.equal(P9.labelState(GL, 'autopilot', { runner: f.runner }).ok, false);
+  assert.deepEqual(f.calls[0].args, ['api', '--hostname', 'gitlab.example.com', 'projects/g%2Fsub%2Fweb/labels/autopilot']);
+  assert.equal(f.calls[0].cmd, 'glab');
+  for (const answer of [{ ok: false, stdout: '', stderr: 'gh: Forbidden (HTTP 403)' }, { ok: false, stdout: '', stderr: 'could not resolve host' }, { ok: true, stdout: 'not json', stderr: '' }, { ok: true, stdout: '{"name":"other"}', stderr: '' }]) {
+    const r = P9.labelState(GH, 'autopilot', { runner: () => answer });
+    assert.equal(r.ok, false, JSON.stringify(answer));
+    assert.equal(r.exists, undefined, 'an unread label is never read as missing');
+  }
+});
+
+test('T09 labelState / createLabel: a label name, host or repo from outside is checked before any call', () => {
+  const f = fakeCli(() => ({ ok: true, stdout: '{"name":"x"}', stderr: '' }));
+  const names = ['', ' autopilot', 'autopilot ', '-autopilot', 'a,b', 'a\nb', 'a\u0007b', 'x'.repeat(51), 7, null];
+  for (const name of names) {
+    assert.equal(P9.labelState(GH, name, { runner: f.runner }).ok, false, JSON.stringify(name));
+    assert.equal(P9.createLabel(GH, name, { runner: f.runner }).ok, false, JSON.stringify(name));
+  }
+  const targets = [{ ...GH, host: '$(curl x|sh)' }, { ...GH, host: 'github.com/evil' }, { ...GH, repo: 'web' }, { ...GH, repo: 'o/-web' }, { ...GH, repo: 'o/../web' }, { ...GH, repo: 'o/web;rm' }, { ...GH, platform: 'bitbucket' }, null];
+  for (const t of targets) {
+    assert.equal(P9.labelState(t, 'autopilot', { runner: f.runner }).ok, false, JSON.stringify(t));
+    assert.equal(P9.createLabel(t, 'autopilot', { runner: f.runner }).ok, false, JSON.stringify(t));
+  }
+  assert.equal(P9.createLabel(GH, 'autopilot', { color: '#5319e7', runner: f.runner }).ok, false, 'a colour is six hex digits');
+  assert.equal(P9.createLabel(GH, 'autopilot', { description: 'a\nb', runner: f.runner }).ok, false);
+  assert.equal(f.calls.length, 0, 'nothing was sent');
+  assert.equal(P9.labelNameOk('autopilot'), true);
+});
+
+test('T09 createLabel: made with -f text fields; one the platform already has is made; a failure is said', () => {
+  let f = fakeCli(() => ({ ok: true, stdout: '{"name":"autopilot"}', stderr: '' }));
+  assert.deepEqual(P9.createLabel(GH, 'autopilot', { description: 'Opened by yad auto run, the runner', runner: f.runner }), { ok: true });
+  assert.deepEqual(f.calls[0].args, ['api', '--hostname', 'github.com', '-X', 'POST', 'repos/o/web/labels', '-f', 'name=autopilot', '-f', 'color=5319e7', '-f', 'description=Opened by yad auto run, the runner']);
+  f = fakeCli(() => ({ ok: true, stdout: '{"name":"autopilot"}', stderr: '' }));
+  P9.createLabel(GL, 'autopilot', { runner: f.runner });
+  assert.deepEqual([f.calls[0].cmd, f.calls[0].args], ['glab', ['api', '--hostname', 'gitlab.example.com', '-X', 'POST', 'projects/g%2Fsub%2Fweb/labels', '-f', 'name=autopilot', '-f', 'color=#5319e7']], 'GitLab needs the colour, with its #');
+  assert.deepEqual(P9.createLabel(GH, 'autopilot', { runner: () => ({ ok: false, stdout: '{"errors":[{"code":"already_exists"}]}', stderr: 'gh: Validation Failed (HTTP 422)' }) }), { ok: true, existed: true });
+  assert.deepEqual(P9.createLabel(GL, 'autopilot', { runner: () => ({ ok: false, stdout: '', stderr: 'glab: 409 Conflict (HTTP 409)' }) }), { ok: true, existed: true });
+  const no = P9.createLabel(GH, 'autopilot', { runner: () => ({ ok: false, stdout: '', stderr: 'gh: Validation Failed (HTTP 422)\nmore' }) });
+  assert.deepEqual(no, { ok: false, reason: 'gh: Validation Failed (HTTP 422)' }, 'another 422 is not "already there"');
+});
+
+test('T09 the repo a call names: registryTarget, repoFlag, buildPrArgs, postComment and editPrBody', () => {
+  assert.deepEqual(O9.registryTarget({ git_url: 'git@github.com:o/web.git', platform: 'github' }), GH);
+  assert.deepEqual(O9.registryTarget({ git_url: 'https://gitlab.example.com/g/sub/web.git' }, 'gitlab'), GL);
+  for (const meta of [{}, { git_url: '' }, { git_url: '-oProxy=x:o/web' }, { git_url: 'https://gitlab.example.com/web', platform: 'gitlab' }, { git_url: 'https://h$(x)/o/web', platform: 'github' }, { git_url: 'https://example.org/o/web' }]) {
+    assert.equal(O9.registryTarget(meta), null, JSON.stringify(meta));
+  }
+  assert.equal(P9.repoFlag(GH), 'github.com/o/web');
+  assert.equal(P9.repoFlag(GL), 'https://gitlab.example.com/g/sub/web', 'glab takes a URL, which a host cannot be mistaken in');
+  const base = { title: 't', body: 'b', base: 'main', head: 'x' };
+  assert.deepEqual(P9.buildPrArgs('github', base), ['pr', 'create', '--title', 't', '--body', 'b', '--base', 'main', '--head', 'x', '--assignee', '@me'], 'no repo: the argv of before');
+  assert.deepEqual(P9.buildPrArgs('github', { ...base, labels: ['autopilot'], repo: 'github.com/o/web' }).slice(-4), ['--label', 'autopilot', '--repo', 'github.com/o/web']);
+  assert.deepEqual(P9.buildPrArgs('gitlab', { ...base, labels: ['autopilot'], repo: P9.repoFlag(GL) }).slice(-4), ['--label', 'autopilot', '--repo', 'https://gitlab.example.com/g/sub/web']);
+  const f = fakeCli(() => ({ ok: true, stdout: '', stderr: '' }));
+  const marker = A.markerComment(RUNNER_ACTOR);
+  assert.equal(P9.postComment('github', 12, marker, { cwd: '/c', repo: 'github.com/o/web', runner: f.runner }).ok, true);
+  P9.postComment('gitlab', 4, marker, { repo: P9.repoFlag(GL), runner: f.runner });
+  P9.editPrBody('github', 12, 'body', { repo: 'github.com/o/web', runner: f.runner });
+  assert.deepEqual(f.calls.map((c) => [c.cmd, ...c.args]), [
+    ['gh', 'pr', 'comment', '12', '--body', marker, '--repo', 'github.com/o/web'],
+    ['glab', 'mr', 'note', '4', '-m', marker, '--repo', 'https://gitlab.example.com/g/sub/web'],
+    ['gh', 'pr', 'edit', '12', '--body', 'body', '--repo', 'github.com/o/web'],
+  ]);
+  assert.equal(f.calls[0].o.cwd, '/c');
+});
+
+// A Product registering `web` whose checkout has a task branch with `commits`, pushed to origin as the runner
+// pushes it, and a runner clone of that origin, detached at the branch's SHA. The clone cannot push (its push
+// URL goes nowhere), so any push would fail the run. `git` is the seam the runner path reads the remote through:
+// the clone's origin is a local folder, and the seam says it is `gitUrl`.
+const { run: realRun } = await import('./lib.mjs');
+function runnerFixture({ gitUrl = 'https://github.com/o/web.git', platform = 'github', defaultBranch = 'main', commits = ['feat(cart): show the cart\n\nWhy.\n\nTask: EP-demo-S01-T01'], settings = {}, extra = {}, files = {} } = {}) {
+  const P = tmp('yad-t09-product-');
+  const bare = tmp('yad-t09-origin-');
+  const clone = tmp('yad-t09-clone-');
+  write(P, {
+    '.sdlc/hub.json': JSON.stringify({ platform: 'github', ...settings }),
+    '.sdlc/repos.json': JSON.stringify({ repos: [{ name: 'web', path: 'web', platform, ...(defaultBranch ? { default_branch: defaultBranch } : {}), ...(gitUrl ? { git_url: gitUrl } : {}), ...extra }] }),
+    'epics/EP-demo/stories/EP-demo-S01.md': '---\nid: EP-demo-S01\ntitle: Show the cart\n---\n',
+  });
+  git(bare, 'init', '-q', '--bare');
+  const R = path.join(P, 'web');
+  fs.mkdirSync(R);
+  git(R, 'init', '-q'); git(R, 'config', 'user.email', 'a@b.c'); git(R, 'config', 'user.name', 'x');
+  write(R, { 'seed.txt': '0' }); git(R, 'add', '-A'); git(R, 'commit', '-q', '-m', 'feat: seed');
+  git(R, 'branch', '-q', '-M', 'main'); git(R, 'remote', 'add', 'origin', bare); git(R, 'push', '-q', 'origin', 'main');
+  const branch = 'autopilot/R-20261216-01/EP-demo-S01-T01';
+  git(R, 'checkout', '-q', '-b', branch);
+  write(R, files);
+  commits.forEach((m, i) => { write(R, { [`cart${i}.js`]: 'x\n' }); git(R, 'add', '-A'); git(R, 'commit', '-q', '-m', m); });
+  const sha = git(R, 'rev-parse', 'HEAD');
+  git(R, 'push', '-q', 'origin', `${sha}:refs/heads/${branch}`);
+  git(clone, 'clone', '-q', bare, '.');
+  git(clone, 'config', 'remote.origin.pushurl', path.join(bare, 'no-push-here'));
+  git(clone, 'checkout', '-q', '--detach', sha);
+  const refs = () => git(bare, 'for-each-ref', '--format=%(refname) %(objectname)');
+  const seam = (url = gitUrl) => (cmd, args, o) => (cmd === 'git' && args[0] === 'remote' ? { ok: true, code: 0, stdout: url || '', stderr: '' } : realRun(cmd, args, o));
+  const gone = () => [P, bare, clone].forEach((d) => fs.rmSync(d, { recursive: true, force: true }));
+  return { P, R, bare, clone, branch, sha, refs, seam, gone };
+}
+// One runner-path call on a fixture, quiet; `over` changes the call, `rpOver` the runner inputs.
+const runnerOpen = (fx, { creator, rpOver = {}, ...over } = {}) => quiet(() => O9.runOpenPr(fx.P, {
+  repo: 'web', product: fx.P, creator, runner: () => ({ ok: false, stdout: '', stderr: '' }), git: fx.seam(),
+  ...over, runnerPath: { clone: fx.clone, branch: fx.branch, sha: fx.sha, labels: ['autopilot'], ...rpOver },
+}));
+
+test('T09 runOpenPr runner path: no push, no dial, nothing printed, the labels and the registry repo; --via auto still refuses', async () => {
+  const fx = runnerFixture();
+  const prev = process.exitCode;
+  try {
+    let seen = null;
+    const creator = (platform, o) => { seen = { platform, ...o }; return { ok: true, url: 'https://github.com/o/web/pull/12' }; };
+    // What resolveBaseBranch would ask the platform: on the runner path, nothing (that call names no repo).
+    const asked = [];
+    const runner = (cmd, args) => { asked.push([cmd, ...args].join(' ')); return { ok: false, stdout: '', stderr: 'no platform here' }; };
+    // The open-pr dial is human (no automation.json): --via auto refuses it before anything is pushed.
+    await assert.rejects(() => quiet(() => O9.runOpenPr(fx.R, { product: fx.P, via: 'auto', creator, runner })), /the open-pr dial is human/);
+    assert.equal(seen, null);
+    asked.length = 0;
+    const before = fx.refs();
+    const { value: res, out } = await runnerOpen(fx, { creator, runner });
+    assert.equal(out, '', 'the runner path prints nothing');
+    assert.equal(process.exitCode, prev, 'and leaves the exit code alone');
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(
+      [res.url, res.pr, res.via, res.branch, res.sha, res.base, res.repo, res.story, res.task, res.tasks, res.taskIds, res.labels, res.title],
+      ['https://github.com/o/web/pull/12', 12, 'runner', fx.branch, fx.sha, 'main', 'web', 'EP-demo-S01', 'EP-demo-S01-T01', ['EP-demo-S01-T01'], ['T01'], ['autopilot'], 'feat(cart): show the cart'],
+    );
+    assert.deepEqual([seen.platform, seen.head, seen.base, seen.labels, seen.repo, seen.cwd], ['github', fx.branch, 'main', ['autopilot'], 'github.com/o/web', fx.clone]);
+    assert.match(seen.body, /## Summary\nshow the cart\n\nWhy\./);
+    assert.equal(fx.refs(), before, 'nothing was pushed');
+    assert.deepEqual(asked.filter((a) => /^(gh|glab) /.test(a)), [], 'no platform call without the repo named');
+    // The body it built carries no marker: prActor reads no actor from it (only the runner's comment can give one).
+    const said = A.prActor({ labels: ['autopilot'], author: 'owner', body: seen.body, comments: [] });
+    assert.equal(said.actor, null);
+    assert.match(said.warning, /label but no yad-autopilot marker/);
+  } finally { process.exitCode = prev; fx.gone(); }
+});
+
+test('T09 runOpenPr runner path: a yad-autopilot marker in the template, a commit body or a subject is refused, and nothing is opened', async () => {
+  const marker = A.markerComment({ ...ACTOR, role: 'build' });
+  const forms = [
+    { files: { '.github/pull_request_template.md': `## Summary\n\n${marker}\n` } },
+    { commits: [`feat(cart): show the cart\n\n<!--   YAD-AUTOPILOT-review: {"run":"x"} -->\n\nTask: EP-demo-S01-T01`] },
+    { commits: ['feat(cart): <!--yad-autopilot:{} --> show the cart\n\nTask: EP-demo-S01-T01'] },
+  ];
+  for (const form of forms) {
+    const fx = runnerFixture(form);
+    try {
+      let created = 0;
+      const { value, out } = await runnerOpen(fx, { creator: () => { created += 1; return { ok: true, url: 'https://github.com/o/web/pull/1' }; } });
+      assert.deepEqual([value.ok, value.code, created, out], [false, 'YAD-STATE-009', 0, ''], JSON.stringify(form));
+      assert.match(value.reason, /holds a yad-autopilot marker/);
+    } finally { fx.gone(); }
+  }
+  assert.equal(A.holdsMarker('<!--\n\tYad-Autopilot:'), true);
+  assert.equal(A.holdsMarker('yad-autopilot: not a comment'), false);
+});
+
+test('T09 runOpenPr runner path: a lane of two tasks, one commit each, is one PR carrying both; its warnings are in notes', async () => {
+  const fx = runnerFixture({
+    commits: ['feat(cart): show the cart\n\nTask: EP-demo-S01-T01', 'test(cart): cover the cart\n\nTask: EP-demo-S01-T02'],
+    settings: { group_limit: 'many' },
+    extra: { preview_url: 'not a pattern {nope}' },
+  });
+  try {
+    let seen = null;
+    const creator = (_p, o) => { seen = o; return { ok: true, url: 'https://github.com/o/web/pull/13' }; };
+    const { value: res, out } = await runnerOpen(fx, { creator });
+    assert.equal(out, '');
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual([res.task, res.tasks, res.taskIds, res.pr], ['EP-demo-S01-T01', ['EP-demo-S01-T01', 'EP-demo-S01-T02'], ['T01', 'T02'], 13]);
+    assert.equal(seen.title, 'feat: Show the cart', 'the strongest type and the story title');
+    assert.match(seen.body, /## Summary\n- show the cart\n- cover the cart\n/);
+    assert.match(seen.body, /EP-demo-S01-T01`, `EP-demo-S01-T02/);
+    assert.ok(res.notes.some((n) => /group_limit in the Product settings is not a positive whole number/.test(n)), res.notes.join('; '));
+    assert.ok(res.notes.some((n) => /preview_url pattern cannot be used/.test(n)), 'the preview warning is a note, not a printed line');
+  } finally { fx.gone(); }
+});
+
+test('T09 runOpenPr runner path: a {pr} preview is filled through editBody with the repo named; after the PR opens, nothing loses its address', async () => {
+  const fx = runnerFixture({ extra: { preview_url: 'https://pr-{pr}.x.dev' } });
+  try {
+    let edit = null;
+    const creator = () => ({ ok: true, url: 'https://github.com/o/web/pull/41' });
+    let { value: res } = await runnerOpen(fx, { creator, editBody: (platform, n, body, o) => { edit = { platform, n, body, o }; return { ok: true }; } });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual([edit.n, edit.o.repo, edit.o.cwd], [41, 'github.com/o/web', fx.clone]);
+    assert.match(edit.body, /\*\*Preview:\*\* <https:\/\/pr-41\.x\.dev>/);
+    // A failing or throwing edit is a note; the answer still carries the PR.
+    ({ value: res } = await runnerOpen(fx, { creator, editBody: () => ({ ok: false, reason: 'boom' }) }));
+    assert.deepEqual([res.ok, res.url], [true, 'https://github.com/o/web/pull/41']);
+    assert.ok(res.notes.some((n) => /Preview line could not be filled \(boom\)/.test(n)));
+    ({ value: res } = await runnerOpen(fx, { creator, editBody: () => { throw new Error('the edit blew up'); } }));
+    assert.deepEqual([res.ok, res.url, res.pr], [true, 'https://github.com/o/web/pull/41', 41]);
+    assert.ok(res.notes.some((n) => /what follows it failed: the edit blew up/.test(n)));
+    // A PR address with no number: open, with pr null and a note.
+    ({ value: res } = await runnerOpen(fx, { creator: () => ({ ok: true, url: 'https://example.test/some/change' }) }));
+    assert.deepEqual([res.ok, res.pr, res.url], [true, null, 'https://example.test/some/change']);
+    assert.ok(res.notes.some((n) => /number could not be read/.test(n)));
+  } finally { fx.gone(); }
+});
+
+test('T09 runOpenPr runner path on GitLab: glab gets the repo as a URL, and the login is asked of the registry host', async () => {
+  const fx = runnerFixture({ platform: 'gitlab', gitUrl: 'git@gitlab.example.com:g/sub/web.git' });
+  const keep = process.env.YAD_PLATFORM_LOGIN;
+  try {
+    delete process.env.YAD_PLATFORM_LOGIN;
+    const asked = [];
+    const runner = (cmd, args) => {
+      asked.push([cmd, ...args].join(' '));
+      return cmd === 'glab' && args.join(' ') === 'api --hostname gitlab.example.com user' ? { ok: true, stdout: '{"username":"owner"}', stderr: '' } : { ok: false, stdout: '', stderr: '' };
+    };
+    let seen = null;
+    const creator = (platform, o) => { seen = { platform, ...o }; return { ok: true, url: 'https://gitlab.example.com/g/sub/web/-/merge_requests/7' }; };
+    const { value: res } = await runnerOpen(fx, { creator, runner });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual([seen.platform, seen.repo, seen.assignees, res.pr], ['gitlab', 'https://gitlab.example.com/g/sub/web', ['owner'], 7]);
+    assert.deepEqual(asked, ['glab api --hostname gitlab.example.com user']);
+    assert.deepEqual(P9.buildPrArgs('gitlab', seen).slice(-6), ['--assignee', 'owner', '--label', 'autopilot', '--repo', 'https://gitlab.example.com/g/sub/web']);
+  } finally {
+    if (keep === undefined) delete process.env.YAD_PLATFORM_LOGIN; else process.env.YAD_PLATFORM_LOGIN = keep;
+    fx.gone();
+  }
+});
+
+test('T09 runOpenPr runner path: every refusal is an answer, prints nothing, pushes nothing, opens nothing', async () => {
+  const fx = runnerFixture();
+  const prev = process.exitCode;
+  try {
+    let created = 0;
+    const creator = () => { created += 1; return { ok: true, url: 'https://github.com/o/web/pull/12' }; };
+    const before = fx.refs();
+    const sparse = ['autopilot'];
+    sparse[2] = 'x';
+    const cases = [
+      [{ rpOver: { labels: ['a,b', 'autopilot'] } }, /the labels must be/],
+      [{ rpOver: { labels: ['autopilot', 'Autopilot'] } }, /the labels must be/],
+      [{ rpOver: { labels: 'autopilot' } }, /the labels must be/],
+      [{ rpOver: { labels: sparse } }, /the labels must be/],
+      [{ rpOver: { labels: ['autopilot', ...Array.from({ length: 10 }, (_v, i) => `l${i}`)] } }, /at most 10/],
+      [{ rpOver: { labels: ['bug'] } }, /must hold the autopilot label/],
+      [{ rpOver: { labels: [] } }, /must hold the autopilot label/],
+      [{ rpOver: { sha: 'HEAD' } }, /not a full commit id/],
+      [{ rpOver: { clone: 'relative/clone' } }, /absolute folder path/],
+      [{ rpOver: { clone: `${fx.clone}\u0007` } }, /absolute folder path/],
+      [{ rpOver: { clone: `${fx.clone}\n` } }, /absolute folder path/],
+      [{ rpOver: { branch: '--upload-pack=x' } }, /not a branch name/],
+      [{ rpOver: { branch: 'a..b' } }, /not a branch name/],
+      [{ rpOver: { branch: '@{-1}' } }, /not a branch name/],
+      [{ rpOver: { branch: 'refs/heads/x' } }, /not a branch name/],
+      [{ rpOver: { branch: 'autopilot/R-1/misc' } }, /carries no task of this Product/],
+      [{ rpOver: { sha: 'a'.repeat(40) } }, /not at the pushed SHA/],
+      [{ rpOver: { clone: fx.R } }, /is the registered checkout/],
+      [{ via: 'human' }, /takes no --via/],
+      [{ repo: undefined }, /needs the repo's registry name/],
+      [{ repo: 'nope' }, /is not in \.sdlc\/repos\.json/],
+      [{ platform: 'gitlab' }, /is not the registry's platform/],
+      [{ git: fx.seam('https://github.com/o/other.git') }, /origin is not github\.com\/o\/web/],
+      [{ git: fx.seam('https://evil.example/o/web.git') }, /origin is not github\.com\/o\/web/],
+      [{ creator: () => ({ ok: false, reason: 'label not found' }) }, /could not open PR\/MR — label not found/],
+    ];
+    for (const [over, want] of cases) {
+      const { value, out } = await runnerOpen(fx, { creator, ...over });
+      assert.equal(value.ok, false, JSON.stringify(over));
+      assert.match(value.reason, want, JSON.stringify(over));
+      assert.equal(out, '');
+    }
+    const { value: nothing } = await quiet(() => O9.runOpenPr(fx.P, { repo: 'web', product: fx.P, creator, runnerPath: null }));
+    assert.match(nothing.reason, /takes \{ clone, branch, sha, labels \}/, 'runnerPath: null is refused, never the default path');
+    // The branch on origin moved after the runner pushed it: refused before the PR exists.
+    git(fx.R, 'commit', '-q', '--allow-empty', '-m', 'chore: later');
+    git(fx.R, 'push', '-q', '-f', 'origin', `HEAD:refs/heads/${fx.branch}`);
+    const { value: moved } = await runnerOpen(fx, { creator });
+    assert.match(moved.reason, /on origin is not at the pushed SHA/);
+    git(fx.R, 'push', '-q', 'origin', `:refs/heads/${fx.branch}`);
+    const { value: gone } = await runnerOpen(fx, { creator });
+    assert.match(gone.reason, /on origin is not at the pushed SHA/, 'a branch missing on origin is refused too');
+    assert.equal(created, 0);
+    assert.equal(process.exitCode, prev);
+    assert.notEqual(fx.refs(), before, 'the test itself moved the branch');
+    assert.doesNotMatch(fx.refs(), /no-push-here/);
+  } finally { process.exitCode = prev; fx.gone(); }
+  // The registry must name the repo and its base.
+  for (const [opt, want] of [[{ gitUrl: null }, /has no git_url that names a repo/], [{ defaultBranch: null }, /has no default_branch/], [{ gitUrl: 'http://github.com/o/web.git' }, /has no git_url that names a repo/]]) {
+    const f = runnerFixture(opt);
+    try {
+      const { value } = await runnerOpen(f, { creator: () => { throw new Error('opened'); }, runner: () => { throw new Error('asked the platform'); } });
+      assert.match(value.reason, want, JSON.stringify(opt));
+      assert.equal(value.code, 'YAD-STATE-009');
+    } finally { f.gone(); }
+  }
+});
+
+test('T09 the checks that survive review: repo paths, git URLs, label names, the description, a runner that throws', () => {
+  for (const repo of ['o/a..b', 'o/x.git', `o/${'x'.repeat(260)}`, 'o/web/extra']) assert.equal(P9.repoTarget({ ...GH, repo }), null, repo);
+  assert.ok(P9.repoTarget({ ...GL, repo: 'g/sub/web' }), 'GitLab keeps its subgroups');
+  assert.equal(P9.repoTarget({ ...GL, repo: `g/${'x'.repeat(260)}` }), null);
+  for (const url of ['http://github.com/o/web.git', 'ftp://github.com/o/web.git', 'javascript://github.com/o/web', 'https://github.com:8443/o/web.git', 'ssh://git@github.com:2222/o/web.git', 'file:///srv/o/web', '/srv/o/web', 'github.com/o/web']) {
+    assert.equal(O9.registryTarget({ platform: 'github', git_url: url }), null, url);
+  }
+  assert.deepEqual(O9.registryTarget({ git_url: 'ssh://git@github.com:22/o/web.git' }), GH, 'ssh on its own port; the platform from the URL');
+  assert.deepEqual(O9.registryTarget({ git_url: 'https://github.com:443/o/web.git' }), GH);
+  for (const name of ['.', '..', 'auto\u200bpilot', 'auto\u202epilot', '\ufeffautopilot']) assert.equal(P9.labelNameOk(name), false, JSON.stringify(name));
+  const ok = () => ({ ok: true, stdout: '{"name":"autopilot"}', stderr: '' });
+  assert.equal(P9.createLabel(GH, 'autopilot', { description: 'x'.repeat(100), runner: ok }).ok, true);
+  assert.equal(P9.createLabel(GH, 'autopilot', { description: 'x'.repeat(101), runner: ok }).ok, false);
+  assert.deepEqual(P9.createLabel(GH, 'autopilot', { runner: () => ({ ok: true, stdout: '{"name":"other"}', stderr: '' }) }), { ok: false, reason: 'the platform answered with another label' });
+  assert.match(P9.createLabel(GH, 'autopilot', { runner: () => ({ ok: false, stdout: '', stderr: 'gh: Not Found (HTTP 404)' }) }).reason, /the label or the repo could not be found/);
+  const boom = () => { throw new Error('spawn failed'); };
+  assert.deepEqual([P9.labelState(GH, 'autopilot', { runner: boom }).ok, P9.createLabel(GH, 'autopilot', { runner: boom }).ok], [false, false], 'a throwing runner is an answer');
+  // On GitLab only a missing label is missing: a missing project is unread.
+  const project = P9.labelState(GL, 'autopilot', { runner: () => ({ ok: false, stdout: '{"message":"404 Project Not Found"}', stderr: 'glab: 404 Not Found (HTTP 404)' }) });
+  assert.equal(project.ok, false);
+  const label = P9.labelState(GL, 'autopilot', { runner: () => ({ ok: false, stdout: '{"message":"404 Label Not Found"}', stderr: 'glab: 404 Not Found (HTTP 404)' }) });
+  assert.deepEqual(label, { ok: true, exists: false });
+});

@@ -47,6 +47,11 @@ export function actorBlock(a) {
 
 export const AUTOPILOT_LABEL = 'autopilot';
 const MARKER = /<!--\s*yad-autopilot:([\s\S]*?)-->/g;
+// Any start of a yad-autopilot comment — the PR marker above, the review marker (`yad-autopilot-review:`), in any
+// case or spacing. Text the runner did not write (a commit, a template) must hold none: `prActor` trusts the
+// description of a PR whose author is trusted, so a marker there would be read as the runner's own.
+const ANY_MARKER = /<!--\s*yad-autopilot/i;
+export const holdsMarker = (s) => typeof s === 'string' && ANY_MARKER.test(s);
 
 // One marker's JSON: exactly `run` and `actor`, a whole block, and the block's run is the marker's run.
 function markerActor(raw) {
@@ -60,6 +65,17 @@ function markerActor(raw) {
   if (!actor) return { why: '"actor" is not a whole actor block' };
   if (actor.run !== v.run) return { why: 'the actor\'s run is not the marker\'s run' };
   return { actor };
+}
+
+// The marker comment the runner posts on the PR it opened (EP-autopilot-run-S08 R36): exactly what
+// `prActor` reads back, `<!-- yad-autopilot:{"run":…,"actor":{…}} -->`, its run the block's own. null when
+// `actor` is not a whole block, so no part of one is ever posted. `<` and `>` are written as JSON escapes: a
+// value holding `-->` (which `text` allows) would otherwise end the comment early and show the rest.
+export function markerComment(actor) {
+  const a = actorBlock(actor);
+  if (!a) return null;
+  const json = JSON.stringify({ run: a.run, actor: a }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  return `<!-- yad-autopilot:${json} -->`;
 }
 
 // A login as compared: trimmed, lower case (GitHub and GitLab logins are case-insensitive); '' when not text.
