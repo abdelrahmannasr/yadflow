@@ -12,7 +12,7 @@
 // nothing more: CI still fails the commit, because anyone can type a trailer.
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { c, log, ok, info, warn, fail, run, exists, copyFile, quietly } from './lib.mjs';
+import { c, log, ok, info, warn, fail, run, exists, copyFile, quietly, stripAnsi } from './lib.mjs';
 import {
   COMMIT_TYPES, AI_COAUTHORS, ATOMIC_FILE_LIMIT, SPEC_LINK_EXEMPT_TYPES,
   TASK_TRAILER, CONTRACT_CHANGE_TRAILER, AUTOPILOT_RUN_TRAILER, LEDGER_OVERRIDE_TRAILER, COAUTHOR_TRAILER, TASK_ID_RE,
@@ -69,18 +69,30 @@ export function taskFromBranch(branch = '') {
 // `quiet` (EP-autopilot-run-S08, R29) is the runner's, in process: nothing is printed, no exit code is set, and
 // every check still runs. Every path then answers `{committed, commit, reason}`: `reason` is why nothing was
 // committed (the line a person would have read), or null when it committed. Without `quiet`, the answers and
-// the output are as before.
+// the output are as before. Only `quiet: true` itself is quiet.
+// The mute is the whole process's (lib.mjs counts it), for as long as the call runs and one microtask after: a
+// caller awaits each quiet call before anything else prints, and never runs one inside Promise.all beside other
+// code that logs, or that code's lines are lost too.
 export async function runCommit(root, opts = {}) {
-  if (!opts.quiet) return commitOnce(root, opts);
-  return quietly(() => commitOnce(root, opts));
+  if (opts.quiet !== true) return commitOnce(root, opts, false);
+  return quietly(() => commitOnce(root, opts, true));
 }
 
-async function commitOnce(root, opts) {
-  const quiet = !!opts.quiet;
+// The quiet reason as the runner's record takes it (`textOk`, cli/auto/record.mjs): one line, no control
+// characters, at most 200 characters. A git error can run to many lines.
+const MAX_REASON = 200;
+function briefReason(why) {
+  // eslint-disable-next-line no-control-regex
+  const line = stripAnsi(why).split(/\r?\n|\r|\u2028|\u2029/)[0].replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim();
+  const cut = line.length > MAX_REASON ? `${line.slice(0, MAX_REASON - 1).trimEnd()}…` : line;
+  return cut || 'not committed';
+}
+
+async function commitOnce(root, opts, quiet) {
   // A refusal: the line and the exit code, or (quiet) the reason in the answer.
   const refuse = (why, extra = {}) => {
     fail(why);
-    if (quiet) return { ...extra, committed: false, commit: null, reason: why };
+    if (quiet) return { ...extra, committed: false, commit: null, reason: briefReason(why) };
     process.exitCode = 1;
     return Object.keys(extra).length ? extra : undefined;
   };
@@ -127,7 +139,7 @@ async function commitOnce(root, opts) {
     const why = `${counted.length} files staged (atomic guard: ≤${ATOMIC_FILE_LIMIT}${metas ? `; ${metas} Unity .meta file${metas === 1 ? '' : 's'} beside them not counted` : ''}). Split the change, or pass --force.`;
     fail(why);
     for (const f of staged) info(f);
-    if (quiet) return { committed: false, commit: null, reason: why };
+    if (quiet) return { committed: false, commit: null, reason: briefReason(why) };
     process.exitCode = 1;
     return;
   }
@@ -144,6 +156,8 @@ async function commitOnce(root, opts) {
       ? 'no Task trailer (none given and branch has no -S0N-T0N) — fine for a Product PR; required on code-repo tasks (spec-link gate)'
       : 'no Task trailer (none given and branch has no -S0N-T0N) — spec-link gate will fail on a code repo');
   }
+  // The runner always names its task: a quiet commit with none would fail spec-link, so it is refused.
+  if (quiet && !task && !SPEC_LINK_EXEMPT_TYPES.includes(opts.type)) return refuse('no Task trailer (none given and branch has no -S0N-T0N) — a quiet commit of this type names its task');
 
   let message;
   try {
@@ -157,7 +171,8 @@ async function commitOnce(root, opts) {
     });
   } catch (e) { return refuse(e.message); }
 
-  // The --json answer (E1): what was (or would be) committed.
+  // The --json answer (E1): what was (or would be) committed. Its `reason` is the --manual reason; in a quiet
+  // answer that never commits it is the refusal's instead (quiet refuses --manual, so the two never meet).
   const answer = { message, task: task || null, files: staged, contractChange: !!opts.contractChange, manual: !!opts.manual, reason: opts.manual ? String(opts.reason).trim() : null,
     ...(opts.autopilotRun != null ? { autopilotRun: opts.autopilotRun } : {}) };
   if (opts.dryRun) {
@@ -173,7 +188,8 @@ async function commitOnce(root, opts) {
   if (opts.contractChange) warn('Contract-Change: yes — this routes back to the architecture gate');
   if (opts.manual) warn('Ledger-Override recorded — the ledger-guard check on the pull request still fails this commit; the reason is there for the reviewer');
   const sha = run('git', ['rev-parse', 'HEAD'], { cwd: root });
-  return { ...answer, committed: true, dryRun: false, commit: sha.ok ? sha.stdout : null, ...(quiet ? { reason: null } : {}) };
+  // `reason` is already in `answer`: null, since quiet refuses --manual.
+  return { ...answer, committed: true, dryRun: false, commit: sha.ok ? sha.stdout : null };
 }
 
 // installed by yad-implement, but offer it here too for convenience.

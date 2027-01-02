@@ -412,7 +412,10 @@ const repoArg = (repo, usage) => { if (!repo || repo === true) throw err(CODE, '
 
 // `quiet` (EP-autopilot-run-S08, R35): the runner writes these records in process, so nothing is printed. Every
 // check still runs, and a refusal still throws its error, which is the reason. Without it, nothing changes.
-const maybeQuiet = (quiet, fn) => (quiet ? quietly(fn) : fn());
+// Only `quiet: true` itself mutes. The mute is the whole process's (lib.mjs counts it), for as long as the call
+// runs and one microtask after: a caller awaits each quiet call before anything else prints, and never runs one
+// inside Promise.all beside other code that logs, or that code's lines are lost too.
+const maybeQuiet = (quiet, fn) => (quiet === true ? quietly(fn) : fn());
 
 export async function buildStart(root, { story, repo, today, quiet = false } = {}) {
   return maybeQuiet(quiet, () => startLane(root, { story, repo, today }));

@@ -234,6 +234,14 @@ test('S08 T12: runCommit quiet prints nothing, sets no exit code, and answers {c
     await refused({ message: 'add b.' }, /subject must not end with a period/);
     await refused({ type: 'nope' }, /invalid commit type "nope"/);
     await refused({ autopilotRun: 'not a run id' }, /autopilotRun must be a run id/);
+    // The reason is the runner record's text: its first line, no control characters, at most 200 characters.
+    const long = await refused({ type: 'x'.repeat(300) }, /^invalid commit type "x+…$/);
+    assert.equal(long.reason.length, 200);
+    assert.equal((await refused({ type: 'bad\nsecond line' }, /^invalid commit type "bad$/)).reason, 'invalid commit type "bad');
+    assert.equal((await refused({ type: 'a\u001b[31mb\u0007c' }, /invalid commit type/)).reason.slice(0, 26), 'invalid commit type "ab c"');
+    // The runner always names its task: quiet refuses a commit that would fail spec-link, but not an exempt type.
+    await refused({ task: undefined }, /^no Task trailer .* a quiet commit of this type names its task$/);
+    await refused({ task: undefined, type: 'chore', dryRun: true }, /^dry run — not committed$/);
     // A dry run commits nothing, and says so.
     const dry = await refused({ dryRun: true }, /^dry run — not committed$/);
     assert.equal(dry.dryRun, true);
@@ -273,6 +281,24 @@ test('S08 T12: runCommit without quiet answers and sets the exit code as before'
     assert.equal(r.result, undefined, 'a refusal answers nothing');
     assert.equal(r.exitCode, 1);
     assert.ok(r.lines.some((l) => /nothing staged/.test(l)));
+    // Only `quiet: true` is quiet: any other value is the CLI's path.
+    for (const quiet of [1, 'yes', {}]) {
+      const loose = await silent(() => runCommit(R, { type: 'feat', message: 'x', quiet }));
+      assert.equal(loose.result, undefined, String(quiet));
+      assert.equal(loose.exitCode, 1);
+      assert.ok(loose.lines.some((l) => /nothing staged/.test(l)));
+    }
+    // A failed `git commit` (a hook refuses it) answers what would have been committed, with exit code 1.
+    write(R, { 'b.txt': 'b\n', '.git/hooks/pre-commit': '#!/bin/sh\necho "hook says no" >&2\nexit 1\n' }, 0o755);
+    git(R, 'add', 'b.txt');
+    const head = git(R, 'rev-parse', 'HEAD');
+    const hooked = await silent(() => runCommit(R, { type: 'feat', message: 'add b', task: 'EP-x-S01-T01' }));
+    assert.equal(hooked.error, undefined);
+    assert.equal(hooked.exitCode, 1);
+    assert.deepEqual(hooked.result, { message: 'feat: add b\n\nTask: EP-x-S01-T01', task: 'EP-x-S01-T01', files: ['b.txt'],
+      contractChange: false, manual: false, reason: null, committed: false, dryRun: false });
+    assert.ok(hooked.lines.some((l) => /git commit failed — hook says no/.test(l)));
+    assert.equal(git(R, 'rev-parse', 'HEAD'), head);
   } finally { rm(W); }
 });
 
@@ -306,9 +332,22 @@ test('S08 T12: buildStart, buildStep and buildTrust quiet print nothing and set 
     // The guards hold: --via auto needs a run, and the run must be one of this step.
     await same(buildStep, { step: 'spec', to: 'done', via: 'auto' }, /--via auto needs --run/);
     await same(buildStep, { step: 'spec', to: 'done', via: 'auto', run: 'deadbeef' }, /no trust run deadbeef/);
+    const trustDir = path.join(path.dirname(path.dirname(lane)), 'trust-log');
+    const trustLog = () => (fs.existsSync(trustDir) ? fs.readdirSync(trustDir).sort().map((n) => [n, readPlainFile(path.join(trustDir, n))]) : []);
     await same(buildTrust, { step: 'spec' }, /--verdict is required/);
+    assert.deepEqual(trustLog(), [], 'a refusal writes no trust run');
     const trust = await quiet(buildTrust, { step: 'spec', verdict: 'approved-unchanged', ranBy: 'machine' });
     assert.match(trust.result.uid, /^[0-9a-f]{8}$/);
+    // The run is written, as the machine's.
+    const written = trustLog();
+    assert.equal(written.length, 1);
+    assert.ok(written[0][0].includes(trust.result.uid), written[0][0]);
+    const runRec = JSON.parse(written[0][1]);
+    assert.deepEqual([runRec.uid, runRec.ranBy, runRec.verdict, runRec.step, runRec.story, runRec.repo], [trust.result.uid, 'machine', 'approved-unchanged', 'spec', 'EP-l-S01', 'api']);
+    // A quiet refusal after it changes nothing there.
+    await same(buildTrust, { step: 'spec', verdict: 'nope', ranBy: 'machine' }, /verdict/);
+    await same(buildTrust, { step: 'spec' }, /--verdict is required/);
+    assert.deepEqual(trustLog(), written);
     // The dial is not auto here, so an auto close is refused, quiet or not.
     await same(buildStep, { step: 'spec', to: 'done', via: 'auto', run: trust.result.uid }, /not advancing on its own/);
     const done = await quiet(buildStep, { step: 'spec', to: 'done', via: 'agent', run: trust.result.uid, pin: false });
