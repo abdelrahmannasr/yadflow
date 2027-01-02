@@ -62,6 +62,17 @@ function markerActor(raw) {
   return { actor };
 }
 
+// The marker comment the runner posts on the PR it opened (EP-autopilot-run-S08 R36): exactly what
+// `prActor` reads back, `<!-- yad-autopilot:{"run":…,"actor":{…}} -->`, its run the block's own. null when
+// `actor` is not a whole block, so no part of one is ever posted. `<` and `>` are written as JSON escapes: a
+// value holding `-->` (which `text` allows) would otherwise end the comment early and show the rest.
+export function markerComment(actor) {
+  const a = actorBlock(actor);
+  if (!a) return null;
+  const json = JSON.stringify({ run: a.run, actor: a }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  return `<!-- yad-autopilot:${json} -->`;
+}
+
 // A login as compared: trimmed, lower case (GitHub and GitLab logins are case-insensitive); '' when not text.
 const login = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 

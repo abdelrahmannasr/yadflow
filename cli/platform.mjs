@@ -589,7 +589,9 @@ export function forkBranchWords(fork, base, { ref = '', verb = 'open the PR/MR a
 // falls back to `@me` so the opener still self-assigns when the platform login is unknown.
 // Pure argv builder for the create command — exported so the reviewer/assignee/label wiring is
 // unit-testable without shelling out. gh always self-assigns (@me) when no assignee resolved.
-export function buildPrArgs(platform, { title, body, base, head, reviewers = [], labels = [], assignees = [] } = {}) {
+// `repo` (EP-autopilot-run-S08 R36) names the repo the PR/MR is opened on (`--repo`), as `repoFlag` gives it;
+// without it the CLI reads the repo from the checkout, as it always did, and the argv is the same as before.
+export function buildPrArgs(platform, { title, body, base, head, reviewers = [], labels = [], assignees = [], repo = null } = {}) {
   if (platform === 'gitlab') {
     const args = ['mr', 'create', '--title', title, '--description', body, '--target-branch', base, '--source-branch', head, '--yes'];
     // A Free/Core GitLab MR carries a SINGLE reviewer field (multiple reviewers is a Premium feature),
@@ -597,13 +599,86 @@ export function buildPrArgs(platform, { title, body, base, head, reviewers = [],
     if (reviewers.length) args.push('--reviewer', reviewers[0]);
     if (assignees.length) args.push('--assignee', assignees.join(','));
     if (labels.length) args.push('--label', labels.join(','));
+    if (repo) args.push('--repo', repo);
     return args;
   }
   const args = ['pr', 'create', '--title', title, '--body', body, '--base', base, '--head', head];
   if (reviewers.length) args.push('--reviewer', reviewers.join(','));
   args.push('--assignee', assignees.length ? assignees.join(',') : '@me');
   if (labels.length) args.push('--label', labels.join(','));
+  if (repo) args.push('--repo', repo);
   return args;
+}
+
+// ---- the repo a call names, and its labels (EP-autopilot-run-S08 R36, R38) ----------------------------------
+// The runner names the repo from the registry on every platform call, never the checkout's remote. `t` is
+// `{ platform, host, repo }`: `host` a plain host name, `repo` its path there (`owner/name`, or
+// `group/sub/project` on GitLab). Both come from a shared file, so each is checked before it is used.
+const REPO_PART = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+export const repoPathOk = (p) => typeof p === 'string' && p.length <= 255 && p.split('/').length >= 2
+  && p.split('/').every((x) => REPO_PART.test(x) && !/\.\.|\.git$/i.test(x));
+// `t` checked whole: the same object back, or null.
+export function repoTarget(t) {
+  if (!t || !cliFor(t.platform) || !plainHost(t.host) || !repoPathOk(t.repo)) return null;
+  return { platform: t.platform, host: t.host, repo: t.repo };
+}
+// What `--repo` takes: `HOST/OWNER/REPO` for gh; a URL for glab, which cannot tell a host from a group.
+export function repoFlag(t) {
+  const ok = repoTarget(t);
+  if (!ok) return null;
+  return ok.platform === 'github' ? `${ok.host}/${ok.repo}` : `https://${ok.host}/${ok.repo}`;
+}
+
+// A label name yad sends: 1 to 50 characters (GitHub's limit), no control character, no comma (`--label a,b`
+// and GitLab's `labels=` split on it), no leading `-` or space, and no trailing space.
+// eslint-disable-next-line no-control-regex
+const LABEL_BAD = /[\u0000-\u001f\u007f-\u009f\u2028\u2029,]/;
+export const labelNameOk = (n) => typeof n === 'string' && n.length >= 1 && n.length <= 50 && n.trim() === n && !n.startsWith('-') && !LABEL_BAD.test(n);
+const LABEL_COLOR = /^[0-9a-f]{6}$/i;
+const statusOf = (r) => {
+  const m = `${r?.stderr || ''}\n${r?.stdout || ''}`.match(/\(HTTP (\d{3})\)/) || `${r?.stderr || ''}`.match(/\bglab: (\d{3})\b/);
+  return m ? Number(m[1]) : null;
+};
+const labelAt = (t, name) => (t.platform === 'github'
+  ? `repos/${t.repo}/labels/${encodeURIComponent(name)}`
+  : `projects/${encodeURIComponent(t.repo)}/labels/${encodeURIComponent(name)}`);
+const firstLine = (s, or) => String(s || '').split('\n').find((l) => l.trim()) || or;
+
+// Whether label `name` exists on repo `t`: `{ ok: true, exists }`, or `{ ok: false, reason }` when it cannot be
+// read. Only a 404 is "it does not exist"; any other failure is unread, never missing. Never throws.
+export function labelState(t, name, { runner = run } = {}) {
+  const at = repoTarget(t);
+  if (!at) return { ok: false, reason: 'the repo is not named by a platform, a plain host and a repo path' };
+  if (!labelNameOk(name)) return { ok: false, reason: 'the label name is not one yad sends' };
+  const r = runner(cliFor(at.platform), ['api', '--hostname', at.host, labelAt(at, name)], { timeout: 30000 });
+  if (r?.ok) {
+    let v;
+    try { v = JSON.parse(r.stdout); } catch { return { ok: false, reason: 'the label answer could not be read' }; }
+    // GitHub matches a name in any case; the answer must still be that label.
+    const same = typeof v?.name === 'string' && v.name.toLowerCase() === name.toLowerCase();
+    return same ? { ok: true, exists: true } : { ok: false, reason: 'the label answer names another label' };
+  }
+  if (statusOf(r) === 404) return { ok: true, exists: false };
+  return { ok: false, reason: firstLine(r?.stderr, 'the label could not be read') };
+}
+
+// Make label `name` on repo `t`: `{ ok: true }` (with `existed: true` when the platform says it is already
+// there), or `{ ok: false, reason }`. `color` is six hex digits; `description` is plain text. `-f` sends every
+// value as text. Never throws.
+export function createLabel(t, name, { color = '5319e7', description = '', runner = run } = {}) {
+  const at = repoTarget(t);
+  if (!at) return { ok: false, reason: 'the repo is not named by a platform, a plain host and a repo path' };
+  if (!labelNameOk(name)) return { ok: false, reason: 'the label name is not one yad sends' };
+  if (!LABEL_COLOR.test(String(color))) return { ok: false, reason: 'the label colour is not six hex digits' };
+  if (typeof description !== 'string' || description.length > 100 || LABEL_BAD.test(description.replace(/,/g, ''))) return { ok: false, reason: 'the label description is not plain text of at most 100 characters' };
+  const where = at.platform === 'github' ? `repos/${at.repo}/labels` : `projects/${encodeURIComponent(at.repo)}/labels`;
+  const fields = [`name=${name}`, `color=${at.platform === 'github' ? color : `#${color}`}`, ...(description ? [`description=${description}`] : [])];
+  const r = runner(cliFor(at.platform), ['api', '--hostname', at.host, '-X', 'POST', where, ...fields.flatMap((f) => ['-f', f])], { timeout: 30000 });
+  if (r?.ok) return { ok: true };
+  // Made by someone else meanwhile: GitHub answers 422 `already_exists`, GitLab 409.
+  const status = statusOf(r);
+  if (status === 409 || (status === 422 && /already_exists/.test(`${r?.stdout || ''}${r?.stderr || ''}`))) return { ok: true, existed: true };
+  return { ok: false, reason: firstLine(r?.stderr, 'the label could not be made') };
 }
 
 // Number/IID from a PR/MR URL (…/pull/123, …/pulls/123, …/-/merge_requests/45). Anchored to the
@@ -639,21 +714,24 @@ export function getPrBody(platform, n, { cwd } = {}) {
   try { return { ok: true, body: JSON.parse(r.stdout).description || '' }; } catch { return { ok: false, body: '', reason: 'unparseable mr json' }; }
 }
 
+// `repo` (optional, as `repoFlag` gives it) names the repo with `--repo`; `runner` replaces the CLI call (tests).
+const repoArgs = (repo) => (repo ? ['--repo', repo] : []);
+
 // Replace the PR/MR description (used to upsert the trailer block).
-export function editPrBody(platform, n, body, { cwd } = {}) {
-  if (!platformReady(platform)) return { ok: false, reason: `${cliFor(platform) || 'platform CLI'} not available` };
+export function editPrBody(platform, n, body, { cwd, repo = null, runner = run } = {}) {
+  if (!(runner !== run ? cliFor(platform) : platformReady(platform))) return { ok: false, reason: `${cliFor(platform) || 'platform CLI'} not available` };
   const r = platform === 'github'
-    ? run('gh', ['pr', 'edit', String(n), '--body', body], { cwd })
-    : run('glab', ['mr', 'update', String(n), '--description', body], { cwd });
+    ? runner('gh', ['pr', 'edit', String(n), '--body', body, ...repoArgs(repo)], { cwd })
+    : runner('glab', ['mr', 'update', String(n), '--description', body, ...repoArgs(repo)], { cwd });
   return { ok: r.ok, reason: r.stderr };
 }
 
 // Post a top-level comment/note (companion card deck, chat log, nudge — pass a noBlock()-tagged body).
-export function postComment(platform, n, body, { cwd } = {}) {
-  if (!platformReady(platform)) return { ok: false, reason: `${cliFor(platform) || 'platform CLI'} not available` };
+export function postComment(platform, n, body, { cwd, repo = null, runner = run } = {}) {
+  if (!(runner !== run ? cliFor(platform) : platformReady(platform))) return { ok: false, reason: `${cliFor(platform) || 'platform CLI'} not available` };
   const r = platform === 'github'
-    ? run('gh', ['pr', 'comment', String(n), '--body', body], { cwd })
-    : run('glab', ['mr', 'note', String(n), '-m', body], { cwd });
+    ? runner('gh', ['pr', 'comment', String(n), '--body', body, ...repoArgs(repo)], { cwd })
+    : runner('glab', ['mr', 'note', String(n), '-m', body, ...repoArgs(repo)], { cwd });
   return { ok: r.ok, reason: r.stderr };
 }
 
