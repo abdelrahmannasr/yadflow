@@ -11,6 +11,7 @@ import {
   hostFromGitUrl, plainHost, repoTarget, repoFlag, labelNameOk,
 } from './platform.mjs';
 import { repoPathFromGitUrl } from './protection.mjs';
+import { AUTOPILOT_LABEL, holdsMarker } from './auto/actor.mjs';
 import { taskFromBranch } from './commit.mjs';
 import { parseReviewBranch, artifactFromBase, gateCapFor, capLimit, peopleWord, gateRuleSum, gateRuleEnforced, legacyLogins } from './epic-state.mjs';
 import { activePeople } from './people.mjs';
@@ -307,26 +308,46 @@ export function suggestReviewers(repoRoot, baseBranch, platform, { remote } = {}
 
 // The repo a registry entry names, as `{ platform, host, repo }` (platform.mjs `repoTarget`), from its `git_url`;
 // null when the entry names none yad may send. The runner names the repo this way on every platform call (R36, R38).
-export function registryTarget(meta, platform = meta?.platform) {
+// Only an `https://` or `ssh://` URL on its default port, or the scp form (`[user@]host:path`), is read.
+export function registryTarget(meta, platform = meta?.platform || detectPlatform(meta?.git_url || '')) {
   const url = typeof meta?.git_url === 'string' ? meta.git_url.trim() : '';
   if (!url || url.startsWith('-')) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
+    let u;
+    try { u = new URL(url); } catch { return null; }
+    if (u.protocol === 'https:') { if (u.port !== '') return null; } else if (u.protocol === 'ssh:') { if (u.port !== '' && u.port !== '22') return null; } else return null;
+  } else if (!/^(?:[^@/\s]+@)?[^/:\s]+:(?!\/)\S+$/.test(url)) return null;
   return repoTarget({ platform, host: plainHost(hostFromGitUrl(url)), repo: repoPathFromGitUrl(url) });
 }
+const sameRepo = (a, b) => !!a && !!b && a.host.toLowerCase() === b.host.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase();
+const firstLineOf = (s) => String(s || '').split('\n').find((l) => l.trim()) || 'no answer';
+// A folder's git common dir, as a real path, or null.
+const commonDir = (cwd) => {
+  const r = run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd });
+  try { return r.ok && r.stdout ? fs.realpathSync(r.stdout) : null; } catch { return null; }
+};
 
 // The runner path's own inputs (EP-autopilot-run-S08 R36, Owner decision 17), checked before anything runs:
 // `{ clone, branch, sha, labels }` — the runner clone's folder, the branch the runner pushed, the exact SHA it
-// pushed there, and the labels the PR/MR is opened with. The reason they are wrong, or null when they are right.
+// pushed there, and the labels the PR/MR is opened with (the `autopilot` label among them). The reason they are
+// wrong, or null when they are right. `runnerPath: null`, or anything that is not a plain object, is refused.
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 function runnerInputsWrong(rp) {
   if (!isPlainObject(rp)) return 'the runner path takes { clone, branch, sha, labels }';
   if (typeof rp.clone !== 'string' || !path.isAbsolute(rp.clone) || CONTROL.test(rp.clone)) return 'the runner clone must be an absolute folder path';
-  if (typeof rp.branch !== 'string' || !rp.branch || rp.branch.startsWith('-') || CONTROL.test(rp.branch)) return 'the branch is not a branch name';
+  if (typeof rp.branch !== 'string' || !rp.branch || rp.branch.startsWith('-') || rp.branch.startsWith('refs/') || CONTROL.test(rp.branch)) return 'the branch is not a branch name';
   if (typeof rp.sha !== 'string' || !SHA.test(rp.sha)) return 'the SHA is not a full commit id';
-  if (!Array.isArray(rp.labels) || rp.labels.length > 10 || !rp.labels.every(labelNameOk) || new Set(rp.labels.map((l) => l.toLowerCase())).size !== rp.labels.length) {
-    return 'the labels must be a list of at most 10 different label names (1 to 50 characters, no comma, no control character, no leading -)';
+  const bad = 'the labels must be a list of at most 10 different label names (1 to 50 characters, no comma, no control character, no leading -)';
+  if (!Array.isArray(rp.labels) || rp.labels.length > 10) return bad;
+  // A plain loop: `every` skips the holes of a sparse list.
+  const seen = new Set();
+  for (let i = 0; i < rp.labels.length; i++) {
+    if (!Object.hasOwn(rp.labels, i) || !labelNameOk(rp.labels[i]) || seen.has(rp.labels[i].toLowerCase())) return bad;
+    seen.add(rp.labels[i].toLowerCase());
   }
+  if (!seen.has(AUTOPILOT_LABEL)) return `the labels must hold the ${AUTOPILOT_LABEL} label`;
   return null;
 }
 
@@ -340,7 +361,7 @@ export async function runOpenPr(root, opts = {}) {
   if (opts.runnerPath === undefined) return openPr(root, opts, null);
   const wrong = runnerInputsWrong(opts.runnerPath);
   if (wrong) return { ok: false, code: 'YAD-STATE-009', reason: wrong, hint: null };
-  const rp = { ...opts.runnerPath, labels: [...opts.runnerPath.labels] };
+  const rp = { clone: opts.runnerPath.clone, branch: opts.runnerPath.branch, sha: opts.runnerPath.sha, labels: [...opts.runnerPath.labels] };
   try {
     return await quietly(() => openPr(root, opts, rp));
   } catch (e) {
@@ -369,17 +390,30 @@ async function openPr(root, opts, rp) {
   // The runner path works in the runner clone, never in the registered checkout (R18).
   const repoRoot = rp ? rp.clone : rr.repoRoot;
   if (!exists(path.join(repoRoot, '.git'))) { refuse(`not a git repo: ${repoRoot}`); return; }
+  // `opts.git` (the runner path only, a test seam) replaces the git calls that ask about the remote.
+  const gitRemote = (rp && opts.git) || run;
 
-  const remote = run('git', ['remote', 'get-url', 'origin'], { cwd: repoRoot }).stdout;
-  const platform = opts.platform || meta?.platform || detectPlatform(remote);
+  const remote = gitRemote('git', ['remote', 'get-url', 'origin'], { cwd: repoRoot }).stdout;
+  // The runner path reads the platform from the registry alone, never from the clone's remote.
+  const regPlatform = rp ? meta.platform || detectPlatform(meta.git_url || '') : null;
+  if (rp && opts.platform && opts.platform !== regPlatform) throw err('YAD-STATE-009', `--platform ${opts.platform} is not the registry's platform for ${opts.repo} (${regPlatform || 'none'})`);
+  const platform = rp ? regPlatform : opts.platform || meta?.platform || detectPlatform(remote);
   if (!platform) { refuse('could not detect platform (github/gitlab) — pass --platform'); return; }
   // The repo every platform call names on the runner path: the registry's, never the clone's remote.
-  const repoArg = rp ? repoFlag(registryTarget(meta, platform)) : null;
-  if (rp && !repoArg) throw err('YAD-STATE-009', `the registry entry of ${opts.repo} has no git_url that names a repo on a plain host`, 'set its git_url in .sdlc/repos.json');
+  const target = rp ? registryTarget(meta, platform) : null;
+  const repoArg = rp ? repoFlag(target) : null;
+  if (rp && !repoArg) throw err('YAD-STATE-009', `the registry entry of ${opts.repo} has no git_url that names a repo on a plain host (https or ssh on its default port, or host:path)`, 'set its git_url in .sdlc/repos.json');
 
   const branch = rp ? rp.branch : run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }).stdout;
   if (rp) {
-    if (!run('git', ['check-ref-format', '--branch', branch], { cwd: repoRoot }).ok) throw err('YAD-STATE-009', 'the branch is not a branch name');
+    // The clone is its own: not the registered checkout, nor a worktree of it (they share hooks and settings).
+    const mine = commonDir(repoRoot);
+    if (!mine || mine === commonDir(rr.repoRoot)) throw err('YAD-STATE-009', 'the runner clone is the registered checkout (or shares its git folder)', 'open it from the runner clone, which no session touches');
+    // Its origin is the registry's repo.
+    const origin = repoTarget({ platform, host: plainHost(hostFromGitUrl(remote)), repo: repoPathFromGitUrl(remote) });
+    if (!sameRepo(origin, target)) throw err('YAD-STATE-009', `the runner clone's origin is not ${target.host}/${target.repo}, the repo the registry names`);
+    // `refs/heads/<branch>`: a name such as `@{-1}` is refused, not read as another branch.
+    if (!run('git', ['check-ref-format', `refs/heads/${branch}`], { cwd: repoRoot }).ok) throw err('YAD-STATE-009', 'the branch is not a branch name');
     // Every commit read below is read from HEAD: it must be the SHA the runner pushed.
     const head = run('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: repoRoot }).stdout;
     if (head !== rp.sha) throw err('YAD-STATE-009', `the runner clone is at ${head || 'no commit'}, not at the pushed SHA ${rp.sha}`, 'check out the pushed SHA in the runner clone first');
@@ -569,15 +603,31 @@ async function openPr(root, opts, rp) {
   // that needs the PR number is filled once the PR exists (below).
   const pp = stage === 'code-repo' ? previewPattern(meta) : {};
   const preview = stage === 'code-repo' ? previewLine(meta, { branch }) : undefined;
-  if (pp.problems) warn(`this repo's preview_url pattern cannot be used: it ${pp.problems.join('; ')} — set it again with \`yad repo preview <repo> <pattern>\``);
+  if (pp.problems) {
+    const line = `this repo's preview_url pattern cannot be used: it ${pp.problems.join('; ')} — set it again with \`yad repo preview <repo> <pattern>\``;
+    if (rp) notes.push(line); else warn(line);
+  }
   const bodyOpts = { task: bodyTask, summary, risk: opts.risk || 'low', contract: !!opts.contractChange, domains: meta?.name, stage };
   const body = templateBody(repoRoot, platform, { ...bodyOpts, preview });
+  // The title and body come from commits and the clone's template, which a session may have written. `prActor`
+  // trusts the description of a PR by a trusted author, so a yad-autopilot marker there would be read as the
+  // runner's own (a forged actor, or one that hides the real marker): the runner path opens no such PR.
+  if (rp && (holdsMarker(title) || holdsMarker(body))) throw err('YAD-STATE-009', 'the PR/MR title or body holds a yad-autopilot marker (from a commit or the PR template), which only the runner may post', 'take the <!-- yad-autopilot… --> comment out of the commit or the template');
+  // The branch on the remote is the SHA the runner pushed, checked last before the PR/MR exists.
+  if (rp) {
+    const ls = gitRemote('git', ['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: repoRoot });
+    const at = ls.ok ? ls.stdout.split('\n').filter(Boolean).map((l) => l.split('\t')) : null;
+    if (!at || at.length !== 1 || at[0][1] !== `refs/heads/${branch}` || at[0][0] !== rp.sha) {
+      throw err('YAD-STATE-009', ls.ok ? `${branch} on origin is not at the pushed SHA ${rp.sha}` : `could not read ${branch} on origin — ${firstLineOf(ls.stderr)}`, 'push the SHA to the branch, then open it');
+    }
+  }
 
   // Assignee = the committer: `@me` on GitHub (buildPrArgs sends it when no assignee is named, and `gh`
   // resolves it on the repo's own host), the login `glab` reports on GitLab. No reviewers are requested (E62): the roster that named them is gone. The team requests them
   // on the PR; E68 prints a suggestion from history and CODEOWNERS below, and requests no one.
-  // On the runner path the login is asked of the registry's host, never of whatever the clone's remote says.
-  const committer = platform === 'gitlab' ? platformLogin(repoRoot, platform, rp ? { host: registryTarget(meta, platform).host } : {}) : null;
+  // On the runner path the login is asked of the registry's host, never of whatever the clone's remote says
+  // (through `opts.runner` when one is given, as the base read is).
+  const committer = platform === 'gitlab' ? platformLogin(repoRoot, platform, rp ? { host: target.host, ...(opts.runner ? { runner: opts.runner } : {}) } : {}) : null;
   const assignees = committer ? [committer] : [];
 
   // `creator` is injectable (mirrors gateOpen's) so a test can assert the base that reaches the
@@ -587,34 +637,49 @@ async function openPr(root, opts, rp) {
   const r = creator(platform, { title, body, base: baseBranch, head: branch, assignees, cwd: repoRoot, ...(rp ? { labels: rp.labels, repo: repoArg } : {}) });
   if (!r.ok) { refuse(`could not open PR/MR — ${r.reason || 'unknown'}`); return; }
   ok(`opened ${r.url}`);
+  // On the runner path the PR/MR is open from here on: nothing after this may lose its address.
+  if (rp) {
+    const pr = Number(prNumberFromUrl(r.url)) || null;
+    try {
+      if (!pr) notes.push(`the PR/MR is open, but its number could not be read from ${r.url}`);
+      const filled = previewEdit();
+      if (holdsMarker(filled)) notes.push('the Preview line was not filled: the filled body would hold a yad-autopilot marker');
+      else if (filled != null) previewSend(filled);
+    } catch (e) {
+      notes.push(`the PR/MR is open, but what follows it failed: ${e?.message || e}`);
+    }
+    // `tasks` is every task the PR carries, as full ids; `taskIds` the same as `T01`, for recordAutoOpen.
+    const tasks = groupIds || [task];
+    return {
+      ok: true, url: r.url, pr, platform, stage, base: baseBranch, baseSource, branch, sha: rp.sha,
+      title, repo: meta.name, story: auto.story, task, tasks, taskIds: tasks.map((t) => t.slice(auto.story.length + 1)), labels: rp.labels, via, notes,
+    };
+  }
+  previewSend(previewEdit());
   // A {pr} pattern can only be filled now the PR has a number: the description is edited once. The PR
-  // is open whatever happens here — a failed edit is said, never a failure.
-  const pat = pp.pattern || null;
-  if (pat && needs(pat, 'pr')) {
+  // is open whatever happens here — a failed edit is said, never a failure. `previewEdit` gives the body to
+  // send (null for none); `previewSend` sends it.
+  function previewEdit() {
+    const pat = pp.pattern || null;
+    if (!pat || !needs(pat, 'pr')) return null;
     const n = Number(prNumberFromUrl(r.url)) || null;
     const url = n ? fillPattern(pat, { pr: n, branch, repo: meta?.name }) : null;
     // The same body, built again with the address: only the Preview line can differ.
     const filled = url ? templateBody(repoRoot, platform, { ...bodyOpts, preview: `<${url}>` }) : null;
-    if (url && filled === body) info(`this repo's PR/MR template has no ## Testing section, so the preview address was not written: ${url}`);
-    else if (url) {
-      const edit = (opts.editBody || editPrBody)(platform, n, filled, { cwd: repoRoot, ...(rp ? { repo: repoArg } : {}) });
-      if (edit?.ok) ok(`preview ${url}`);
-      else {
-        const line = `the PR/MR is open, but its Preview line could not be filled (${String(edit?.reason || 'unknown').split('\n')[0]}) — the preview should be at ${url}`;
-        if (rp) notes.push(line); else warn(line);
-      }
-    } else {
-      const line = 'the PR/MR is open, but its number could not be read from the URL, so the Preview line was left unfilled (`yad review context --pr <n>` gives the address)';
-      if (rp) notes.push(line); else warn(line);
-    }
+    if (url && filled === body) { info(`this repo's PR/MR template has no ## Testing section, so the preview address was not written: ${url}`); return null; }
+    if (url) return filled;
+    const line = 'the PR/MR is open, but its number could not be read from the URL, so the Preview line was left unfilled (`yad review context --pr <n>` gives the address)';
+    if (rp) notes.push(line); else warn(line);
+    return null;
   }
-  // The runner path ends here: the lane record, the approver count and the reviewer hints are the runner's
-  // business or only printed. `tasks` is every task the PR carries, as full ids.
-  if (rp) {
-    return {
-      ok: true, url: r.url, pr: Number(prNumberFromUrl(r.url)) || null, platform, stage, base: baseBranch, baseSource, branch, sha: rp.sha,
-      title, repo: meta.name, story: auto.story, task, tasks: groupIds || [task], labels: rp.labels, via, notes,
-    };
+  function previewSend(filled) {
+    if (filled == null) return;
+    const n = Number(prNumberFromUrl(r.url)) || null;
+    const url = fillPattern(pp.pattern, { pr: n, branch, repo: meta?.name });
+    const edit = (opts.editBody || editPrBody)(platform, n, filled, { cwd: repoRoot, ...(rp ? { repo: repoArg } : {}) });
+    if (edit?.ok) { ok(`preview ${url}`); return; }
+    const line = `the PR/MR is open, but its Preview line could not be filled (${String(edit?.reason || 'unknown').split('\n')[0]}) — the preview should be at ${url}`;
+    if (rp) notes.push(line); else warn(line);
   }
   if (auto) {
     // The PR is open whatever happens next: a record that cannot be written is said, never a failure.

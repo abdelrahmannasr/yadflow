@@ -612,14 +612,15 @@ export function buildPrArgs(platform, { title, body, base, head, reviewers = [],
 
 // ---- the repo a call names, and its labels (EP-autopilot-run-S08 R36, R38) ----------------------------------
 // The runner names the repo from the registry on every platform call, never the checkout's remote. `t` is
-// `{ platform, host, repo }`: `host` a plain host name, `repo` its path there (`owner/name`, or
-// `group/sub/project` on GitLab). Both come from a shared file, so each is checked before it is used.
+// `{ platform, host, repo }`: `host` a plain host name, `repo` its path there (`owner/name` on GitHub, exactly two
+// parts; `group/sub/project` on GitLab). Both come from a shared file, so each is checked before it is used.
 const REPO_PART = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
-export const repoPathOk = (p) => typeof p === 'string' && p.length <= 255 && p.split('/').length >= 2
+export const repoPathOk = (p, platform = 'gitlab') => typeof p === 'string' && p.length <= 255
+  && (platform === 'github' ? p.split('/').length === 2 : p.split('/').length >= 2)
   && p.split('/').every((x) => REPO_PART.test(x) && !/\.\.|\.git$/i.test(x));
 // `t` checked whole: the same object back, or null.
 export function repoTarget(t) {
-  if (!t || !cliFor(t.platform) || !plainHost(t.host) || !repoPathOk(t.repo)) return null;
+  if (!t || !cliFor(t.platform) || !plainHost(t.host) || !repoPathOk(t.repo, t.platform)) return null;
   return { platform: t.platform, host: t.host, repo: t.repo };
 }
 // What `--repo` takes: `HOST/OWNER/REPO` for gh; a URL for glab, which cannot tell a host from a group.
@@ -629,11 +630,13 @@ export function repoFlag(t) {
   return ok.platform === 'github' ? `${ok.host}/${ok.repo}` : `https://${ok.host}/${ok.repo}`;
 }
 
-// A label name yad sends: 1 to 50 characters (GitHub's limit), no control character, no comma (`--label a,b`
-// and GitLab's `labels=` split on it), no leading `-` or space, and no trailing space.
+// A label name yad sends: 1 to 50 characters (GitHub's limit), no control or format character (a bidi or
+// zero-width mark), no comma (`--label a,b` and GitLab's `labels=` split on it), no leading `-` or space, no
+// trailing space, and not `.` or `..` (each is a path step in the label's API address).
 // eslint-disable-next-line no-control-regex
-const LABEL_BAD = /[\u0000-\u001f\u007f-\u009f\u2028\u2029,]/;
-export const labelNameOk = (n) => typeof n === 'string' && n.length >= 1 && n.length <= 50 && n.trim() === n && !n.startsWith('-') && !LABEL_BAD.test(n);
+const LABEL_BAD = /[\u0000-\u001f\u007f-\u009f\u2028\u2029,\p{Cf}]/u;
+export const labelNameOk = (n) => typeof n === 'string' && n.length >= 1 && n.length <= 50 && n.trim() === n && !n.startsWith('-')
+  && n !== '.' && n !== '..' && !LABEL_BAD.test(n);
 const LABEL_COLOR = /^[0-9a-f]{6}$/i;
 // The HTTP status of a failed `gh api` / `glab api` call, read the way protection.mjs `httpStatus` reads it (that
 // module imports this one, so the four forms are kept here too), or null.
@@ -649,12 +652,16 @@ const labelAt = (t, name) => (t.platform === 'github'
 const firstLine = (s, or) => String(s || '').split('\n').find((l) => l.trim()) || or;
 
 // Whether label `name` exists on repo `t`: `{ ok: true, exists }`, or `{ ok: false, reason }` when it cannot be
-// read. Only a 404 is "it does not exist"; any other failure is unread, never missing. Never throws.
+// read. Only "this label is not there" is missing; any other failure is unread, never missing. On GitHub that
+// is a 404 (it cannot tell a missing label from a repo the login cannot see, so a later create says both); on
+// GitLab it is a 404 whose body says `Label Not Found` (a `Project Not Found` 404 is unread), as protection.mjs
+// reads a branch's 404. Never throws.
 export function labelState(t, name, { runner = run } = {}) {
   const at = repoTarget(t);
   if (!at) return { ok: false, reason: 'the repo is not named by a platform, a plain host and a repo path' };
   if (!labelNameOk(name)) return { ok: false, reason: 'the label name is not one yad sends' };
-  const r = runner(cliFor(at.platform), ['api', '--hostname', at.host, labelAt(at, name)], { timeout: 30000 });
+  let r;
+  try { r = runner(cliFor(at.platform), ['api', '--hostname', at.host, labelAt(at, name)], { timeout: 30000 }); } catch (e) { return { ok: false, reason: `the label could not be read (${e?.message || e})` }; }
   if (r?.ok) {
     let v;
     try { v = JSON.parse(r.stdout); } catch { return { ok: false, reason: 'the label answer could not be read' }; }
@@ -662,7 +669,7 @@ export function labelState(t, name, { runner = run } = {}) {
     const same = typeof v?.name === 'string' && v.name.toLowerCase() === name.toLowerCase();
     return same ? { ok: true, exists: true } : { ok: false, reason: 'the label answer names another label' };
   }
-  if (statusOf(r) === 404) return { ok: true, exists: false };
+  if (statusOf(r) === 404 && (at.platform === 'github' || /"message"\s*:\s*"404 Label Not Found"/.test(`${r?.stdout || ''}`))) return { ok: true, exists: false };
   return { ok: false, reason: firstLine(r?.stderr, 'the label could not be read') };
 }
 
@@ -677,11 +684,18 @@ export function createLabel(t, name, { color = '5319e7', description = '', runne
   if (typeof description !== 'string' || description.length > 100 || LABEL_BAD.test(description.replace(/,/g, ''))) return { ok: false, reason: 'the label description is not plain text of at most 100 characters' };
   const where = at.platform === 'github' ? `repos/${at.repo}/labels` : `projects/${encodeURIComponent(at.repo)}/labels`;
   const fields = [`name=${name}`, `color=${at.platform === 'github' ? color : `#${color}`}`, ...(description ? [`description=${description}`] : [])];
-  const r = runner(cliFor(at.platform), ['api', '--hostname', at.host, '-X', 'POST', where, ...fields.flatMap((f) => ['-f', f])], { timeout: 30000 });
-  if (r?.ok) return { ok: true };
+  let r;
+  try { r = runner(cliFor(at.platform), ['api', '--hostname', at.host, '-X', 'POST', where, ...fields.flatMap((f) => ['-f', f])], { timeout: 30000 }); } catch (e) { return { ok: false, reason: `the label could not be made (${e?.message || e})` }; }
+  if (r?.ok) {
+    // The answer must be the label asked for.
+    let v;
+    try { v = JSON.parse(r.stdout); } catch { return { ok: false, reason: 'the platform\'s answer to the new label could not be read' }; }
+    return typeof v?.name === 'string' && v.name.toLowerCase() === name.toLowerCase() ? { ok: true } : { ok: false, reason: 'the platform answered with another label' };
+  }
   // Made by someone else meanwhile: GitHub answers 422 `already_exists`, GitLab 409.
   const status = statusOf(r);
   if (status === 409 || (status === 422 && /already_exists/.test(`${r?.stdout || ''}${r?.stderr || ''}`))) return { ok: true, existed: true };
+  if (status === 404) return { ok: false, reason: 'the label or the repo could not be found (HTTP 404 — the login may not see the repo)' };
   return { ok: false, reason: firstLine(r?.stderr, 'the label could not be made') };
 }
 

@@ -47,6 +47,11 @@ export function actorBlock(a) {
 
 export const AUTOPILOT_LABEL = 'autopilot';
 const MARKER = /<!--\s*yad-autopilot:([\s\S]*?)-->/g;
+// Any start of a yad-autopilot comment — the PR marker above, the review marker (`yad-autopilot-review:`), in any
+// case or spacing. Text the runner did not write (a commit, a template) must hold none: `prActor` trusts the
+// description of a PR whose author is trusted, so a marker there would be read as the runner's own.
+const ANY_MARKER = /<!--\s*yad-autopilot/i;
+export const holdsMarker = (s) => typeof s === 'string' && ANY_MARKER.test(s);
 
 // One marker's JSON: exactly `run` and `actor`, a whole block, and the block's run is the marker's run.
 function markerActor(raw) {
