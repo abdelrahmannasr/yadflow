@@ -162,6 +162,11 @@ test('S08 R14: a prepared session that is hand-made, copied, or made for other i
   }
   assert.equal(s.read('record.json'), null, 'no session started');
   assert.equal(fs.readdirSync(s.tmp).length, 2, 'a prepared session that was not taken keeps its folders');
+  // `versionTimeoutMs` is prepareWriter's alone: giving it to one call and not the other changes nothing.
+  const p2 = prepareWriter({ ...s.inputs, versionTimeoutMs: 5000 });
+  assert.equal(p2.ok, true, p2.why);
+  const r2 = await startWriter({ ...s.inputs, prepared: p2 });
+  assert.equal(r2.ok, true, r2.why);
   // Still usable with its own inputs.
   const r = await startWriter({ ...s.inputs, prepared: p });
   assert.equal(r.ok, true, r.why);
@@ -179,6 +184,12 @@ test('S08 R14: a refused prepare leaves no folder; a version with no answer is n
     assert.equal(x.ok, false);
     assert.match(x.why, /versionTimeoutMs/);
   }
+  // A zsh folder that can be written is refused before `claude --version` runs with it.
+  const writable = ({ tmp }) => fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'yad-session-zdot-')));
+  const open = prepareWriter({ ...s.inputs, makeZdot: writable });
+  assert.equal(open.ok, false);
+  assert.match(open.why, /the folder for zsh is not empty and read-only/);
+  assert.deepEqual(fs.readdirSync(s.tmp), []);
   assert.equal(s.versionCalls().length, 0);
 
   const failed = prepareWriter({ ...s.inputs, env: { ...s.ownerEnv, FAKE_VERSION_FAIL: '1' } });

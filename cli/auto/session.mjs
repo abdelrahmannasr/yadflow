@@ -270,11 +270,12 @@ export function addOnsOf(init) {
 // A prepared session is for ONE start: startWriter({ ...opts, prepared }) uses its settings, environment, folders
 // and program unchanged, and calls `cleanup` when the session is over, or when it refuses after taking it. It takes
 // only an object prepareWriter made (a hand-made one could carry a login the clean environment dropped), only once,
-// and only with the same preparing inputs (the worktree, the Product, the repos, the marker, the program, `env`
-// and the test-only ones): a session for another worktree would get a PATH checked against the wrong folders.
+// and only with the same preparing inputs (the worktree, the Product, the repos in order, the marker, the program,
+// the same `env` object, and the test-only ones; `versionTimeoutMs` is prepareWriter's alone): a session for
+// another worktree would get a PATH checked against the wrong folders.
 // A caller that never starts the session (S10 said no) calls `cleanup` itself.
 const PREPARED = new WeakMap();
-const PREP_KEYS = ['worktree', 'productRoot', 'marker', 'claudeBin', 'engineRoot', 'node', 'env', 'tmp', 'zsh', 'makeZdot', 'versionTimeoutMs'];
+const PREP_KEYS = ['worktree', 'productRoot', 'marker', 'claudeBin', 'engineRoot', 'node', 'env', 'tmp', 'zsh', 'makeZdot'];
 function prepInputs(o) {
   const { claudeBin = 'claude', env = process.env, tmp = os.tmpdir(), repoDirs = [], zsh = ZSH_PATH, makeZdot = makeZdotDir } = o;
   return { ...o, claudeBin, env, tmp, repoDirs, zsh, makeZdot };
@@ -319,6 +320,9 @@ function prepare(opts, { readVersion }) {
       childEnv.PATH = sessionPath(childEnv.PATH, forbidden);
       if (!childEnv.PATH) return no(NO_PATH);
     }
+    // Checked before `claude --version` runs with them, and again right before the start.
+    if (!emptyDirOk(emptyDir)) return no('the folder for gh and glab is not empty, so the session was not started');
+    if (!zdotDirOk(zdotDir)) return no('the folder for zsh is not empty and read-only, so the session was not started');
     const prog = programPath(claudeBin, childEnv, forbidden);
     if (!prog.bin) return no(prog.why);
     let version = null;
