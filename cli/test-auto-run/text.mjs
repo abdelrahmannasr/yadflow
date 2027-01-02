@@ -24,7 +24,6 @@ const OVER = new Map([
   ['  plan 3fa1c2e4b0d9 · ceiling $8.40 and 12 h 40 min of agent work (2× the plan) · merges: off, you merge each PR', 112],
   ['  plan 3fa1c2e4b0d9 · ceiling $8.40 and 12 h 40 min of agent work (2× the plan) · merges: on (the runner merges task PRs)', 121],
   ['  ! W2 time at the plan · agent work 6 h 25 min of 6 h 20 min planned · the run goes on; it stops at 12 h 40 min', 112],
-  [`${' '.repeat(56)}set a new ceiling (agent work, in minutes) and go on`, 108],
 ]);
 function widthOk(lines) {
   for (const l of lines) {
@@ -154,7 +153,7 @@ test('S08 T04: section 6, the S6, S8 and S11 forms (TC-108: what and so far in a
     '  so far: $7.00 · agent work 12 h 41 min',
     '  your choices:',
     '    yad auto resume G-engine-open-15 --ceiling-cost <µ$> --ceiling-time <min>',
-    `${' '.repeat(56)}set a new ceiling (agent work, in minutes) and go on`,
+    `${' '.repeat(48)}set a new ceiling (agent work, in minutes) and go on`,
     '    yad auto resume G-engine-open-15 --skip EP-engine-fixes-S02/engine/implement',
     '                                                        skip it; 3 units that need it are held',
     '    yad auto resume G-engine-open-15 --end              end the run here',
@@ -166,7 +165,8 @@ test('S08 T04: section 6, the S6, S8 and S11 forms (TC-108: what and so far in a
   assert.equal(what({ trigger: 'time at the new ceiling', ceiling: { costMicroUsd: 9_000_000, timeMin: 900 }, measured: { timeMin: 900 } }),
     '  what: time at the new ceiling · agent work 15 h 00 min, ceiling 15 h 00 min');
   assert.equal(what({ rule: 'S11', trigger: 'forecast time at 2× the plan' }), '  what: a firmer plan finishes at 2× the chosen plan');
-  assert.equal(what({ rule: 'S8', reason: 'usage-unreadable', trigger: 'the plan has no budget' }), '  what: the plan has no usable budget for this unit; run yad auto plan again');
+  assert.equal(what({ rule: 'S8', reason: 'usage-unreadable', fromPlan: true, trigger: 'the plan has no budget' }), '  what: the plan has no usable budget for this unit; run yad auto plan again');
+  assert.equal(what({ rule: 'S8', reason: 'usage-unreadable', trigger: 'usage cannot be read: a step' }), '  what: usage cannot be read: a step');
   assert.equal(what({ rule: 'S8', reason: 'reviewer-unavailable', trigger: null }), '  what: Codex did not answer (its limit, or no reply); code reviews wait for Codex');
   assert.equal(what({ rule: 'S8', reason: 'head-moved', trigger: null }), '  what: the worktree HEAD moved during the session');
   assert.equal(what({ rule: 'S4', trigger: 'gh secret … [masked]' }), '  what: gh secret … [masked]');
@@ -183,6 +183,9 @@ test('S08 T04: a choice line: the meaning at column 56, or on the next line for 
   assert.equal(long.length, 2);
   assert.equal(long[1], `${' '.repeat(56)}go on from this unit`);
   assert.equal(choiceLines(`yad auto resume ${'G-' + 'a'.repeat(32)}`, 'x').length, 1);
+  // A meaning that would pass 100 columns at column 56 starts further left, and ends at column 100.
+  const wide = choiceLines(`yad auto resume ${'G-' + 'a'.repeat(48)}`, 'm'.repeat(50));
+  assert.equal(cols(wide[1]), WIDTH);
 });
 
 const END = { state: 'finished', runId: RUN, goalId: GOAL, units: { total: 18, done: 14, skipped: 1, held: 3 },

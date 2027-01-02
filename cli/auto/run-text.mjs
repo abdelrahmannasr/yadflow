@@ -6,7 +6,8 @@
 //
 // Pure: it reads no file, no clock and no environment. Money is `usd` (cents, rounded half up from µ$) and a
 // duration is `workTime` (`2 h 05 min`, `11 min`), both from the report page, so the run and the report read the
-// same. Every value that comes from a file (a reason, a trigger, a version, a path) goes through forTerminal.
+// same. Every free text that comes from a file (a reason, a trigger, a version, a path, a gate name) goes through
+// forTerminal; the ids (goal, run, unit, stop) are checked by the caller's record code before they reach here.
 import { c, forTerminal } from '../lib.mjs';
 import { acts, usd, workTime } from './view/page.mjs';
 import { CEILING_PERMILLE, HALTS_TO_STOP, ruleById } from './stops.mjs';
@@ -116,28 +117,32 @@ const REASON_WHAT = Object.freeze({
 });
 
 // A choice: the command, then its meaning at CHOICE_COLUMN; a command too long for that puts the meaning on the
-// next line, at the same column (section 6).
+// next line, at the same column (section 6). A meaning that would then pass WIDTH starts further left, so the
+// line ends at WIDTH (the S6 choice: the design writes it as one line of 128 columns).
 export function choiceLines(command, meaning) {
   const lead = `    ${command}`;
+  const len = [...meaning].length;
   if ([...lead].length + 2 <= CHOICE_COLUMN) return [`${lead}${' '.repeat(CHOICE_COLUMN - [...lead].length)}${meaning}`];
-  return [lead, `${' '.repeat(CHOICE_COLUMN)}${meaning}`];
+  return [lead, `${' '.repeat(Math.max(4, Math.min(CHOICE_COLUMN, WIDTH - len)))}${meaning}`];
 }
 
-function stopWhat({ rule, reason, trigger, measured = {}, ceiling = {} }) {
+function stopWhat({ rule, reason, trigger, fromPlan = false, measured = {}, ceiling = {} }) {
   if (rule === 'S6') {
     const m = /^(cost|time) at (.+)$/.exec(String(trigger ?? ''));
     if (m && m[1] === 'cost') return `${m[0]} · ${usd(measured.costMicroUsd)}, ceiling ${usd(ceiling.costMicroUsd)}`;
     if (m) return `${m[0]} · agent work ${workTime(measured.timeMin)}, ceiling ${workTime(ceiling.timeMin)}`;
   }
   if (rule === 'S11') return 'a firmer plan finishes at 2× the chosen plan';
-  if (rule === 'S8' && (reason === 'usage-unreadable' || reason === 'reviewer-unavailable')) return REASON_WHAT[reason];
+  // The design's usage-unreadable words are for a budget the plan does not give (R6: the caller says `fromPlan`);
+  // a usage read that failed (R27) keeps its own trigger.
+  if (rule === 'S8' && ((reason === 'usage-unreadable' && fromPlan) || reason === 'reviewer-unavailable')) return REASON_WHAT[reason];
   if (trigger) return plain(trigger);
   return REASON_WHAT[reason] ?? ruleById(rule)?.name ?? 'a stop rule fired';
 }
 
 // `stopId` (`stop-<n>`), `rule`, `unit`, `runId`, `goalId`, `reason` and `trigger` (the stop record's), `held` (how
 // many units a `--skip` of this unit holds), `costSoFar` (µ$) and `timeSoFar` (agent minutes). For S6, `measured`
-// and `ceiling` ({costMicroUsd, timeMin}). `resumeReady`: false until S09 ships `resume` (the dim line).
+// and `ceiling` ({costMicroUsd, timeMin}). `fromPlan`: an S8 `usage-unreadable` stop for a budget the plan lacks (R6). `resumeReady`: false until S09 ships `resume` (the dim line).
 export function stopLines(stop = {}, { paint = c, resumeReady = false } = {}) {
   const { stopId, rule, unit, runId, goalId, held, costSoFar, timeSoFar } = stop;
   const r = ruleById(rule);
