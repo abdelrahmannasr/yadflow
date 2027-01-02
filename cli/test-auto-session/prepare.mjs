@@ -123,8 +123,10 @@ test('S08 R14: startWriter uses the prepared settings, environment and program u
   // What the child got is what S10 read.
   const rec = JSON.parse(s.read('record.json'));
   assert.deepEqual(JSON.parse(rec.argv[rec.argv.indexOf('--settings') + 1]), settingsBefore);
-  // macOS adds `__CF_USER_TEXT_ENCODING` to every process it starts; it holds no secret and is not ours.
-  const childEnv = Object.fromEntries(Object.entries(rec.env).filter(([k]) => k !== '__CF_USER_TEXT_ENCODING'));
+  // macOS adds `__CF_USER_TEXT_ENCODING` to every process it starts, and Node adds `NODE_V8_COVERAGE` when the
+  // tests run with coverage; neither holds a secret, and neither is ours.
+  const added = new Set(['__CF_USER_TEXT_ENCODING', ...(process.env.NODE_V8_COVERAGE ? ['NODE_V8_COVERAGE'] : [])]);
+  const childEnv = Object.fromEntries(Object.entries(rec.env).filter(([k]) => !added.has(k)));
   assert.deepEqual(childEnv, envBefore);
   assert.equal(s.versionCalls().length, 1, 'the start reads no second version');
   assert.deepEqual(fs.readdirSync(s.tmp), [], 'the start removed the prepared folders');

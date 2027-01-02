@@ -204,7 +204,9 @@ export function programPath(name, env, forbidden = []) {
 // lib.mjs's `run` shape, for `codex --version`, with a time limit: a version check that hangs must not hold the
 // runner for good. SIGKILL at the limit; a time-out is no answer.
 const versionRunner = (timeout) => (cmd, args, opts = {}) => {
-  const r = spawnSync(cmd, args, { env: opts.env, ...(opts.cwd ? { cwd: opts.cwd } : {}), timeout, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+  // A copy: Node adds NODE_V8_COVERAGE to the env object it is given when coverage is on, and the caller's object
+  // becomes the prepared session's env.
+  const r = spawnSync(cmd, args, { env: { ...opts.env }, ...(opts.cwd ? { cwd: opts.cwd } : {}), timeout, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
   return { ok: !r.error && r.status === 0, code: r.status, stdout: (r.stdout || '').trim(), stderr: (r.stderr || '').trim() };
 };
 
@@ -505,7 +507,9 @@ export async function startWriter(opts = {}) {
       if (!addOns && ev.type !== 'system') refuse(`an event of type ${shownName(ev.type)} came before the init event, so the add-ons could not be read first`);
     };
     h = startGroup(bin, args, {
-      cwd: worktree, env: childEnv, input: prompt, onSpawn, onHandle,
+      // A copy: the prepared env is frozen, and Node's spawn adds NODE_V8_COVERAGE to the object it is
+      // given when coverage is on. The answer still gives the prepared object itself.
+      cwd: worktree, env: { ...childEnv }, input: prompt, onSpawn, onHandle,
       // The parser first: a caller's onLine that throws must not cost it the line.
       onLine: (line) => {
         if (addOnWhy) return;
