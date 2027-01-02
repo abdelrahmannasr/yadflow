@@ -32,8 +32,10 @@ export const END_REF = 'end';
 const count = (n) => (isInt(n) ? String(n) : NA);
 
 // The notice's one line. `ref` is a stop id (`stop-<n>`), a warning's rule id, or END_REF; `rule` a rule id of the
-// table. The end notice (ui-design section 9) takes `numbers.done` and `numbers.held`, the run's unit counts.
-export function noticeText({ goalId, ref, rule, run: runId, numbers = {} }) {
+// table. The end notice (ui-design section 9) takes `numbers.done` and `numbers.held`: the `end` record's
+// `units.done` and `units.held`, whole-number counts (not the `held` list of {unit, because}).
+export function noticeText({ goalId, ref, rule, run: runId, numbers: given } = {}) {
+  const numbers = given ?? {};
   const r = ruleById(rule);
   const goal = goalIdOk(goalId) ? goalId : 'the goal';
   const parts = [];
@@ -57,8 +59,12 @@ export function noticeText({ goalId, ref, rule, run: runId, numbers = {} }) {
 }
 
 // The real desktop runner: osascript with the text as an argument (never inside the script), so no quoting can
-// break out of it. Passed only by the hook.
-export const desktopRunner = (text) => run('osascript', ['-e', 'on run argv', '-e', `display notification (item 1 of argv) with title "${NOTICE_TITLE}"`, '-e', 'end run', text]);
+// break out of it. Passed only by the hook. It is ended after DESKTOP_TIMEOUT_MS, which reads as not sent.
+export const DESKTOP_TIMEOUT_MS = 10_000;
+export const desktopRunner = (text) => run('osascript', ['-e', 'on run argv', '-e', `display notification (item 1 of argv) with title "${NOTICE_TITLE}"`, '-e', 'end run', text], { timeout: DESKTOP_TIMEOUT_MS });
+
+// The last step before a notice's text reaches the terminal or the desktop: the terminal-safe filter.
+export const sendableText = (text) => forTerminal(text);
 
 // Send one notice. → { sent: [channels], held, text }.
 // The end notice (ref END_REF) goes to the terminal and the desktop only: the `end` record is its log line, so no
@@ -66,16 +72,18 @@ export const desktopRunner = (text) => run('osascript', ['-e', 'on run argv', '-
 // The text passes through forTerminal before it reaches the terminal or the desktop.
 // `stopped`: true/false, or undefined to read it (autopilotStopped). `desktop(text)`: the desktop runner, none by
 // default. `out(line)`: the terminal, stderr by default. `platform`: process.platform by default.
-export function notify(root, goalId, ref, { rule, run: runId, numbers = {}, stopped, desktop = null, out, platform = process.platform, now = Date.now() } = {}) {
+// A terminal that cannot be written (EPIPE) is not recorded as sent; the log and the desktop still are.
+export function notify(root, goalId, ref, { rule, run: runId, numbers, stopped, desktop = null, out, platform = process.platform, now = Date.now() } = {}) {
   const isStop = /^stop-[1-9][0-9]*$/.test(String(ref));
+  const isEnd = ref === END_REF;
   const halted = stopped === undefined ? autopilotStopped(root) : stopped === true;
   if (halted && !isStop) return { sent: [], held: true, text: null };
-  const isEnd = ref === END_REF;
-  const text = forTerminal(noticeText({ goalId, ref, rule, run: runId, numbers }));
+  const text = sendableText(noticeText({ goalId, ref, rule, run: runId, numbers: numbers ?? {} }));
   const sent = [];
   const record = (channel) => { if (!isEnd) appendRunLog(root, goalId, { type: 'notice', channel, ref }, { now }); sent.push(channel); };
-  (out ?? ((line) => process.stderr.write(`${line}\n`)))(text);
-  record('terminal');
+  let wrote = true;
+  try { (out ?? ((line) => process.stderr.write(`${line}\n`)))(text); } catch { wrote = false; }
+  if (wrote) record('terminal');
   if (!isEnd) record('log');
   if (platform === 'darwin' && typeof desktop === 'function') {
     let r;
@@ -114,9 +122,11 @@ function chosenScenario(rec) {
   return typeof want === 'string' ? list.find((s) => s && s.id === want) ?? null : null;
 }
 
-// The newest sampler reading of each window, in ‰.
+// The newest sampler reading of each window, in ‰. A reading that is not a finite number >= 0 is passed over, so
+// it cannot hide an older one.
 function windowsNow(readings = []) {
-  const last = (k) => { for (let i = readings.length - 1; i >= 0; i--) if (typeof readings[i]?.[k] === 'number') return Math.round(readings[i][k] * 10); return null; };
+  const ok = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const last = (k) => { for (let i = readings.length - 1; i >= 0; i--) if (ok(readings[i]?.[k])) return Math.round(readings[i][k] * 10); return null; };
   return { fiveHourPermille: last('fiveHourPct'), weekPermille: last('weekPct') };
 }
 
@@ -152,7 +162,9 @@ function resumeCeiling(records) {
 // writes carries it (EP-autopilot-run-S08, R27), and its own S8 stops their reason word: `log-unreadable` for
 // unreadable run log lines, `usage-unreadable` for no plan, no chosen scenario or usage that cannot be read. The
 // answer's `reason` stays the plain text it was.
-export function checkUsage(root, goalId, { readings, home = os.homedir(), run: runId, unit, budgetOf, now = Date.now(), ...send } = {}) {
+export function checkUsage(root, goalId, { readings, home = os.homedir(), run: runId, unit, budgetOf, now = Date.now(), stopped, desktop, out, platform } = {}) {
+  // Only the notice's own senders are passed on: a caller's rule, trigger, reason or step never reaches a stop.
+  const send = Object.fromEntries(Object.entries({ stopped, desktop, out, platform }).filter(([, v]) => v !== undefined));
   if (!goalIdOk(goalId)) return { fired: [], skipped: [], stopped: true, reason: 'bad goal id' };
   const log = readRunLogFull(root, goalId);
   const records = log.records;

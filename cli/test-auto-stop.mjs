@@ -1075,12 +1075,52 @@ test('T08 (R44): the end notice is section 9\'s text, on the terminal and the de
   } finally { g.done(); }
 });
 
-test('T08: a notice\'s text passes through the terminal-safe filter; a goal id that is not one never reaches it', () => {
+test('T08: a goal or run id that is not one never reaches a notice; the terminal-safe filter clears ESC and U+202E', () => {
   const g = runGoal();
   try {
     const f = senders();
     const r = N.notify(g.T, 'G-x\u001b[31m', N.END_REF, { run: 'R-1\u0007', numbers: { done: 1, held: 0 }, ...f.send, now: NOW8 });
     assert.equal(r.text, 'Autopilot run finished · goal the goal · 1 done, 0 held · yad auto status <goal-id>');
-    for (const t of [...f.lines, ...f.desk]) assert.ok(![...t].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127), JSON.stringify(t));
   } finally { g.done(); }
+  // The filter itself: the last step of every notice's text.
+  assert.equal(N.sendableText('run \u001b[31mred\u001b[0m · goal \u202eG-x'), 'run  [31mred [0m · goal  G-x');
+  assert.equal(N.sendableText('Autopilot run finished · 14 done, 3 held · $1.00 · 2×'), 'Autopilot run finished · 14 done, 3 held · $1.00 · 2×');
+});
+
+test('T08: checkUsage passes on only the senders: a rule, trigger, reason or step in its options never reaches a stop', () => {
+  const g = runGoal([{ usage: { costMicroUsd: 2_000_000 }, elapsedMin: 1 }]);
+  try {
+    const f = senders();
+    const r = N.checkUsage(g.T, 'G-x', { readings: [], unit: UNIT, now: NOW8, ...f.send, rule: 'S1', trigger: 'git push --force', reason: 'head-moved', step: 'implement' });
+    assert.deepEqual(r.fired, ['S6', 'W1']);
+    const [s] = stopsOf(g.T);
+    assert.deepEqual([s.rule, s.trigger, 'reason' in s, 'step' in s, s.unit], ['S6', 'cost at 2× the plan', false, false, UNIT]);
+    assert.equal(f.lines.length, 2, 'the senders still reach the notices');
+  } finally { g.done(); }
+});
+
+test('T08: a terminal that throws (EPIPE) still answers, with the log and the desktop sent; numbers: null does not throw', () => {
+  const g = runGoal();
+  try {
+    const f = senders();
+    const epipe = () => { throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }); };
+    const r = N.notify(g.T, 'G-x', 'W1', { rule: 'W1', numbers: { measured: 1, planned: 1 }, ...f.send, out: epipe, now: NOW8 });
+    assert.deepEqual(r.sent, ['log', 'desktop']);
+    assert.deepEqual(R.readRunLog(g.T, 'G-x').filter((x) => x.type === 'notice').map((x) => x.channel), ['log', 'desktop']);
+    const end = N.notify(g.T, 'G-x', N.END_REF, { numbers: null, ...f.send, out: epipe, now: NOW8 });
+    assert.deepEqual(end.sent, ['desktop']);
+    assert.equal(end.text, 'Autopilot run finished · goal G-x · not available done, not available held · yad auto status G-x');
+    assert.match(N.noticeText({ goalId: 'G-x', ref: 'W2', rule: 'W2', numbers: null }), /time not available of not available planned/);
+  } finally { g.done(); }
+});
+
+test('T08: a newest window reading that is NaN, Infinity or negative does not hide an older 85% one (W3 fires)', () => {
+  for (const bad of [NaN, Infinity, -1]) {
+    const g = runGoal([{ usage: { costMicroUsd: 10 }, elapsedMin: 1 }]);
+    try {
+      const r = N.checkUsage(g.T, 'G-x', { readings: [{ fiveHourPct: 85 }, { fiveHourPct: bad }], now: NOW8, ...senders().send });
+      assert.deepEqual(r.fired, ['W3'], String(bad));
+      assert.equal(R.readRunLog(g.T, 'G-x').find((x) => x.type === 'warning').measured, 850);
+    } finally { g.done(); }
+  }
 });
