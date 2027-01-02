@@ -4,11 +4,13 @@
 // on the Product.
 import path from 'node:path';
 import fs from 'node:fs';
-import { c, log, ok, info, warn, hand, fail, run, exists, readJSON } from './lib.mjs';
+import { c, log, ok, info, warn, hand, fail, run, exists, readJSON, quietly, isPlainObject } from './lib.mjs';
 import { productConfigPath, settingsEditHint } from './manifest.mjs';
 import {
   detectPlatform, createPr, platformLogin, resolveBaseBranch, prNumberFromUrl, editPrBody, forkBranch, forkBranchWords, branchTaskId,
+  hostFromGitUrl, plainHost, repoTarget, repoFlag, labelNameOk,
 } from './platform.mjs';
+import { repoPathFromGitUrl } from './protection.mjs';
 import { taskFromBranch } from './commit.mjs';
 import { parseReviewBranch, artifactFromBase, gateCapFor, capLimit, peopleWord, gateRuleSum, gateRuleEnforced, legacyLogins } from './epic-state.mjs';
 import { activePeople } from './people.mjs';
@@ -303,25 +305,88 @@ export function suggestReviewers(repoRoot, baseBranch, platform, { remote } = {}
   return { lines };
 }
 
+// The repo a registry entry names, as `{ platform, host, repo }` (platform.mjs `repoTarget`), from its `git_url`;
+// null when the entry names none yad may send. The runner names the repo this way on every platform call (R36, R38).
+export function registryTarget(meta, platform = meta?.platform) {
+  const url = typeof meta?.git_url === 'string' ? meta.git_url.trim() : '';
+  if (!url || url.startsWith('-')) return null;
+  return repoTarget({ platform, host: plainHost(hostFromGitUrl(url)), repo: repoPathFromGitUrl(url) });
+}
+
+// The runner path's own inputs (EP-autopilot-run-S08 R36, Owner decision 17), checked before anything runs:
+// `{ clone, branch, sha, labels }` — the runner clone's folder, the branch the runner pushed, the exact SHA it
+// pushed there, and the labels the PR/MR is opened with. The reason they are wrong, or null when they are right.
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+function runnerInputsWrong(rp) {
+  if (!isPlainObject(rp)) return 'the runner path takes { clone, branch, sha, labels }';
+  if (typeof rp.clone !== 'string' || !path.isAbsolute(rp.clone) || CONTROL.test(rp.clone)) return 'the runner clone must be an absolute folder path';
+  if (typeof rp.branch !== 'string' || !rp.branch || rp.branch.startsWith('-') || CONTROL.test(rp.branch)) return 'the branch is not a branch name';
+  if (typeof rp.sha !== 'string' || !SHA.test(rp.sha)) return 'the SHA is not a full commit id';
+  if (!Array.isArray(rp.labels) || rp.labels.length > 10 || !rp.labels.every(labelNameOk) || new Set(rp.labels.map((l) => l.toLowerCase())).size !== rp.labels.length) {
+    return 'the labels must be a list of at most 10 different label names (1 to 50 characters, no comma, no control character, no leading -)';
+  }
+  return null;
+}
+
+// `yad open-pr`. With `opts.runnerPath` it is the runner's own path (EP-autopilot-run-S08 R36, Owner decision
+// 17): the runner already pushed the exact SHA, and starting `yad auto run` is the owner's approval, so this path
+// pushes nothing, reads no dial, prints nothing, leaves `process.exitCode` alone, opens the PR/MR with
+// `runnerPath.labels` and names the repo from the registry. It answers on every path: `{ ok: true, url, pr, … }`
+// or `{ ok: false, code, reason, hint }`. It is reached only in process: no flag of `yad open-pr` sets it.
+// Without it, every line, push and exit is the same as before.
 export async function runOpenPr(root, opts = {}) {
+  if (opts.runnerPath === undefined) return openPr(root, opts, null);
+  const wrong = runnerInputsWrong(opts.runnerPath);
+  if (wrong) return { ok: false, code: 'YAD-STATE-009', reason: wrong, hint: null };
+  const rp = { ...opts.runnerPath, labels: [...opts.runnerPath.labels] };
+  try {
+    return await quietly(() => openPr(root, opts, rp));
+  } catch (e) {
+    return { ok: false, code: e?.code || null, reason: e?.message || String(e), hint: e?.hint || null };
+  }
+}
+
+async function openPr(root, opts, rp) {
   log(c.bold('\nyad open-pr'));
-  const via = opts.via == null ? 'human' : opts.via;
-  if (!['auto', 'human'].includes(via)) throw err('YAD-STATE-009', `--via must be auto or human (got '${via}')`, '--via auto opens it on the standing approval (`yad dial open-pr`)');
+  // A refusal: said and exit 1, as always; on the runner path, thrown for `runOpenPr` to answer with.
+  const refuse = (message, hint = null) => {
+    if (rp) throw err('YAD-STATE-009', message, hint);
+    fail(message);
+    process.exitCode = 1;
+  };
+  if (rp && opts.via != null) throw err('YAD-STATE-009', 'the runner path takes no --via', 'leave via out: the runner path is its own');
+  const via = rp ? 'runner' : opts.via == null ? 'human' : opts.via;
+  if (!rp && !['auto', 'human'].includes(via)) throw err('YAD-STATE-009', `--via must be auto or human (got '${via}')`, '--via auto opens it on the standing approval (`yad dial open-pr`)');
+  if (rp && !opts.repo) throw err('YAD-STATE-009', 'the runner path needs the repo\'s registry name', 'pass repo: <name in .sdlc/repos.json>');
   // The code repo, judged first (E125): a registered entry yad runs no git in is refused, never swapped for
   // the folder this runs in.
-  const rr = codeRepoFor(root, opts);
-  if (rr.error) { fail(rr.error); process.exitCode = 1; return; }
-  const { repoRoot, meta } = rr;
-  if (!exists(path.join(repoRoot, '.git'))) { fail(`not a git repo: ${repoRoot}`); process.exitCode = 1; return; }
+  // The runner path takes only a repo the registry holds (strict): never the folder this runs in.
+  const rr = codeRepoFor(root, opts, { strict: !!rp });
+  if (rr.error) { refuse(rr.error); return; }
+  const { meta } = rr;
+  // The runner path works in the runner clone, never in the registered checkout (R18).
+  const repoRoot = rp ? rp.clone : rr.repoRoot;
+  if (!exists(path.join(repoRoot, '.git'))) { refuse(`not a git repo: ${repoRoot}`); return; }
 
   const remote = run('git', ['remote', 'get-url', 'origin'], { cwd: repoRoot }).stdout;
   const platform = opts.platform || meta?.platform || detectPlatform(remote);
-  if (!platform) { fail('could not detect platform (github/gitlab) — pass --platform'); process.exitCode = 1; return; }
+  if (!platform) { refuse('could not detect platform (github/gitlab) — pass --platform'); return; }
+  // The repo every platform call names on the runner path: the registry's, never the clone's remote.
+  const repoArg = rp ? repoFlag(registryTarget(meta, platform)) : null;
+  if (rp && !repoArg) throw err('YAD-STATE-009', `the registry entry of ${opts.repo} has no git_url that names a repo on a plain host`, 'set its git_url in .sdlc/repos.json');
 
-  const branch = run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }).stdout;
+  const branch = rp ? rp.branch : run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }).stdout;
+  if (rp) {
+    if (!run('git', ['check-ref-format', '--branch', branch], { cwd: repoRoot }).ok) throw err('YAD-STATE-009', 'the branch is not a branch name');
+    // Every commit read below is read from HEAD: it must be the SHA the runner pushed.
+    const head = run('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: repoRoot }).stdout;
+    if (head !== rp.sha) throw err('YAD-STATE-009', `the runner clone is at ${head || 'no commit'}, not at the pushed SHA ${rp.sha}`, 'check out the pushed SHA in the runner clone first');
+  }
   const stage = detectStage(root, repoRoot, branch, meta);
   // Before the Product review hand-off below, which pushes: --via auto never pushes what it refuses.
-  if (via === 'auto' && stage !== 'code-repo') throw err('YAD-STATE-009', 'only a task PR/MR in a code repo is opened with --via auto', 'a Product review or tooling PR is opened by a person');
+  if ((via === 'auto' || rp) && stage !== 'code-repo') throw err('YAD-STATE-009', `only a task PR/MR in a code repo is opened with ${rp ? 'the runner path' : '--via auto'}`, 'a Product review or tooling PR is opened by a person');
 
   // product-shape: this is a Shape artifact-review PR (review/EP-*/<artifact> head on the Product). The
   // artifact-review title, body, and ledger bookkeeping all live in `yad gate open` — delegate to it
@@ -355,8 +420,9 @@ export async function runOpenPr(root, opts = {}) {
 
   // `--via auto` (#356): opened on the project's standing approval, without asking. Everything it needs is
   // checked HERE, before the push, so a refusal leaves no pushed branch behind.
+  // The runner path checks the same branch and tasks, and reads no dial.
   let auto = null;
-  if (via === 'auto') {
+  if (via === 'auto' || rp) {
     const productRoot = opts.product || (exists(productConfigPath(root)) ? root : null);
     if (!productRoot) throw err('YAD-STATE-009', 'no Product found, so the open-pr dial and the lane cannot be read', 'run it from a repo inside the workspace, or pass --product <folder>');
     if (!meta?.name) throw err('YAD-STATE-009', `${repoRoot} is not a repo the Product registers, so it has no lane`, 'register it with `yad repo add`, or ask a person to open the PR/MR');
@@ -392,7 +458,7 @@ export async function runOpenPr(root, opts = {}) {
   const { base: baseBranch, source: baseSource, platformDefault } = resolveBaseBranch(platform, {
     cwd: repoRoot, explicit: opts.base, meta, productConfig: stage === 'code-repo' ? null : productConfig, runner: opts.runner,
   });
-  if (branch === baseBranch) { fail(`on ${baseBranch} — switch to your task branch first`); process.exitCode = 1; return; }
+  if (branch === baseBranch) { refuse(`on ${baseBranch} — switch to your task branch first`); return; }
   info(`base ${baseBranch} ${c.dim(`(from ${baseSource})`)}`);
   // A base that is not the remote's default is legitimate (stacked PRs, release branches) but it costs
   // the AI first pass, invisibly and irreversibly — so it is never silent. The REMEDY depends on where
@@ -441,26 +507,33 @@ export async function runOpenPr(root, opts = {}) {
     const strangers = ids.filter((t) => t.replace(/-T\d+$/, '') !== auto.story);
     if (strangers.length) throw err('YAD-STATE-009', `${branch} carries tasks of another story: ${strangers.join(', ')}`, 'a grouped PR/MR holds small tasks of ONE story; a person opens this one');
     const tasks = ids.map((t) => t.slice(auto.story.length + 1));
-    Object.assign(auto, { tasks, ...autoOpenCheck(auto.productRoot, { story: auto.story, tasks, repo: auto.repo }) });
+    // The dial and the lane's checks are read on --via auto only: the runner path is opened on the start of
+    // the run, and the runner closed the checks itself.
+    Object.assign(auto, { tasks, ...(rp ? {} : autoOpenCheck(auto.productRoot, { story: auto.story, tasks, repo: auto.repo })) });
     if (ids.length > 1) groupIds = ids;
-    info(`opened on the standing approval: the checks of ${ids.join(', ')} passed, and the open-pr dial is auto`);
+    if (!rp) info(`opened on the standing approval: the checks of ${ids.join(', ')} passed, and the open-pr dial is auto`);
   } else if (commitIds && commitIds.length > 1) {
     // The branch's own task first, so the body's Spec path is its story, not the newest commit's (#450).
     const own = (branchTaskId(branch) || '').toLowerCase();
     const at = commitIds.findIndex((t) => t.toLowerCase() === own);
     groupIds = at > 0 ? [commitIds[at], ...commitIds.filter((_t, i) => i !== at)] : commitIds;
   }
+  // What the runner path would have warned about, in its answer (it prints nothing).
+  const notes = [];
   if (groupIds) {
     info(`a grouped PR/MR: ${groupIds.join(', ')}`);
     const settings = readJSON(productConfigPath(opts.product || root), {}) || {};
-    for (const line of groupWarnings(repoRoot, baseRef, groupIds, settings)) warn(line);
+    for (const line of groupWarnings(repoRoot, baseRef, groupIds, settings)) { if (rp) notes.push(line); else warn(line); }
   }
 
   // Push the branch (sets upstream) using the user's own auth. Abort on failure — creating a PR for a
-  // branch that is not on the remote just fails with a more confusing error.
-  info(`pushing ${branch} …`);
-  const push = run('git', ['push', '-u', 'origin', branch], { cwd: repoRoot });
-  if (!push.ok) { fail(`git push failed — ${push.stderr.split('\n')[0] || 'unknown'}`); process.exitCode = 1; return; }
+  // branch that is not on the remote just fails with a more confusing error. Never on the runner path: the
+  // runner pushed the exact SHA itself (R18).
+  if (!rp) {
+    info(`pushing ${branch} …`);
+    const push = run('git', ['push', '-u', 'origin', branch], { cwd: repoRoot });
+    if (!push.ok) { fail(`git push failed — ${push.stderr.split('\n')[0] || 'unknown'}`); process.exitCode = 1; return; }
+  }
 
   // Under --via auto, the task it was checked for, written the canonical way; a grouped PR's body lists
   // every task it carries.
@@ -506,8 +579,9 @@ export async function runOpenPr(root, opts = {}) {
   // `creator` is injectable (mirrors gateOpen's) so a test can assert the base that reaches the
   // platform CLI without shelling out to gh/glab.
   const creator = opts.creator || createPr;
-  const r = creator(platform, { title, body, base: baseBranch, head: branch, assignees, cwd: repoRoot });
-  if (!r.ok) { fail(`could not open PR/MR — ${r.reason || 'unknown'}`); process.exitCode = 1; return; }
+  // The runner path adds its labels and names the repo; the object is otherwise the one it always was.
+  const r = creator(platform, { title, body, base: baseBranch, head: branch, assignees, cwd: repoRoot, ...(rp ? { labels: rp.labels, repo: repoArg } : {}) });
+  if (!r.ok) { refuse(`could not open PR/MR — ${r.reason || 'unknown'}`); return; }
   ok(`opened ${r.url}`);
   // A {pr} pattern can only be filled now the PR has a number: the description is edited once. The PR
   // is open whatever happens here — a failed edit is said, never a failure.
@@ -519,10 +593,24 @@ export async function runOpenPr(root, opts = {}) {
     const filled = url ? templateBody(repoRoot, platform, { ...bodyOpts, preview: `<${url}>` }) : null;
     if (url && filled === body) info(`this repo's PR/MR template has no ## Testing section, so the preview address was not written: ${url}`);
     else if (url) {
-      const edit = (opts.editBody || editPrBody)(platform, n, filled, { cwd: repoRoot });
+      const edit = (opts.editBody || editPrBody)(platform, n, filled, { cwd: repoRoot, ...(rp ? { repo: repoArg } : {}) });
       if (edit?.ok) ok(`preview ${url}`);
-      else warn(`the PR/MR is open, but its Preview line could not be filled (${String(edit?.reason || 'unknown').split('\n')[0]}) — the preview should be at ${url}`);
-    } else warn('the PR/MR is open, but its number could not be read from the URL, so the Preview line was left unfilled (`yad review context --pr <n>` gives the address)');
+      else {
+        const line = `the PR/MR is open, but its Preview line could not be filled (${String(edit?.reason || 'unknown').split('\n')[0]}) — the preview should be at ${url}`;
+        if (rp) notes.push(line); else warn(line);
+      }
+    } else {
+      const line = 'the PR/MR is open, but its number could not be read from the URL, so the Preview line was left unfilled (`yad review context --pr <n>` gives the address)';
+      if (rp) notes.push(line); else warn(line);
+    }
+  }
+  // The runner path ends here: the lane record, the approver count and the reviewer hints are the runner's
+  // business or only printed. `tasks` is every task the PR carries, as full ids.
+  if (rp) {
+    return {
+      ok: true, url: r.url, pr: Number(prNumberFromUrl(r.url)) || null, platform, stage, base: baseBranch, baseSource, branch, sha: rp.sha,
+      title, repo: meta.name, story: auto.story, task, tasks: groupIds || [task], labels: rp.labels, via, notes,
+    };
   }
   if (auto) {
     // The PR is open whatever happens next: a record that cannot be written is said, never a failure.
