@@ -90,7 +90,15 @@ test('units: heldBy gives every unit that depends on a unit, directly or not, in
 });
 
 test('units: a dependency on a lane that is not in the run — shipped, started by hand, or not in the goal (R1, R4)', () => {
-  // EP-one-S01 shipped: EP-one-S02 runs.
+  // The second run (Owner decision 13): EP-one-S01 shipped and out of the goal, so EP-one-S02 runs.
+  const epics = goalEpics();
+  epics.value[0].stories.shift();
+  const second = runUnits({ epics, plan: handPlan(), scenarioId: SCN,
+    ledger: [{ epic: 'EP-one', story: 'EP-one-S01', repo: 'engine', started: true, shipped: true }] });
+  assert.deepEqual([second.held, second.leftOut, second.total], [[], [], 15]);
+  assert.ok(unitsOf('EP-one-S02/engine').every((u) => second.runnable.includes(u)));
+  assert.deepEqual(second.units.find((u) => u.id === 'EP-one-S02/engine/spec').after, []);
+  // An earlier story that shipped (S00) does not hold anything; EP-one-S01 still holds EP-one-S02.
   const shipped = runUnits({ epics: goalEpics(), plan: handPlan(), scenarioId: SCN,
     ledger: [{ epic: 'EP-one', story: 'EP-one-S00', repo: 'engine', started: true, shipped: true }] });
   assert.deepEqual(shipped.held.map((h) => h.unit), unitsOf('EP-one-S02/engine'));
@@ -116,6 +124,9 @@ test('units: a dependency on a lane that is not in the run — shipped, started 
   // "Earlier" is by story number: S10 comes after S09.
   const ten = runUnits({ epics: [{ id: 'EP-x', stories: [{ id: 'EP-x-S10', repo: 'r' }, { id: 'EP-x-S09', repo: 'r' }] }] });
   assert.deepEqual(ten.held.map((h) => [h.unit, h.because]).slice(0, 1), [['EP-x-S10/r/spec', 'EP-x-S09/r/pr']]);
+  // A story id with no `-S<n>` comes after every numbered one.
+  const plain = runUnits({ epics: [{ id: 'EP-x', stories: [{ id: 'EP-x-extra', repo: 'r' }, { id: 'EP-x-S02', repo: 'r' }] }] });
+  assert.deepEqual([...new Set(plain.held.map((h) => `${h.unit.split('/')[0]} ${h.because}`))], ['EP-x-extra EP-x-S02/r/pr']);
 });
 
 test('units: a two-repo story is read by its story id, with one unit id per unit (R6, Reading 1)', () => {
@@ -261,5 +272,9 @@ test('units: a unit\'s model is its policy\'s plan or build tier, with effort "d
   }
   // P2: opus plans, sonnet builds.
   assert.deepEqual([unitModel(SCN, 'spec').model, unitModel(SCN, 'implement').model], ['opus', 'sonnet']);
+  // The plan's own inputs.json policies, when the caller passes them.
+  const mine = [{ id: 'P2-tiered', plan: 'sonnet', build: 'opus', review: 'x' }];
+  assert.deepEqual(unitModel(SCN, 'implement', mine), { model: 'opus', effort: 'default' });
+  for (const bad of [null, 'x', [null], [{ id: 'P2-tiered', plan: '' }]]) assert.equal(unitModel(SCN, 'spec', bad), null);
   for (const scn of ['classic/classic-today/k1', 'autopilot-build/P9/k1', 'P2-tiered', 'a/P2-tiered/k1/x', null]) assert.equal(unitModel(scn, 'spec'), null, String(scn));
 });

@@ -2,7 +2,7 @@
 // held for the run, each unit's budget, limits and model, and the run id (contract EP-autopilot-run-budgets: API,
 // "Unit ids" and "Unit budget"; the `end` record's `held`).
 //
-// Pure: it reads no file, no clock and no environment. The caller reads `inputs.json`, `plan.json` and the Build
+// Pure: it reads no file and no environment, and no clock or random source except `newRunId`'s defaults. The caller reads `inputs.json`, `plan.json` and the Build
 // ledgers, and passes what they say. Only ids, fixed words and whole numbers go in an answer. The budgets come from
 // `unitBudget` (model.mjs) and the limits from `sessionLimits` (session-args.mjs): nothing is computed again here.
 import { randomBytes } from 'node:crypto';
@@ -221,13 +221,14 @@ export function runIdForm(id) {
 
 // R9 — a unit's model: the tier its scenario's policy names (`plan` for `spec` and `tasks`, `build` for
 // `implement`), passed as `--model`, with `effort: 'default'` (no `--effort`). The policy is the scenario id's middle
-// part (`<track>/<policy>/k<agents>`). → `{ model, effort }`, or null for a step with no session or a policy that is
-// not one of POLICIES.
+// part (`<track>/<policy>/k<agents>`), found in `policies`: the plan's `inputs.json` `policies` when the caller has it,
+// else POLICIES (inputs.mjs). → `{ model, effort }`, or null for a step with no session or a policy not in the list.
 const TIER_OF = Object.freeze({ spec: 'plan', tasks: 'plan', implement: 'build' });
-export function unitModel(scenarioId, step) {
+export function unitModel(scenarioId, step, policies = POLICIES) {
   if (typeof scenarioId !== 'string' || typeof step !== 'string' || !Object.hasOwn(TIER_OF, step)) return null;
   const parts = scenarioId.split('/');
   if (parts.length !== 3) return null;
-  const policy = POLICIES.find((p) => p.id === parts[1]);
-  return policy ? { model: policy[TIER_OF[step]], effort: UNIT_EFFORT } : null;
+  const policy = (Array.isArray(policies) ? policies : []).find((p) => isPlainObject(p) && p.id === parts[1]);
+  const model = policy ? policy[TIER_OF[step]] : undefined;
+  return typeof model === 'string' && model ? { model, effort: UNIT_EFFORT } : null;
 }
