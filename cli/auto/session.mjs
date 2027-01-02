@@ -55,6 +55,7 @@ import { stopFilePath, stopState } from './lock.mjs';
 import { unitIdOk } from './stops.mjs';
 import { runnerGuard, sessionSettings, sessionLimits, writerArgs } from './session-args.mjs';
 import { allowList } from './session-allow.mjs';
+import { readClaudeVersion } from './integrity.mjs';
 import { cleanEnv, emptyDirOk, makeEmptyDir, makeZdotDir, shellOk, zdotDirOk, ZSH_PATH } from './session-env.mjs';
 import { claudeStreamParser, stepResult } from './session-stream.mjs';
 import { startGroup } from './session-proc.mjs';
@@ -258,42 +259,45 @@ export function addOnsOf(init) {
   return { plugins, mcpServers, refused };
 }
 
-// R16 — one writer session (`claude -p`) for one unit, in its worktree. `repoDirs` (optional) are the registered
-// repos' folders: like the worktree and the Product, no program inside them is run.
-// → { ok: false, why } before anything starts, or once done:
-//   { ok: true, pgid, result, usage: { costMicroUsd, tokens, read }, denied, elapsedMin, init, exitCode, stderrTail,
-//     settings, guardPath, env, stopBy, startError, addOns: { plugins, mcpServers }, addOnWhy }.
-// `addOnWhy` is null, or why the session was ended for its add-ons (T14); then `result` is `error` and `stopBy`
-// is `'add-on'`, unless the owner's stop or the wall time came first: then `stopped` with that `stopBy`, or
-// `timeout` with none (the group is still ended at once for the add-on).
-// A program that could not be started at all (no `claude` on PATH) answers { ok: false, why } after the fact:
-// no group was made and `onSpawn` was never called. An `onSpawn` that throws answers ok: true, `result: 'error'`
-// and its `startError`: the group existed, and was killed before it got the prompt.
-export async function startWriter(opts = {}) {
-  const {
-    unit, worktree, marker, budget, multiplePermille, prompt, productRoot, onSpawn, onLine, onHandle, model, effort,
-    claudeBin = 'claude', engineRoot, node, env = process.env, wallMs, tmp = os.tmpdir(), repoDirs = [], zsh = ZSH_PATH, makeZdot = makeZdotDir,
-  } = isPlainObject(opts) ? opts : {};
+// R14 (S08) — preparing a writer before its start. `prepareWriter(opts)` takes startWriter's own inputs and builds
+// what the session will get: the hook settings and the guard's path, the clean environment (with its checked
+// PATH), the folder `ZDOTDIR` names (and the one for gh and glab), and the Claude Code version text
+// (`readClaudeVersion`, asked of the one `claude` file the session will run, with the session's own environment
+// and a time limit, as the reviewer asks Codex; null when it gave no answer). So S10's first check reads exactly
+// what the session gets.
+//   → { ok: true, settings, guardPath, env, version, zdotDir, cleanup } or { ok: false, why } (nothing is left).
+// `settings` and `env` are frozen. `cleanup()` removes the two folders; it may be called more than once.
+// A prepared session is for ONE start: startWriter({ ...opts, prepared }) uses its settings, environment, folders
+// and program unchanged, and calls `cleanup` when the session is over, or when it refuses after taking it. It takes
+// only an object prepareWriter made (a hand-made one could carry a login the clean environment dropped), only once,
+// and only with the same preparing inputs (the worktree, the Product, the repos, the marker, the program, `env`
+// and the test-only ones): a session for another worktree would get a PATH checked against the wrong folders.
+// A caller that never starts the session (S10 said no) calls `cleanup` itself.
+const PREPARED = new WeakMap();
+const PREP_KEYS = ['worktree', 'productRoot', 'marker', 'claudeBin', 'engineRoot', 'node', 'env', 'tmp', 'zsh', 'makeZdot', 'versionTimeoutMs'];
+function prepInputs(o) {
+  const { claudeBin = 'claude', env = process.env, tmp = os.tmpdir(), repoDirs = [], zsh = ZSH_PATH, makeZdot = makeZdotDir } = o;
+  return { ...o, claudeBin, env, tmp, repoDirs, zsh, makeZdot };
+}
+const sameInputs = (a, b) => PREP_KEYS.every((k) => Object.is(a[k], b[k])) && JSON.stringify(a.repoDirs) === JSON.stringify(b.repoDirs);
+function deepFreeze(v) {
+  if (v && typeof v === 'object' && !Object.isFrozen(v)) { Object.freeze(v); for (const k of Object.keys(v)) deepFreeze(v[k]); }
+  return v;
+}
+
+function prepare(opts, { readVersion }) {
+  const inputs = prepInputs(opts);
+  const { worktree, marker, productRoot, claudeBin, engineRoot, node, env, tmp, repoDirs, zsh, makeZdot, versionTimeoutMs } = inputs;
   if (!Array.isArray(repoDirs)) return no('repoDirs must be a list of the registered repos\' folders');
-  if (!unitIdOk(unit)) return no(`the unit is not a unit id (${unit})`);
   if (typeof worktree !== 'string' || !path.isAbsolute(worktree) || !isDir(worktree)) return no('the worktree must be the absolute path of a folder');
-  if (typeof prompt !== 'string' || !prompt.trim()) return no('the prompt must be text');
   if (typeof claudeBin !== 'string' || !claudeBin) return no('claudeBin must name a program');
-  // R5: a budget of "not available", 0 or not whole starts no session (Owner decision 14).
-  const limits = sessionLimits(budget, multiplePermille === undefined ? {} : { multiplePermille });
-  if (!limits.ok) return no(limits.why);
-  const wall = wallOf(limits, wallMs);
-  if (wall === null) return no('wallMs must be a whole number of ms ≥ 1');
+  const versionMs = shorterOf(VERSION_TIMEOUT_MS, versionTimeoutMs);
+  if (versionMs === null) return no('versionTimeoutMs must be a whole number of ms ≥ 1');
   // R1–R3: the runner's own guard, by its absolute path.
   const guard = runnerGuard({ ...(node === undefined ? {} : { node }), ...(engineRoot === undefined ? {} : { engineRoot }) });
   if (!guard.ok) return no(guard.why);
-  let settings, allow, args;
-  try {
-    settings = sessionSettings(guard);
-    allow = allowList(worktree);
-    // Only after runnerGuard and sessionLimits said yes: writerArgs throws on anything else.
-    args = writerArgs({ settings, allowList: allow, limits, model, effort });
-  } catch (e) { return no(errText(e)); }
+  let settings;
+  try { settings = sessionSettings(guard); } catch (e) { return no(errText(e)); }
   const s = stopOf(productRoot);
   if (!s.stop) return no(s.why);
 
@@ -302,6 +306,8 @@ export async function startWriter(opts = {}) {
 
   let emptyDir = null;
   let zdotDir = null;
+  const cleanup = () => { removeMade(zdotDir); removeMade(emptyDir); };
+  let kept = false;
   try {
     try { emptyDir = makeEmptyDir({ tmp }); } catch (e) { return no(`the empty folder could not be made: ${errText(e)}`); }
     try { zdotDir = makeZdot({ tmp }); } catch (e) { return no(`the folder for zsh could not be made: ${errText(e)}`); }
@@ -313,10 +319,84 @@ export async function startWriter(opts = {}) {
       childEnv.PATH = sessionPath(childEnv.PATH, forbidden);
       if (!childEnv.PATH) return no(NO_PATH);
     }
-    if (!emptyDirOk(emptyDir)) return no('the folder for gh and glab is not empty, so the session was not started');
-    if (!zdotDirOk(zdotDir)) return no('the folder for zsh is not empty and read-only, so the session was not started');
     const prog = programPath(claudeBin, childEnv, forbidden);
     if (!prog.bin) return no(prog.why);
+    let version = null;
+    if (readVersion) {
+      // A stop already set runs no `claude --version` either.
+      const stopped = stoppedNow(s.stop);
+      if (stopped) return no(stopped);
+      const runVersion = versionRunner(versionMs);
+      version = readClaudeVersion((cmd, args) => runVersion(prog.bin, args, { env: childEnv })) ?? null;
+    }
+    const prepared = Object.freeze({
+      ok: true, settings: deepFreeze(settings), guardPath: guard.guardPath, env: Object.freeze(childEnv), version, zdotDir, cleanup,
+    });
+    PREPARED.set(prepared, { bin: prog.bin, emptyDir, inputs, used: false });
+    kept = true;
+    return prepared;
+  } finally {
+    if (!kept) cleanup();
+  }
+}
+
+export function prepareWriter(opts = {}) {
+  return prepare(isPlainObject(opts) ? opts : {}, { readVersion: true });
+}
+
+// R16 — one writer session (`claude -p`) for one unit, in its worktree. `repoDirs` (optional) are the registered
+// repos' folders: like the worktree and the Product, no program inside them is run. `prepared` (R14, optional) is
+// prepareWriter's answer for these same inputs; without it the writer prepares itself, and reads no version.
+// → { ok: false, why } before anything starts, or once done:
+//   { ok: true, pgid, result, usage: { costMicroUsd, tokens, read }, denied, elapsedMin, init, exitCode, stderrTail,
+//     settings, guardPath, env, stopBy, startError, addOns: { plugins, mcpServers }, addOnWhy }.
+// `addOnWhy` is null, or why the session was ended for its add-ons (T14); then `result` is `error` and `stopBy`
+// is `'add-on'`, unless the owner's stop or the wall time came first: then `stopped` with that `stopBy`, or
+// `timeout` with none (the group is still ended at once for the add-on).
+// A program that could not be started at all (no `claude` on PATH) answers { ok: false, why } after the fact:
+// no group was made and `onSpawn` was never called. An `onSpawn` that throws answers ok: true, `result: 'error'`
+// and its `startError`: the group existed, and was killed before it got the prompt.
+export async function startWriter(opts = {}) {
+  const o = isPlainObject(opts) ? opts : {};
+  const {
+    unit, worktree, budget, multiplePermille, prompt, productRoot, onSpawn, onLine, onHandle, model, effort,
+    claudeBin = 'claude', wallMs, repoDirs = [], prepared: given,
+  } = o;
+  if (!Array.isArray(repoDirs)) return no('repoDirs must be a list of the registered repos\' folders');
+  if (!unitIdOk(unit)) return no(`the unit is not a unit id (${unit})`);
+  if (typeof worktree !== 'string' || !path.isAbsolute(worktree) || !isDir(worktree)) return no('the worktree must be the absolute path of a folder');
+  if (typeof prompt !== 'string' || !prompt.trim()) return no('the prompt must be text');
+  if (typeof claudeBin !== 'string' || !claudeBin) return no('claudeBin must name a program');
+  // R5: a budget of "not available", 0 or not whole starts no session (Owner decision 14).
+  const limits = sessionLimits(budget, multiplePermille === undefined ? {} : { multiplePermille });
+  if (!limits.ok) return no(limits.why);
+  const wall = wallOf(limits, wallMs);
+  if (wall === null) return no('wallMs must be a whole number of ms ≥ 1');
+
+  let prep;
+  if (given !== undefined) {
+    const meta = (given !== null && typeof given === 'object') ? PREPARED.get(given) : undefined;
+    if (!meta) return no('prepared must be what prepareWriter answered, so the session was not started');
+    if (meta.used) return no('a prepared session starts once, so the session was not started');
+    if (!sameInputs(meta.inputs, prepInputs(o))) return no('prepared was made for other inputs (the worktree, the Product, the repos, the marker, the program or the environment), so the session was not started');
+    meta.used = true;
+    prep = given;
+  } else {
+    prep = prepare(o, { readVersion: false });
+    if (!prep.ok) return prep;
+  }
+  const { bin, emptyDir } = PREPARED.get(prep);
+  const { settings, zdotDir, env: childEnv } = prep;
+  try {
+    let args;
+    try {
+      // Only after runnerGuard and sessionLimits said yes: writerArgs throws on anything else.
+      args = writerArgs({ settings, allowList: allowList(worktree), limits, model, effort });
+    } catch (e) { return no(errText(e)); }
+    const s = stopOf(productRoot);
+    if (!s.stop) return no(s.why);
+    if (!emptyDirOk(emptyDir)) return no('the folder for gh and glab is not empty, so the session was not started');
+    if (!zdotDirOk(zdotDir)) return no('the folder for zsh is not empty and read-only, so the session was not started');
     const stopped = stoppedNow(s.stop);
     if (stopped) return no(stopped);
 
@@ -373,7 +453,7 @@ export async function startWriter(opts = {}) {
       }
       if (!addOns && ev.type !== 'system') refuse(`an event of type ${shownName(ev.type)} came before the init event, so the add-ons could not be read first`);
     };
-    h = startGroup(prog.bin, args, {
+    h = startGroup(bin, args, {
       cwd: worktree, env: childEnv, input: prompt, onSpawn, onHandle,
       // The parser first: a caller's onLine that throws must not cost it the line.
       onLine: (line) => {
@@ -421,7 +501,7 @@ export async function startWriter(opts = {}) {
       exitCode: d.exitCode,
       stderrTail: d.stderrTail,
       settings,
-      guardPath: guard.guardPath,
+      guardPath: prep.guardPath,
       env: childEnv,
       stopBy,
       startError: d.startError,
@@ -429,8 +509,7 @@ export async function startWriter(opts = {}) {
       addOnWhy,
     };
   } finally {
-    removeMade(zdotDir);
-    removeMade(emptyDir);
+    prep.cleanup();
   }
 }
 
